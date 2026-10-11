@@ -1,10 +1,10 @@
-import { Driver } from "joist-orm";
+import type { Driver } from "joist-orm";
 import { createKnex } from "joist-orm/knex";
 import { PostgresDriver } from "joist-orm/pg";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
 import { PostgresJsDriver } from "joist-orm/postgres.js";
 import { newPgConnectionConfig } from "joist-utils";
-import { Knex } from "knex";
+import type { Knex } from "knex";
 import pg from "pg";
 import { Pool } from "postgrejs";
 import postgres, { type Sql } from "postgres";
@@ -19,8 +19,6 @@ import { recordQuery } from "src/testEm";
  */
 export interface TestDriver {
   driver: Driver;
-  isInMemory: boolean;
-  pool: pg.Pool;
   // Knex is kept for test helper methods (select, insert, etc.)
   knex: Knex;
   beforeEach(): Promise<void>;
@@ -36,7 +34,6 @@ export class PostgresTestDriver implements TestDriver {
   public driver: Driver;
   public knex: Knex;
   public pool: pg.Pool;
-  public isInMemory = false;
   readonly postgreJsPool: Pool | undefined;
   readonly postgresSql: Sql | undefined;
 

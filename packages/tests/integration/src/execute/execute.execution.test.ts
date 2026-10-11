@@ -4,7 +4,7 @@ import { PostgreJsDriver } from "joist-orm/postgrejs";
 import { PostgresJsDriver } from "joist-orm/postgres.js";
 import { Author, AuthorSchedule, Book, Tag, newAuthorSchedule } from "src/entities";
 import { insertAuthor, insertBook, insertTag, select } from "src/entities/inserts";
-import { newEntityManager, pool, queries, recordQuery, resetQueryCount } from "src/testEm";
+import { getPostgresPool, newEntityManager, queries, recordQuery, resetQueryCount } from "src/testEm";
 import { ZodError } from "zod";
 
 describe("em.execute / execution", () => {
@@ -226,8 +226,8 @@ describe("em.execute / execution", () => {
         const em = newEntityManager();
         const t = table(Tag);
         // And this node-pg boundary test injects only its native response, retaining real EM validation
-        em.driver = new PostgresDriver(pool, { onQuery: recordQuery });
-        const native = jest.spyOn(pool, "query").mockImplementationOnce(async () => ({
+        em.driver = new PostgresDriver(getPostgresPool(), { onQuery: recordQuery });
+        const native = jest.spyOn(getPostgresPool(), "query").mockImplementationOnce(async () => ({
           command: "UPDATE",
           rowCount,
           oid: 0,
@@ -602,7 +602,7 @@ describe("em.execute / execution", () => {
 /** Spies on the pool's query method for pg, PostgreJS, and postgres.js. */
 function spyNativePool(em: { driver: unknown }): jest.SpyInstance {
   if (em.driver instanceof PostgresJsDriver) return jest.spyOn(em.driver.sql, "unsafe");
-  const nativePool = em.driver instanceof PostgreJsDriver ? em.driver.pool : pool;
+  const nativePool = em.driver instanceof PostgreJsDriver ? em.driver.pool : getPostgresPool();
   return jest.spyOn(nativePool, "query");
 }
 

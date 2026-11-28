@@ -1,4 +1,4 @@
-import { type Entity, Plugin, getField, isInTrustedContext, runInTrustedContext } from "joist-orm";
+import { type Entity, Plugin, getEmInternalApi, getField, isInTrustedContext, runInTrustedContext } from "joist-orm";
 import { Author, Book, ParentGroup } from "src/entities";
 import { insertAuthor, insertBook, insertParentGroup, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
@@ -317,7 +317,7 @@ describe("EntityManager.visibility", () => {
     expect(() => runInTrustedContext(() => loaded.firstName)).toThrow("Cannot read firstName");
   });
 
-  it("rechecks untrusted fields after permission is revoked", async () => {
+  it("rechecks untrusted fields after the plugin invalidates a revoked permission", async () => {
     // Given a visibility-aware reader allowed to read names
     await insertAuthor({ first_name: "private" });
     const em = newEntityManager();
@@ -326,8 +326,9 @@ describe("EntityManager.visibility", () => {
     em.addPlugin(plugin);
     const loaded = await em.load(Author, "a:1");
     loaded.firstName;
-    // When the permission is revoked after an approved read
+    // When the permission is revoked after an approved read, and the plugin tells Joist
     plugin.allowed = false;
+    getEmInternalApi(em).invalidateReadFields(loaded);
     // Then the getter cannot reuse the earlier approval
     expect(() => loaded.firstName).toThrow("Cannot read firstName");
   });
@@ -474,6 +475,38 @@ describe("EntityManager.visibility", () => {
     // Then reentrancy terminates without authorizing the outer read
     expect(() => loaded.ssn).toThrow("Cannot read ssn");
   });
+
+  it("checks an untrusted read of a field only once", async () => {
+    // Given an Author whose name this user can read
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const plugin = new FieldVisibilityPlugin("firstName");
+    plugin.allowed = true;
+    em.addPlugin(plugin);
+    const author = await em.load(Author, "a:1");
+    // When the user reads the name through the getter and directly
+    void author.firstName;
+    void author.firstName;
+    getField(author, "firstName");
+    // Then only the first read asks the plugin
+    expect(plugin.checks).toBe(1);
+  });
+
+  it("checks every untrusted read of a new entity", async () => {
+    // Given a new Author on a visibility-aware EM
+    const em = newEntityManager();
+    const plugin = new FieldVisibilityPlugin("firstName");
+    plugin.allowed = true;
+    em.addPlugin(plugin);
+    const author = em.create(Author, { firstName: "a1" });
+    // And the checks made while assigning the name are set aside
+    plugin.checks = 0;
+    // When the user reads the unsaved name twice
+    void author.firstName;
+    void author.firstName;
+    // Then both reads ask the plugin, because its answer may differ once the Author is saved
+    expect(plugin.checks).toBe(2);
+  });
 });
 
 /** Models a plugin-maintained synchronous decision and later policy changes. */
@@ -491,12 +524,16 @@ class VisibilityPlugin extends Plugin {
 /** Checks field permission without a plugin-owned trusted bypass. */
 class FieldVisibilityPlugin extends VisibilityPlugin {
   allowed = false;
+  /** How many untrusted reads of the field reached this plugin, so tests can see which reads reuse an approval. */
+  checks = 0;
 
   constructor(private readonly field: string) {
     super();
   }
 
   beforeGetField(_entity: Entity, field: string): void {
-    if (field === this.field && !this.allowed && !isInTrustedContext()) throw new Error(`Cannot read ${field}`);
+    if (field !== this.field || isInTrustedContext()) return;
+    this.checks++;
+    if (!this.allowed) throw new Error(`Cannot read ${field}`);
   }
 }

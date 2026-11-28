@@ -2,6 +2,7 @@ import {
   type Entity,
   ImmutableEntitiesPlugin,
   Plugin,
+  getEmInternalApi,
   getField,
   getMetadata,
   isInTrustedContext,
@@ -688,7 +689,7 @@ describe("EntityManager.plugins", () => {
     expect(() => getField(author, "ssn")).toThrow("Cannot read ssn");
   });
 
-  it.withCtx("checks the cold trusted read and every untrusted read on a visibility-aware EM", async (ctx) => {
+  it.withCtx("checks the cold trusted read and the first untrusted read on a visibility-aware EM", async (ctx) => {
     // Given an image whose filename this user can read
     await insertImage({ type_id: 2, file_name: "public.jpg" });
     const image = await ctx.em.load(Image, "1");
@@ -702,15 +703,15 @@ describe("EntityManager.plugins", () => {
     getField(image, "fileName");
     void image.fileName;
     runInTrustedContext(() => image.fileName);
-    // Then the first trusted approval is cached only for the later trusted read
-    expect(plugin.trustedReads).toEqual([true, false, false, false]);
+    // Then each kind of caller is checked once, and the trusted approval does not cover the user
+    expect(plugin.trustedReads).toEqual([true, false]);
   });
 
-  it.withCtx("rechecks untrusted reads even if the hook reads its own field", async (ctx) => {
+  it.withCtx("checks an untrusted read once even if the hook reads its own field", async (ctx) => {
     // Given a persisted image with an unread filename
     await insertImage({ type_id: 2, file_name: "original.jpg" });
     const image = await ctx.em.load(Image, "1");
-    // And its plugin inspects the filename but allows only the current access
+    // And its plugin inspects the filename while deciding on it
     const observedNames: string[] = [];
     ctx.em.addPlugin(
       new (class extends Plugin {
@@ -728,8 +729,8 @@ describe("EntityManager.plugins", () => {
     void image.fileName;
     void image.fileName;
     getField(image, "fileName");
-    // Then every access invokes the plugin once despite its reentrant reads
-    expect(observedNames).toEqual(["original.jpg", "original.jpg", "original.jpg"]);
+    // Then only the first access invokes the plugin, once, despite its reentrant read
+    expect(observedNames).toEqual(["original.jpg"]);
   });
 
   it.withCtx("calls the plugin on every read of an unset field", async (ctx) => {
@@ -757,7 +758,7 @@ describe("EntityManager.plugins", () => {
     // Given an image with an unread filename
     await insertImage({ type_id: 2, file_name: "private.jpg" });
     const image = await ctx.em.load(Image, "1");
-    // And the first plugin requires a check on every filename access
+    // And the first plugin permits every filename access
     ctx.em.addPlugin(
       new (class extends Plugin {
         canViewEntity(): boolean {
@@ -777,9 +778,10 @@ describe("EntityManager.plugins", () => {
         }
       })(),
     );
-    // When the filename is read and the user's access is subsequently revoked
+    // When the filename is read and the later plugin subsequently revokes the user's access
     void image.fileName;
     allowUserReads = false;
+    getEmInternalApi(ctx.em).invalidateReadFields(image);
     // Then the later plugin can deny access despite the first plugin's approval
     expect(() => image.fileName).toThrow("Filename access revoked");
   });

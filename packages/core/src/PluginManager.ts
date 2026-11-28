@@ -30,12 +30,22 @@ interface PluginMethods {
 
   /**
    * Checks read access to this field on this entity. Throw to deny access.
-   * On visibility-aware EMs, every untrusted read is checked. Trusted reads can reuse an earlier
-   * successful check for the same field on the same entity, but untrusted reads cannot.
+   * Joist reuses an approval: once an untrusted read of a field succeeds, later reads of that field
+   * on that entity skip this hook. A plugin whose answer can change must tell us, by calling
+   * `getEmInternalApi(em).invalidateReadFields(entity)`, i.e. when an authorization plugin learns
+   * the entity moved to a different scope.
+   *
+   * Approvals given before this plugin was added are kept, by design: Joist does not ask a late
+   * plugin about fields that are already warm. Install plugins before reading entities.
+   *
+   * Trusted reads can reuse an earlier successful check for the same field on the same entity, but an
+   * untrusted read never reuses a trusted approval.
    * Use `isInTrustedContext()` if the field policy distinguishes ORM reads from caller reads.
    *
-   * Ordinary EMs skip this hook once the field's getter is warm. Unset fields and internal reads
-   * awaiting application read protection remain cold. A throwing callback can be retried.
+   * Unset fields and internal reads awaiting application read protection remain cold. On EMs with a
+   * `canViewEntity` hook, reads of a new entity also remain cold, so a plugin may treat unsaved
+   * entities differently without invalidating them when they are saved. A throwing callback can be
+   * retried.
    *
    * @param entity The entity instance being accessed
    * @param field The field name being retrieved
@@ -128,6 +138,10 @@ const syncPluginMethods = [
 ] as const satisfies readonly (keyof PluginMethods)[];
 const asyncPluginMethods = ["beforeValidate", "afterValidate"] as const satisfies readonly (keyof PluginMethods)[];
 const emsSymbol = Symbol("ems");
+
+/** Bits of {@link PluginManager.fieldReadHooks}. */
+export const hasBeforeGetField = 1;
+export const hasCanViewEntity = 2;
 /**
  * Base class for plugins that hook into entity lifecycle events.
  *
@@ -164,6 +178,13 @@ export interface Plugin extends PluginMethods {}
 export class PluginManager implements Required<PluginMethods> {
   #plugins = new Set<Plugin>();
   readonly #pluginsByCallback: Partial<Record<keyof Plugin, Plugin[]>> = {};
+  /**
+   * Which hooks a cold field read must consider, as `hasBeforeGetField | hasCanViewEntity` bits.
+   *
+   * Every first read of a field asks this, on every EM, so it is one number that an EM without
+   * these plugins can compare to zero, and not two `hasHook` lookups.
+   */
+  fieldReadHooks = 0;
   constructor(
     public readonly em: EntityManager,
     private readonly onVisibilityHook: () => void,
@@ -232,6 +253,8 @@ export class PluginManager implements Required<PluginMethods> {
         }
       }
     }
+    this.fieldReadHooks =
+      (this.hasHook("beforeGetField") ? hasBeforeGetField : 0) | (this.hasHook("canViewEntity") ? hasCanViewEntity : 0);
   }
 
   get plugins(): readonly Plugin[] {

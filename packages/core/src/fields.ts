@@ -4,6 +4,7 @@ import { getEmInternalApi } from "src/EntityManager.ts";
 import { type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { cleanStringValue, ensureNotDeleted, maybeResolveReferenceToId } from "src/index.ts";
 import type { InstanceData } from "src/InstanceData.ts";
+import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
 import { maybeRequireTemporal } from "src/serde/temporal.ts";
 import { isInTrustedContext } from "src/trusted.ts";
 import { fail } from "src/utils.ts";
@@ -14,8 +15,16 @@ type EntityReadWords = Entity & Record<ReadWordName, number>;
 /**
  * Returns the current value of `fieldName`, marking the entity for read locking if the field is configured.
  *
- * Ordinary EMs skip hooks once a field is warm. Visibility-aware EMs
- * check every untrusted read and cache trusted reads separately.
+ * Each entity tracks three sets of field bits, all laid out by field read index:
+ *
+ * - Warm reads, in the entity's `__readFields` words. Generated getters test these inline, so a
+ *   warm field is readable by any caller without running read hooks.
+ * - Trusted reads, in `InstanceData.trustedReadFields`. Visibility-aware EMs record a trusted
+ *   caller's reads here instead, so they never warm a field for an untrusted caller.
+ * - Active reads, in `InstanceData.activeReadFields`, while a field's read hooks are running.
+ *
+ * Every EM skips hooks once a field is warm. A plugin whose answer can change calls
+ * `invalidateReadFields` to make the entity's fields cold again.
  *
  * Install plugins before reading entities; adding one later does not replay cached reads.
  * Generated getters and direct application calls are protected by default. Only ORM
@@ -26,11 +35,30 @@ export function getField(entity: Entity, fieldName: string, isInternal = false):
   const instanceData = getInstanceData(entity);
   const index = instanceData.metadata.fieldReadIndexes[fieldName];
   if (typeof index !== "number") fail(`Unknown field ${instanceData.metadata.type}.${fieldName}`);
-  // Direct getField calls use the same warm-read fast path as generated getters.
-  if ((getWarmReadWord(entity, instanceData, index >>> 5) & (1 << (index & 31))) !== 0) {
+  // Once a field is warm, the getters don't even call getField anymore. Other callers do call
+  // getField directly, so check whether the field is warm, and if so just return it, to stay on
+  // the fast path.
+  if ((getFieldReadWord(entity, index >>> 5) & (1 << (index & 31))) !== 0) {
+    return instanceData.data[fieldName];
+  }
+  // Test the trusted bit before asking which context we are in: the bit test is cheaper than the
+  // context lookup, and it usually lets us skip the lookup. The bit is only set after trusted code
+  // has read this field on a visibility-aware EM, i.e. a hook or reactive field that used it, and
+  // that is true for few of the fields a caller reads. Ordinary EMs never set it.
+  if (
+    hasReadField(instanceData.trustedReadFields, instanceData.trustedReadFieldsExtra, index) &&
+    isInTrustedContext()
+  ) {
     return instanceData.data[fieldName];
   }
   return readField(entity, instanceData, fieldName, isInternal, index);
+}
+
+/** Makes the next read of each of `entity`'s fields run its read hooks again; see `invalidateReadFields`. */
+export function resetReadFields(entity: Entity): void {
+  const { fieldReadWordCount } = getInstanceData(entity).metadata;
+  // Note we only reset the untrusted read bits, as we assume the trustedReadFields never need rechecked
+  for (let word = 0; word < fieldReadWordCount; word++) setFieldReadWord(entity, word, 0);
 }
 
 /**
@@ -41,7 +69,8 @@ export function checkBeforeGetField(entity: Entity, field: string): void {
   const instanceData = getInstanceData(entity);
   const index = instanceData.metadata.fieldReadIndexes[field];
   if (typeof index !== "number") fail(`Unknown field ${instanceData.metadata.type}.${field}`);
-  runFieldReadHooks(entity, instanceData, field, index);
+  const plugins = getEmInternalApi(instanceData.em).pluginManager;
+  runFieldReadHooks(entity, instanceData, field, index, plugins);
 }
 
 /** Reads stored state for ORM bookkeeping without authorizing or warming a public read. */
@@ -244,7 +273,8 @@ function readField(
   const { em, metadata } = instanceData;
   // Ordinary EMs pay this check only once, as once its __readFields bit is set, then
   // getField/readField is never called on subsequent getter calls.
-  const shouldMarkReadField = runFieldReadHooks(entity, instanceData, fieldName, index);
+  const plugins = getEmInternalApi(em).pluginManager;
+  const isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
 
   const field = metadata.allFields[fieldName];
   if (!isInternal && field?.assertUnchanged) em.assertUnchanged(entity);
@@ -258,8 +288,8 @@ function readField(
   // IDs are always assigned into data.id, so even their unassigned reads can stay warm.
   // Other unset new fields stay cold: inserts may supply defaults later, without a read
   // turning into an explicit `undefined` for defaults/isFieldSet.
-  if (shouldMarkReadField && (fieldName === "id" || fieldName in data) && (!isInternal || !field?.assertUnchanged)) {
-    markWarmRead(entity, instanceData, index);
+  if (isOutermostRead && (fieldName === "id" || fieldName in data) && (!isInternal || !field?.assertUnchanged)) {
+    markReadField(entity, instanceData, index, plugins.fieldReadHooks);
   }
   return data[fieldName];
 }
@@ -267,45 +297,31 @@ function readField(
 /**
  * Invokes cold-read hooks without letting a reentrant read authorize the outer read.
  *
- * This function is solely for `beforeGetField` calls and the behavior is:
- *
- * - visibility-aware EMs (i.e. EMs with an AuthPlugin.canViewEntity hook) get to "pretend"
- *   to set the `__readFields` bit all the time, but really we've rewritten `__readFields` to
- *   be a getter that _always returns zero_ for untrusted callers, b/c their auth decision
- *   could always change.
- * - ordinary EMs only conditionally set the `__readFields` bit, because for them it's a real
- *   bit (not a getter), and trusted callers need to leave it unset, so the plugins that are
- *   potentially "early-returning/ignoring all trusted callers" get to see the 1st untrusted call.
+ * Returns false for a reentrant read, i.e. a hook that reads the field it is deciding on.
  */
-function runFieldReadHooks(entity: Entity, instanceData: InstanceData, fieldName: string, index: number): boolean {
-  const plugins = getEmInternalApi(instanceData.em).pluginManager;
-  if (!plugins.hasHook("beforeGetField")) return true;
+function runFieldReadHooks(
+  entity: Entity,
+  instanceData: InstanceData,
+  fieldName: string,
+  index: number,
+  plugins: PluginManager,
+): boolean {
+  if ((plugins.fieldReadHooks & hasBeforeGetField) === 0) return true;
 
-  // Most entity types have fewer than 32 fields, so their active bits fit in the first word.
-  const bit = 1 << (index & 31);
-  const extraWord = (index >>> 5) - 1;
-  if (extraWord < 0) {
-    if ((instanceData.activeReadFields & bit) !== 0) return false;
-    instanceData.activeReadFields |= bit;
-  } else {
-    const extra = (instanceData.activeReadFieldsExtra ??= []);
-    if (((extra[extraWord] ?? 0) & bit) !== 0) return false;
-    extra[extraWord] = (extra[extraWord] ?? 0) | bit;
-  }
+  // A hook may read the field it is deciding on. Let that inner read through without asking the
+  // hooks again, which would recurse forever, and tell the caller so it does not warm the field
+  // before the outer hook has decided.
+  if (!beginActiveRead(instanceData, index)) return false;
 
   try {
     plugins.beforeGetField(entity, fieldName);
-
-    // Decide whether we can set the __readFields bit, see jsdocs above.
-    const isVisAwareEm = instanceData.trustedReadFields !== undefined;
-    return isVisAwareEm || !isInTrustedContext();
+    return true;
   } catch (error) {
     // A reentrant ID getter may have cached a conversion before the outer hook failed.
     if (fieldName === "id") instanceData.idCache = undefined;
     throw error;
   } finally {
-    if (extraWord < 0) instanceData.activeReadFields &= ~bit;
-    else instanceData.activeReadFieldsExtra![extraWord] &= ~bit;
+    endActiveRead(instanceData, index);
   }
 }
 
@@ -315,35 +331,33 @@ function hasReadField(first: number, extra: readonly number[] | undefined, index
   return (word & (1 << (index & 31))) !== 0;
 }
 
-/** Changes the entity's warm-read bit without disturbing other fields in that word. */
-function markApplicationReadField(entity: Entity, index: number, read: boolean): void {
-  const bit = 1 << (index & 31);
-  const word = index >>> 5;
-  const value = getFieldReadWord(entity, word);
-  setFieldReadWord(entity, word, read ? value | bit : value & ~bit);
-}
-
 /**
- * Reads the warm-read word that a generated getter would see for the current caller.
+ * Records a successful read, either trusted or untrusted, so that later reads by other respective
+ * trusted/untrusted callers can skip hook calls.
  *
- * Visibility-aware entities replace their `__readFields` words with accessors. Read their state
- * directly: a keyed access to an accessor is far slower than these checks, and untrusted callers
- * pay it on every field read because their reads never stay warm.
+ * - An untrusted caller's read warms the field for everyone, until a plugin invalidates it.
+ *   Visibility-aware EMs do not warm reads of a new entity: a policy for unsaved data usually
+ *   differs from the one that applies once the row exists, and no plugin hook marks the moment
+ *   an entity stops being new.
+ * - A trusted caller's read is never warmed for everyone. Plugins usually approve trusted reads
+ *   without checking them, so the first untrusted read must still reach the hooks. Visibility-aware
+ *   EMs remember it for later trusted callers; ordinary EMs leave it cold, as they always have.
  */
-function getWarmReadWord(entity: Entity, instanceData: InstanceData, word: number): number {
-  const trusted = instanceData.trustedReadFields;
-  if (trusted === undefined) return getFieldReadWord(entity, word);
-  return isInTrustedContext() ? (trusted[word] ?? 0) : 0;
-}
-
-/** Publishes a successful read's warm bit; an untrusted read on a visibility-aware entity has none to publish. */
-function markWarmRead(entity: Entity, instanceData: InstanceData, index: number): void {
-  const trusted = instanceData.trustedReadFields;
-  if (trusted === undefined) {
-    markApplicationReadField(entity, index, true);
-  } else if (isInTrustedContext()) {
+function markReadField(entity: Entity, instanceData: InstanceData, index: number, fieldReadHooks: number): void {
+  const isVisibilityAware = (fieldReadHooks & hasCanViewEntity) !== 0;
+  if ((fieldReadHooks & hasBeforeGetField) !== 0 && isInTrustedContext()) {
+    if (!isVisibilityAware) return;
+    const bit = 1 << (index & 31);
+    const extraWord = (index >>> 5) - 1;
+    if (extraWord < 0) {
+      instanceData.trustedReadFields |= bit;
+    } else {
+      const extra = (instanceData.trustedReadFieldsExtra ??= []);
+      extra[extraWord] = (extra[extraWord] ?? 0) | bit;
+    }
+  } else if (!(isVisibilityAware && instanceData.isNewEntity)) {
     const word = index >>> 5;
-    trusted[word] = (trusted[word] ?? 0) | (1 << (index & 31));
+    setFieldReadWord(entity, word, getFieldReadWord(entity, word) | (1 << (index & 31)));
   }
 }
 
@@ -360,4 +374,28 @@ function setFieldReadWord(entity: Entity, word: number, value: number): void {
 /** Matches the literal names emitted by codegen; only shared reads construct a word name. */
 function readWordName(word: number): ReadWordName {
   return word === 0 ? "__readFields" : `__readFields${word}`;
+}
+
+/** Marks that the field's read hooks are running; returns false if they already were. */
+function beginActiveRead(instanceData: InstanceData, index: number): boolean {
+  // Most entity types have fewer than 32 fields, so their active bits fit in the first word.
+  const bit = 1 << (index & 31);
+  const extraWord = (index >>> 5) - 1;
+  if (extraWord < 0) {
+    if ((instanceData.activeReadFields & bit) !== 0) return false;
+    instanceData.activeReadFields |= bit;
+  } else {
+    const extra = (instanceData.activeReadFieldsExtra ??= []);
+    if (((extra[extraWord] ?? 0) & bit) !== 0) return false;
+    extra[extraWord] = (extra[extraWord] ?? 0) | bit;
+  }
+  return true;
+}
+
+/** Marks that the field's read hooks have finished. */
+function endActiveRead(instanceData: InstanceData, index: number): void {
+  const bit = 1 << (index & 31);
+  const extraWord = (index >>> 5) - 1;
+  if (extraWord < 0) instanceData.activeReadFields &= ~bit;
+  else instanceData.activeReadFieldsExtra![extraWord] &= ~bit;
 }

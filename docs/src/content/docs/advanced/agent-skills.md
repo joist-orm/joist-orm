@@ -18,10 +18,12 @@ Skills are enabled by default: running `joist-codegen` will, as part of the norm
 ```
 .claude/skills/
   joist-em-basics/SKILL.md
-  joist-upsert/SKILL.md
+  joist-partial-updates/SKILL.md
+  ...
 .agents/skills/
   joist-em-basics/SKILL.md
-  joist-upsert/SKILL.md
+  joist-partial-updates/SKILL.md
+  ...
 ```
 
 We write both directories because different agents scan different locations:
@@ -33,15 +35,29 @@ So together they give native coverage across all three tools.
 
 :::tip
 
-If you want to disable skills, you can set `skills: false` in your `joist-codegen.json`:
+If you want to disable skills, you can set `skills: false` in your `joist-config.json`:
 
 ```json
 {
-  "skills": true
+  "skills": false
 }
 ```
 
 :::
+
+## Bundled Skills
+
+| Skill                      | Covers                                                                                   |
+|----------------------------|------------------------------------------------------------------------------------------|
+| `joist-em-basics`          | Creating, loading, mutating, deleting, and flushing entities; `.load()`/`.get` and `Loaded` types |
+| `joist-em-find`            | `em.find` filters, operators, OR conditions, options, batching, and scopes               |
+| `joist-em-query`           | `em.query` SELECTs with aggregates, joins, subqueries, CTEs, and `sql` templates         |
+| `joist-em-execute`         | `em.execute` bulk `INSERT`/`UPDATE`/`DELETE`, and what they bypass                       |
+| `joist-partial-updates`    | `em.upsert`, `setDeepPartial`, `setPartial`, and incremental collection `op`s for save APIs |
+| `joist-reactive-hints`     | Reactive hints for rules, reactions, and reactive fields, and their performance          |
+| `joist-status-transitions` | Enum state machines with `setTransitions`, `addTransitionRule`, and `addTransitionReaction` |
+| `joist-test-factories`     | Test factories, `DeepNew`, `toMatchEntity`, and `run` for API-layer tests                |
+| `joist-docs`               | Per-entity `.md` docs and their JSDoc syncing                                            |
 
 ## Keeping them up to date
 

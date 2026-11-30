@@ -45,13 +45,13 @@ Authoritative documentation: <https://joist-orm.io/features/queries-find/>,
 
 ## OR conditions
 
-A simple OR on one field can be written inline (for one field, `{ firstName: ["a1", "a2"] }` is simpler):
+OR (and AND) can be written inline, including nested relation filters in each branch:
 
 ```ts
-await em.find(Author, { or: [{ firstName: "a1" }, { firstName: { like: "b%" } }] });
+await em.find(Author, { or: [{ firstName: "a1" }, { age: { gte: 65 } }] });
 ```
 
-For OR across different fields or joined tables, or comparisons between columns, bind aliases with `as` and pass
+For OR across columns of different joined tables, or comparisons between columns, bind aliases with `as` and pass
 `conditions` in the 3rd argument. Alias conditions use methods (`.eq(...)`) instead of `{ eq: ... }`:
 
 ```ts

@@ -51,8 +51,10 @@ export type EntityFilter<T extends Entity, I = IdOf<T>, F = FilterOf<T>, N = nev
 /** A nested object filter, including logical composition at the current entity alias. */
 export type EntityFilterObject<T extends Entity, I = IdOf<T>, F = FilterOf<T>, N = never> = {
   as?: Alias<T>;
-  and?: EntityFilter<T, I, F, N> | readonly EntityFilter<T, I, F, N>[];
-  or?: EntityFilter<T, I, F, N> | readonly EntityFilter<T, I, F, N>[];
+  // `NoInfer` keeps `T` coming from the entity constructor. Otherwise the `readonly T[]` arm of `EntityFilter` lets
+  // an `or: [{ firstName }, { age }]` literal become a 2nd candidate for `T`, which widens `T` to `Entity`.
+  and?: NoInfer<EntityFilter<T, I, F, N> | readonly EntityFilter<T, I, F, N>[]>;
+  or?: NoInfer<EntityFilter<T, I, F, N> | readonly EntityFilter<T, I, F, N>[]>;
 } & F;
 
 export type BooleanFilter<N> = true | false | N;

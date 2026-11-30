@@ -15,11 +15,11 @@ To use Joist's soft-delete support, just add `deleted_at` columns to any entity 
 
 By default, Joist will pick up any column named `deleted_at` or `deletedAt` as a soft-delete column, and use it for implicit filtering.
 
-If you want to change the name of the `deleted_at` column, you can configure that in `joist-config.json`'s `timestampFields` key:
+If you want to change the name of the `deleted_at` column, you can configure that in `joist-config.json`'s `timestampColumns` key:
 
 ```json
 {
-  "timestampFields": {
+  "timestampColumns": {
     "deletedAt": {
       "names": ["deleted_at"]
     }

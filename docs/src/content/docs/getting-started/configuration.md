@@ -206,7 +206,7 @@ For example the following config looks for _only_ `updated_at` and `created_at` 
 
 ```json
 {
-  "timestampFields": {
+  "timestampColumns": {
     "updatedAt": {
       "names": ["updated_at"],
       "required": true
@@ -227,7 +227,7 @@ The default configuration is basically:
 
 ```json
 {
-  "timestampFields": {
+  "timestampColumns": {
     "updatedAt": {
       "names": ["updated_at", "updatedAt"],
       "required": false

@@ -49,6 +49,7 @@ If you want to disable skills, you can set `skills: false` in your `joist-config
 
 | Skill                      | Covers                                                                                   |
 |----------------------------|------------------------------------------------------------------------------------------|
+| `joist-domain-modeling`    | Entity files, validation rules, lifecycle hooks, defaults, derived values, custom relations, and `joist-config.json` |
 | `joist-em-basics`          | Creating, loading, mutating, deleting, and flushing entities; `.load()`/`.get` and `Loaded` types |
 | `joist-em-find`            | `em.find` filters, operators, OR conditions, options, batching, and scopes               |
 | `joist-em-query`           | `em.query` SELECTs with aggregates, joins, subqueries, CTEs, and `sql` templates         |

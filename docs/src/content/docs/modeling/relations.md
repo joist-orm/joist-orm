@@ -316,15 +316,16 @@ console.log(`p2 reviews:` + p2.reviews.get);
 
 `hasOneDerived` and `hasManyDerived` are very similar to `hasOneThrough` and `hasManyThrough`, but allow a lambda to filter the results.
 
-For example, maybe `Publisher.reviews` should only be `public` reviews:
+For example, a `Publisher.publicReviews` collection could include only the public reviews:
 
 ```typescript
-class BookReview extends PublisherCodegen {
-  readonly reviews: Collection<Publisher, BookReview> = hasManyDerived(
-    { authors: { books: "reviews" } },
-    (p) => p.authors.get
-      .flatMap(a => a.books.get.flatMap(b => b.reviews.get))
-      .filter(br => br.isPublic)
+class Publisher extends PublisherCodegen {
+  readonly publicReviews: Collection<Publisher, BookReview> = hasManyDerived(
+    { authors: { books: { reviews: "isPublic" } } },
+    {
+      get: (p) =>
+        p.authors.get.flatMap((a) => a.books.get.flatMap((b) => b.reviews.get)).filter((br) => br.isPublic.get),
+    },
   );
 }
 ```

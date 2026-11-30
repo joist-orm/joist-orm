@@ -4150,8 +4150,7 @@ describe("em.find", () => {
     resetQueryCount();
 
     // When finding Authors that match either value
-    const where = { or: [{ publisher }, { firstName: "a1" }] } as unknown as AuthorFilter;
-    const authors = await em.find(Author, where);
+    const authors = await em.find(Author, { or: [{ publisher }, { firstName: "a1" }] });
 
     // Then the viable branch still finds the persisted Author
     expect(authors).toMatchEntity([{ firstName: "a1" }]);
@@ -4440,6 +4439,18 @@ describe("em.find", () => {
        ]
       `);
     });
+  });
+
+  it("finds authors matching an inline OR across different fields", async () => {
+    // Given an Author matching by name, one matching by age, and one matching neither
+    await insertAuthor({ first_name: "a1", age: 20 });
+    await insertAuthor({ first_name: "a2", age: 70 });
+    await insertAuthor({ first_name: "a3", age: 30 });
+    const em = newEntityManager();
+    // When finding Authors named a1 or aged 65 and over, without casting the filter
+    const authors = await em.find(Author, { or: [{ firstName: "a1" }, { age: { gte: 65 } }] });
+    // Then both matching Authors are found
+    expect(authors).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
   });
 });
 

@@ -71,7 +71,7 @@ Factories can:
 For example, if you want to test an author with a book of the same name/title:
 
 ```typescript
-const a1 = newAuthor({
+const a1 = newAuthor(em, {
   firstName: "a1",
   books: [{ title: "a1" }],
 });

@@ -116,9 +116,8 @@ class Author extends AuthorCodegen {
 
 Note that the `numberOfBooks` property **must be explicitly typed** as `ReactiveField` (not inferred, which unfortunately can cause cyclic compilation errors) with two generics: the entity itself, i.e. `Author`, and the property's type, i.e. `number`.
 
-The `hasReactiveField` function takes three arguments:
+The `hasReactiveField` function takes two arguments:
 
-- `fieldName` the name of the field in the entity and `joist-config.json`.
 - `reactiveHint` any fields that should trigger recalculation of the reactive field.
 
   This can be a string (`"firstName"`), an array of strings (`["firstName", "books"]`), or an object literal of nested relationships (`{ books: { reviews: "title" } }`).
@@ -153,9 +152,8 @@ class Publisher {
 }
 ```
 
-The `hasAsyncReactiveField` takes four arguments:
+The `hasAsyncReactiveField` takes three arguments:
 
-- `fieldName` the name of the field in the entity and `joist-config.json`.
 - `paramHint` a reactive hint of data that will be loaded into memory, similar to a regular `ReactiveField`.
 - `dbHint` a reactive hint of data that will _not_ be loaded into memory, but if it changes will still cause the field to be recalculated.
 - `fn` the function that calculates the value of the derived field.

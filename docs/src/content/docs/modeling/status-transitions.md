@@ -134,9 +134,10 @@ This means, if you have a transition that fires on `to: "Signed"`, but the advan
 To check the at-time-of-transition state, we provide a `transition` argument:
 
 ```typescript
-config.addTransitionReaction("status", { to: "Signed" }, (ba, ctx, transition) => {
-  // `transition.to` is Signed even if `ba.status` is already Paid.
+config.addTransitionReaction("status", { to: ["Signed", "Paid"] }, (ba, ctx, transition) => {
+  // `transition.to` is Signed when handling the Signed transition, even if `ba.status` is already Paid.
   if (transition.to === AdvanceStatus.Signed) return addReadyToPayJob(ctx, ba);
+  return addPaymentJob(ctx, ba);
 });
 ```
 

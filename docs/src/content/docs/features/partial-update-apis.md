@@ -152,28 +152,28 @@ expect(author.books.get.length).toEqual(1);
 
 However, when partially updating entities via an RPC call, it's often convenient to change only a single child of the collection, especially for APIs where the child itself doesn't have a dedicated operation (i.e. saving an invoice line item can only be done via the invoice API).
 
-To support these APIs, `setPartial` and `upsert` will both opt-in to incremental collection semantics if they detect an extra `op` hint key on the children. For example:
+To support these APIs, `EntityManager.upsert` and `Entity.setDeepPartial` will both opt-in to incremental collection semantics if they detect an extra `op` hint key on the children. (The flat `setPartial` and `createPartial` methods don't accept nested children or `op` keys.) For example:
 
 ```typescript
 const author = newAuthor(em);
 // Start out with two books
 author.set({ books: [b1, b2] });
 // Later add a third book
-author.setPartial({ books: [
+await author.setDeepPartial({ books: [
   // And include the `op` hint
   { op: "include", title: "b3" }
 ]});
-// Passes b/c `setPartial` saw `op` and worked incrementally
+// Passes b/c `setDeepPartial` saw `op` and worked incrementally
 expect(author.books.get.length).toEqual(3);
 ```
 
 The valid values of an `op` keyword are:
 
-* `{ op: "delete", id: ... }` will remove the child and `EntityManager.delete` it for hard deletion
+* `{ op: "delete", id: ... }` will remove the child and `EntityManager.delete` it for hard deletion (or, if the child entity has a `deletedAt` field, soft-delete it instead)
 * `{ op: "remove", id: ... }` will remove the child but not call `EntityManager.delete`
 * `{ op: "include", id: ... }` will include (i.e. add if needed, or just update if it already an existing child) the child
 
-If any child has an `op` key, then all children must have an `op` key, to be the most clear/consistent to the caller that incremental semantics are being used.  
+If any child has an `op` key, then all children must have an `op` key, to be the most clear/consistent to the caller that incremental semantics are being used; otherwise the call throws.
 
 :::note
 
@@ -192,7 +192,7 @@ Because incremental semantics are enabled by the presence of an `op` key, if the
 ```typescript
 // An empty collection will always clear the books, and can't be
 // treated as a incremental operation
-author.setPartial({ books: [] });
+await author.setDeepPartial({ books: [] });
 ```
 
 This means that if a client is trying to optimize its call by sending "only changed children", when no children have been changed then it should not include the child key in the payload at all, to avoid unintentionally clearing the collection.
@@ -215,10 +215,11 @@ Joist's initial version of incremental updates used separate `delete` and `remov
 const author = newAuthor(em);
 // Start out with three books
 author.set({ books: [b1, b2, b3] });
-// Then delete b1, remove b2, leave b3 alone, and add b4
-author.setPartial({ books: [
+// Then delete b1, remove b2, keep b3, and add b4
+await author.setDeepPartial({ books: [
   { id: "b:1", delete: true },
   { id: "b:2", remove: true },
+  { id: "b:3" },
   { id: "b:4" },
 ]});
 ```

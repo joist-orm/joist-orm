@@ -70,7 +70,7 @@ export async function installSkills(rootDir: string = "."): Promise<void> {
   }
 }
 
-/** Lists the skill directory names in a dir, or `[]` if it's missing. I.e. ["joist-upsert", ...]. */
+/** Lists the skill directory names in a dir, or `[]` if it's missing. I.e. ["joist-em-basics", ...]. */
 async function readSkillNames(dir: string): Promise<string[]> {
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });

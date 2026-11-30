@@ -117,8 +117,11 @@ reaction can see `ba.status === Paid` if it was paid in the same flush. Use the 
 (`{ from, to }`, with `from: undefined` for creation) for the state at the time of the change:
 
 ```ts
-config.addTransitionReaction("status", { to: "Signed" }, (ba, ctx, transition) => {
+config.addTransitionReaction("status", { to: ["Signed", "Paid"] }, (ba, ctx, transition) => {
+  // ❌ `ba.status` may already be Paid when handling the Signed transition
+  // ✅ `transition.to` is the state this call is handling
   if (transition.to === AdvanceStatus.Signed) return addReadyToPayJob(ctx, ba);
+  return addPaymentJob(ctx, ba);
 });
 ```
 

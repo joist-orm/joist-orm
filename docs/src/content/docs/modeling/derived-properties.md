@@ -78,7 +78,7 @@ export class Author {
     // Declare the relations to load
     "books",
     // Only `a.books` will be marked as loaded
-    (a) => { a.books.get.length }
+    (a) => a.books.get.length
   );
 }
 ```

@@ -46,7 +46,7 @@ For example, given a `Book` entity, Joist creates an initial `newBook.ts` file t
 import { EntityManager, FactoryOpts, New, newTestInstance } from "joist-orm";
 import { Book } from "../entities";
 
-export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): New<Book> {
+export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): DeepNew<Book> {
   return newTestInstance(em, Book, opts, {});
 }
 ```
@@ -116,7 +116,7 @@ If you have a field that must be unique, like `name` with a database-enforce `UN
 ```typescript
 import { testIndex } from "joist-orm";
 
-export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): New<Book> {
+export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): DeepNew<Book> {
   return newTestInstance(em, Book, opts, {
     // Make a unique name, `testIndex` will be 1/2/etc increasing and reset per-test
     title: `b${testIndex}`,
@@ -129,7 +129,7 @@ export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): New<Bo
 Factories can also provide default entities, for example a book creating a default author:
 
 ```typescript
-export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): New<Book> {
+export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): DeepNew<Book> {
   return newTestInstance(em, Book, opts, {
     // Always create a new author, specific to this book
     author: {},
@@ -174,7 +174,7 @@ expect(b.author.get.name).toEqual("a3");
 If you want to a specific field to never reuse existing entities, you can use `{}` as a marker for "always create a new entity":
 
 ```typescript
-export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): New<Book> {
+export function newBook(em: EntityManager, opts: FactoryOpts<Book> = {}): DeepNew<Book> {
   return newTestInstance(em, Book, opts, {
     // Never reuse an existing Author entity
     author: {},
@@ -267,7 +267,7 @@ Instead, Joist's factories allow you to add a custom `withSignedContract` opt to
 export function newBook(
   em: EntityManager,
   opts: FactoryOpts<Book> & { withSignedContract?: boolean } = {},
-): New<Book> {
+): DeepNew<Book> {
   return newTestInstance(em, Book, opts, {
     // Conditionally create the snippet when requested
     ...(opts.withSignedContract ? { author: { contracts: [{ signed: true, publisher: { type: "large" } }] } } : {}),
@@ -486,11 +486,9 @@ export function newPublisherType(
   em: EntityManager,
   opts: FactoryOpts<PublisherType> = {},
 ): DeepNew<PublisherType> {
-  return newTestInstance(
-    em,
-    {},
-    { useExisting: (opts, existing) => existing.name === opts.name },
-  );
+  return newTestInstance(em, PublisherType, opts, {
+    useExisting: (opts, existing) => existing.name === opts.name,
+  });
 }
 ```
 

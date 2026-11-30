@@ -7,49 +7,32 @@ Joist provides a `toMatchEntity` matcher for more pleasant assertions in Jest.
 
 There are two main benefits:
 
-- Automatic loading of relations
+- Asserting against a whole subtree of entities "as data"
 - Prettier actual vs. expected output
 
 :::tip[Info]
 
-To use `toMatchEntity`, you must have the `joist-test-utils` package installed as a `devDependency`.
+`toMatchEntity` is exported from `joist-test-utils` (and re-exported from `joist-orm/tests`), which must be installed as a `devDependency`.
 
 :::
 
-### Automatic Loading of Relations
+### Asserting Against Subtrees
 
-A potentially unwieldy pattern in tests is asserting against a "subtree" of data that was not initially loaded, i.e.:
+A potentially unwieldy pattern in tests is asserting against a "subtree" of entities, i.e. mapping each collection into POJOs, or asserting each entity one at a time:
 
 ```typescript
-const a1 = newAuthor(em);
-// Invoke something that adds books with reviews
-await addBooksAndReviews(a1);
-// Because a1 is New we can access `books.get`, so this is easy...
+const a1 = newAuthor(em, { books: [{ reviews: [{}] }, { reviews: [{}, {}] }] });
+// Invoke something that changes the books' titles and the reviews' ratings
+await updateBooksAndReviews(a1);
+// Assert each piece individually
 expect(a1.books.get.length).toEqual(2);
-// But beyond that, we can't drill into each book's reviews
-// Compile error
-expect(a1.books.get[0].reviews.get[0].title).toEqual("title");
+expect(a1.books.get[0].title).toEqual("b1");
+expect(a1.books.get[0].reviews.get[0].rating).toEqual(5);
 ```
 
-And so test code would have to explicitly load what it wants to assert against, either with a separate `await b1.reviews.load()` for each individual relation (which can be tedious), or by declaring a "2nd version" of the entity with a `populate` load hint (which is better but also awkward):
+Instead, `toMatchEntity` provides a `toMatchObject`-style API so that a test can idiomatically declare what the subtree of data should be:
 
 ```typescript
-const a1 = newAuthor(em);
-// Invoke something that adds books with reviews
-await addBooksAndReviews(a1);
-// Preload the subtree of data we want to assert against
-const a1_2 = await a1.populate({ books: "reviews" });
-// Now we can use get
-expect(a1_2.books.get.length).toEqual(2);
-expect(a1_2.books.get[0].reviews.get[0].title).toEqual("title");
-```
-
-As a third option, `toMatchEntity` provides a `toMatchObject`-style API so that a test can idiomatically declare what the subtree of data should be:
-
-```typescript
-const a1 = newAuthor(em);
-// Invoke something that adds books with reviews
-await addBooksAndReviews(a1);
 expect(a1).toMatchEntity({
   books: [
     {
@@ -64,7 +47,22 @@ expect(a1).toMatchEntity({
 });
 ```
 
-The upshot is that we get to assert against the entity "as if it's JSON" or "just data", and then `toMatchEntity` takes care of loading the various references and collections.
+The upshot is that we get to assert against the entity "as if it's JSON" or "just data", and `toMatchEntity` takes care of unwrapping the references, collections, and properties, and comparing entities by identity (i.e. `books: [b1, b2]`).
+
+:::caution
+
+`toMatchEntity` is synchronous, so it reads each relation with `.get`, and does **not** load relations from the database.
+
+This is usually fine, because entities created by [test factories](./test-factories.md) are already loaded, and the [`run`](./test-utils.md) helper mirrors the code-under-test's writes into them. For relations that are not loaded, `populate` them before asserting:
+
+```typescript
+await a1.populate({ books: "reviews" });
+expect(a1).toMatchEntity({ books: [{ reviews: [{ rating: 5 }] }] });
+```
+
+:::
+
+Unlike `.get`, `toMatchEntity` includes soft-deleted entities in collections, so that a test sees the difference between "soft-deleted" and "removed".
 
 ### Prettier Output
 
@@ -94,7 +92,9 @@ Note that if an entity is new, i.e. the test has not done `em.flush` (which is f
 In your `setupTests.ts`, add:
 
 ```typescript
-import { toMatchEntity } from "joist-test-utils";
+import { areEntitiesEqual, toMatchEntity } from "joist-test-utils";
 
 expect.extend({ toMatchEntity });
+// Optional, makes `toEqual` compare entities by identity
+expect.addEqualityTesters([areEntitiesEqual]);
 ```

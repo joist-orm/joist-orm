@@ -264,4 +264,15 @@ describe("LazyField", () => {
     // Then the rule observes the changed bulk data
     expect(pg.transientFields.observedBulkData).toEqual([{ key: "after" }]);
   });
+
+  it("changes an unloaded jsonb column even when set to its persisted value", async () => {
+    // Given a ParentGroup with persisted bulk data that has not been loaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "value" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // When the bulk data is set to a deep-equal copy of the unloaded value
+    pg.bulkData.set({ key: "value" });
+    // Then the bulk data is changed, because its persisted value is unknown
+    expect(pg.changes.bulkData.hasChanged).toBe(true);
+  });
 });

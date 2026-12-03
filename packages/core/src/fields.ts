@@ -228,6 +228,34 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
 }
 
 /**
+ * Records the db value of a field that was set before it was loaded, i.e. a blind `LazyField.set`.
+ *
+ * The set recorded an unknown original value, so it always counted as a change. Now that `em.flush`
+ * has loaded the db value, if it equals the current value, the set didn't change anything, so we
+ * mark the field clean and dequeue its reactions, like `setField` does when a field reverts.
+ * Otherwise the field stays dirty, but `changes.originalValue` reports the real db value.
+ */
+export function resolveOriginalValue(entity: Entity, field: Field, dbValue: unknown): void {
+  const { fieldName } = field;
+  const instanceData = getInstanceData(entity);
+  const { data, flushedData } = instanceData;
+  const isUnchanged = fieldValueEquals(field, dbValue, data[fieldName]);
+
+  // A blind set during an RQF loop also stashed the unknown value as the last-flushed value
+  if (flushedData && fieldName in flushedData) {
+    if (isUnchanged) delete flushedData[fieldName];
+    else flushedData[fieldName] = dbValue;
+  }
+
+  if (isUnchanged) {
+    instanceData.markFieldClean(fieldName);
+    getEmInternalApi(entity.em).rm.dequeueDownstreamReactables(entity, fieldName);
+  } else {
+    instanceData.markFieldDirty(fieldName, dbValue);
+  }
+}
+
+/**
  * Returns whether setting `field` from `a` to `b` is a noop.
  *
  * JSON fields compare structurally, because jsonb values loaded from the db are freshly-parsed

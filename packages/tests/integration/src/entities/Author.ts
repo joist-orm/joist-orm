@@ -177,6 +177,7 @@ export class Author extends AuthorCodegen {
     afterCommitIsDeletedEntity: false,
     setGraduatedInFlush: false,
     setPublisherInFlush: undefined as Publisher | undefined,
+    setTagsInFlush: undefined as Tag[] | undefined,
     deleteTagDuringReaction: undefined as Tag | undefined,
     firstIsNotLastNameRuleInvoked: 0,
     mentorRuleInvoked: 0,
@@ -660,6 +661,14 @@ config.beforeFlush(async (author) => {
   if (author.transientFields.setPublisherInFlush) {
     author.publisher.set(author.transientFields.setPublisherInFlush);
     author.transientFields.setPublisherInFlush = undefined;
+  }
+});
+
+// Example setting an m2m during flush, without loading it first
+config.beforeFlush(async (author) => {
+  if (author.transientFields.setTagsInFlush) {
+    author.tags.set(author.transientFields.setTagsInFlush);
+    author.transientFields.setTagsInFlush = undefined;
   }
 });
 

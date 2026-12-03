@@ -221,7 +221,11 @@ The required validation is lazy-aware: it will not force-load (or falsely fail) 
 
 :::note
 
-You can `.set()` a lazy field without loading it first—including `.set(undefined)` to unset it—i.e. a "blind overwrite" that avoids fetching a large blob just to replace it. Because the current database value is unknown, Joist always treats a set on an unloaded field as a change, and `changes.bulkData.originalValue` will be `undefined`.
+You can `.set()` a lazy field without loading it first—including `.set(undefined)` to unset it. Because the current database value is unknown, the field reports as changed until `em.flush`, and `changes.bulkData.originalValue` is `undefined`.
+
+Before running hooks, reactive fields, or validation rules, `em.flush` loads the database value of any lazy field that was set before it was loaded. If the new value is the same as the database value, the field is clean again, so nothing reacts to it and no `UPDATE` is issued. If it's different, the field stays changed, and `changes.bulkData.originalValue` reports the database value.
+
+This means a blind set still fetches the old value once, at flush; if you're replacing a large value that you know has changed, that fetch is the cost of Joist checking for you.
 
 :::
 

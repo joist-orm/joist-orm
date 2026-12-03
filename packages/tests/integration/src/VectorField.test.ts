@@ -57,9 +57,10 @@ describe("VectorField", () => {
     pg.lazyEmbedding.set([4, 5, 6]);
     resetQueryCount();
     await em.flush();
-    // Then only that column was UPDATEd, in its own statement
+    // Then the flush loads the old vector to compare it, and UPDATEs only that column, in its own statement
     expect(queries).toMatchInlineSnapshot(`
      [
+       "SELECT pg.id as id, pg.lazy_embedding FROM parent_groups AS pg WHERE pg.id = ANY($1) LIMIT $2",
        "BEGIN;",
        "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::timestamp with time zone[]) as updated_at, unnest($3::timestamptz[]) as __original_updated_at) UPDATE parent_groups SET updated_at = data.updated_at FROM data WHERE parent_groups.id = data.id AND date_trunc('milliseconds', parent_groups.updated_at) = data.__original_updated_at RETURNING parent_groups.id",
        "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::vector[]) as lazy_embedding) UPDATE parent_groups SET lazy_embedding = data.lazy_embedding FROM data WHERE parent_groups.id = data.id RETURNING parent_groups.id",

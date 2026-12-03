@@ -275,4 +275,92 @@ describe("LazyField", () => {
     // Then the bulk data is changed, because its persisted value is unknown
     expect(pg.changes.bulkData.hasChanged).toBe(true);
   });
+
+  it("does not update a column that was set before load to its persisted value", async () => {
+    // Given a ParentGroup with persisted bulk data that has not been loaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "value" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And the bulk data is set to a deep-equal copy without loading it
+    pg.bulkData.set({ key: "value" });
+    // And query tracking starts before the flush
+    resetQueryCount();
+    // When flushing
+    await em.flush();
+    // Then the flush loads the bulk data to compare it, and issues no UPDATE
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT pg.id as id, pg.bulk_data FROM parent_groups AS pg WHERE pg.id = ANY($1) LIMIT $2",
+     ]
+    `);
+  });
+
+  it("does not run rules for a column that was set before load to its persisted value", async () => {
+    // Given a ParentGroup with persisted bulk data that has not been loaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "value" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And the bulk data is set to a deep-equal copy without loading it
+    pg.bulkData.set({ key: "value" });
+    // When flushing
+    await em.flush();
+    // Then the rule that watches the bulk data does not run
+    expect(pg.transientFields.observedBulkData).toEqual([]);
+  });
+
+  it("reports the persisted value as the original value of a column that was set before load", async () => {
+    // Given a ParentGroup with persisted bulk data that has not been loaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "before" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And the bulk data is set to a different value without loading it
+    pg.bulkData.set({ key: "after" });
+    // When validating the change without saving it
+    await em.flush({ dryRun: "validate" });
+    // Then the original bulk data is the persisted value
+    expect(pg.changes.bulkData.originalValue).toEqual({ key: "before" });
+  });
+
+  it("does not update a column that a hook set before load to its persisted value", async () => {
+    // Given a ParentGroup with persisted bulk data that has not been loaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "value" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And its name is changed
+    pg.name = "pg2";
+    // And its beforeFlush hook will set the bulk data to a deep-equal copy without loading it
+    pg.transientFields.setBulkDataInFlush = { key: "value" };
+    // And query tracking starts before the flush
+    resetQueryCount();
+    // When flushing
+    await em.flush();
+    // Then the UPDATE writes the name but not the bulk data
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT pg.id as id, pg.bulk_data FROM parent_groups AS pg WHERE pg.id = ANY($1) LIMIT $2",
+       "BEGIN;",
+       "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::text[]) as name, unnest($3::timestamp with time zone[]) as updated_at, unnest($4::timestamptz[]) as __original_updated_at) UPDATE parent_groups SET name = data.name, updated_at = data.updated_at FROM data WHERE parent_groups.id = data.id AND date_trunc('milliseconds', parent_groups.updated_at) = data.__original_updated_at RETURNING parent_groups.id",
+       "COMMIT;",
+     ]
+    `);
+  });
+
+  it("does not update a SQL NULL column that was unset before load", async () => {
+    // Given a ParentGroup with no bulk data, which has not been loaded
+    await insertParentGroup({ name: "pg1" });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And the bulk data is unset without loading it
+    pg.bulkData.set(undefined);
+    // And query tracking starts before the flush
+    resetQueryCount();
+    // When flushing
+    await em.flush();
+    // Then the flush loads the bulk data to compare it, and issues no UPDATE
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT pg.id as id, pg.bulk_data FROM parent_groups AS pg WHERE pg.id = ANY($1) LIMIT $2",
+     ]
+    `);
+  });
 });

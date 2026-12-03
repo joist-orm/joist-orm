@@ -3,7 +3,7 @@ import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
-import { getField, setField } from "src/fields.ts";
+import { getField, resolveOriginalValue, setField } from "src/fields.ts";
 import { keyToNumber, tagId } from "src/keys.ts";
 import { lazyField } from "src/newEntity.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
@@ -94,6 +94,8 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
         delete data[this.#fieldName];
         throw e;
       }
+      // Ask `em.flush` to load the db value before reacting, in case the set didn't really change it
+      getEmInternalApi(this.entity.em).pendingLazyFields.add(this);
     }
     this.#loaded = true;
   }
@@ -124,6 +126,22 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
   resetAfterFlush(): void {
     this.#loaded = false;
     this.#loadPromise = undefined;
+  }
+
+  /**
+   * Loads the db value of a field that was set before it was loaded, to see if the set changed it.
+   *
+   * `em.flush` calls this before running reactions, so a set that didn't really change the
+   * column, i.e. `set({ key: "value" })` when the db already has that value, is un-dirtied
+   * and doesn't run reactions, rules, or hooks, or issue an UPDATE.
+   */
+  resolveSetBeforeLoad(): Promise<void> {
+    const { entity } = this;
+    // Skip deleted entities, and fields that a load (i.e. `forceReload`) already resolved
+    if (entity.isDeletedEntity || getInstanceData(entity).originalData[this.#fieldName] !== notLoadedValue) {
+      return Promise.resolve();
+    }
+    return lazyColumnBatchLoader(entity.em, getMetadata(entity), this.#fieldName).load(entity.idTagged);
   }
 
   /** The domain value, which `load`/`set` keep in the entity's `__orm.data` like any other column. */
@@ -166,7 +184,15 @@ function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldNam
     const api = getEmInternalApi(em);
     for (let i = 0; i < rows.length; i++) {
       const entity = api.getEntity(tagId(meta, rows[i].id));
-      if (entity) getInstanceData(entity).data[fieldName] = field.serde.fromRow(rowData, i);
+      if (!entity) continue;
+      const instanceData = getInstanceData(entity);
+      const value = field.serde.fromRow(rowData, i);
+      // If the field was set before it was loaded, keep the set value, and record the db value as its original
+      if (instanceData.originalData[fieldName] === notLoadedValue) {
+        resolveOriginalValue(entity, field, value);
+      } else {
+        instanceData.data[fieldName] = value;
+      }
     }
   });
 }

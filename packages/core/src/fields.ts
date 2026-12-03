@@ -2,7 +2,14 @@ import { getInstanceData } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
-import { cleanStringValue, ensureNotDeleted, maybeResolveReferenceToId } from "src/index.ts";
+import {
+  JsonSerde,
+  SuperstructSerde,
+  ZodSerde,
+  cleanStringValue,
+  ensureNotDeleted,
+  maybeResolveReferenceToId,
+} from "src/index.ts";
 import type { InstanceData } from "src/InstanceData.ts";
 import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
 import { maybeRequireTemporal } from "src/serde/temporal.ts";
@@ -159,7 +166,7 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
     if (fieldName in flushedData) {
       // We've already copied the last-micro-flush value into flushedData,
       // are we changing back to that? If so, we won't need another micro-flush.
-      if (equalOrSameEntity(flushedData[fieldName], newValue)) {
+      if (fieldValueEquals(field, flushedData[fieldName], newValue)) {
         delete flushedData[fieldName];
       } else {
         // Otherwise just let data[fieldName] get the even-newer value, and keep
@@ -220,10 +227,62 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
   return true;
 }
 
+/**
+ * Returns whether setting `field` from `a` to `b` is a noop.
+ *
+ * JSON fields compare structurally, because jsonb values loaded from the db are freshly-parsed
+ * objects, so `===` would treat every deep-equal `set` as a change, and issue a needless UPDATE.
+ *
+ * The lazy-field `notLoadedValue` symbol never equals any value, because symbols only `===` themselves.
+ */
 function fieldValueEquals(field: Field, a: unknown, b: unknown): boolean {
   // Primitive scalar sets are the common path, so avoid Date/Temporal/entity checks when both values cannot need them.
   if (field.kind !== "m2o" && field.kind !== "poly" && isNonObjectValue(a) && isNonObjectValue(b)) return a === b;
+  if (isJsonField(field)) return jsonValueEquals(a, b);
   return equalOrSameEntity(a, b);
+}
+
+/**
+ * Returns whether `field` holds a plain JSON value, i.e. a jsonb column without a custom serde.
+ *
+ * Codegen types every jsonb column as `"Object"`, but a jsonb column with a custom serde can hold
+ * class instances, so we only trust the JSON, superstruct, and zod codecs to return plain JSON.
+ */
+function isJsonField(field: Field): boolean {
+  if (field.kind !== "primitive" || field.type !== "Object") return false;
+  const codec = field.serde.columns[0]?.codec;
+  return codec instanceof JsonSerde || codec instanceof SuperstructSerde || codec instanceof ZodSerde;
+}
+
+/**
+ * Compares two JSON values structurally.
+ *
+ * Object keys are compared regardless of order, because Postgres jsonb doesn't keep key order.
+ * Keys whose value is `undefined` are ignored, because `JSON.stringify` drops them on write.
+ * Other leaves, like a `Date` from a zod transform, or a class instance, fall back to `equal`.
+ */
+function jsonValueEquals(a: unknown, b: unknown): boolean {
+  if (equal(a, b)) return true;
+
+  // Arrays must match element by element, in order
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((value, i) => jsonValueEquals(value, b[i]));
+  }
+
+  // Plain objects must have the same defined keys, in any order, with equal values
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const aKeys = Object.keys(a).filter((key) => a[key] !== undefined);
+  const bKeyCount = Object.keys(b).filter((key) => b[key] !== undefined).length;
+  if (aKeys.length !== bKeyCount) return false;
+  return aKeys.every((key) => jsonValueEquals(a[key], b[key]));
+}
+
+/** Returns whether `value` is an object literal, i.e. what `JSON.parse` returns, and not a class instance. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function isNonObjectValue(value: unknown): boolean {

@@ -38,6 +38,7 @@ import { twoOf } from "src/utils";
 
 import {
   Author,
+  AuthorStat,
   Book,
   BookReview,
   Color,
@@ -50,6 +51,7 @@ import {
   SmallPublisher,
   bookReviewBeforeFlushRan,
   newAuthor,
+  newAuthorStat,
   newBook,
   newBookReview,
   newLargePublisher,
@@ -1326,6 +1328,69 @@ describe("EntityManager", () => {
           2,
         ),
       );
+    });
+
+    it("does not change a jsonb object set to a deep-equal copy", async () => {
+      // Given an Author with a persisted superstruct address
+      await insertAuthor({ first_name: "a1", address: { street: "1 Main" } });
+      const em = newEntityManager();
+      const a = await em.load(Author, "a:1");
+      // When the address is set to a separate but deep-equal object
+      a.address = { street: "1 Main" };
+      // Then the Author is not dirty
+      expect(a.isDirtyEntity).toBe(false);
+      // And query tracking starts before the flush
+      resetQueryCount();
+      // When flushing
+      await em.flush();
+      // Then no UPDATE is issued
+      expect(queries).toEqual([]);
+    });
+
+    it("does not change a jsonb array of objects set to a deep-equal copy", async () => {
+      // Given an AuthorStat with a persisted json array of objects
+      await newAuthorStat(newEntityManager(), { json: [{ id: "a", n: 1 }] }).em.flush();
+      const em = newEntityManager();
+      const stat = await em.load(AuthorStat, "as:1");
+      // When the json is set to a separate but deep-equal array
+      stat.json = [{ id: "a", n: 1 }];
+      // Then the AuthorStat is not dirty
+      expect(stat.isDirtyEntity).toBe(false);
+    });
+
+    it("does not change a jsonb object set to the same keys in a different order", async () => {
+      // Given an AuthorStat with a persisted json object
+      await newAuthorStat(newEntityManager(), { json: { a: 1, b: { c: 2, d: 3 } } }).em.flush();
+      const em = newEntityManager();
+      const stat = await em.load(AuthorStat, "as:1");
+      // When the json is set to the same keys and values, listed in a different order
+      stat.json = { b: { d: 3, c: 2 }, a: 1 };
+      // Then the AuthorStat is not dirty
+      expect(stat.isDirtyEntity).toBe(false);
+    });
+
+    it("changes a jsonb object whose nested value differs", async () => {
+      // Given an AuthorStat with a persisted nested json object
+      await newAuthorStat(newEntityManager(), { json: { a: { b: 1 } } }).em.flush();
+      const em = newEntityManager();
+      const stat = await em.load(AuthorStat, "as:1");
+      // When the json is set to an object whose nested value differs
+      stat.json = { a: { b: 2 } };
+      // Then the json field is changed
+      expect(stat.changes.json.hasChanged).toBe(true);
+    });
+
+    it("is clean after a jsonb object is changed and then set back to a deep-equal original", async () => {
+      // Given an Author with a persisted superstruct address
+      await insertAuthor({ first_name: "a1", address: { street: "1 Main" } });
+      const em = newEntityManager();
+      const a = await em.load(Author, "a:1");
+      // And the address is changed to a different street
+      a.address = { street: "2 Main" };
+      // When the address is set back to a deep-equal copy of the original
+      a.address = { street: "1 Main" };
+      // Then the Author is not dirty
+      expect(a.isDirtyEntity).toBe(false);
     });
   });
   it("fails on optimistic lock collisions", async () => {

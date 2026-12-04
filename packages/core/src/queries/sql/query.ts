@@ -2186,7 +2186,8 @@ function decodeValue(expr: BaseExpr, value: unknown): unknown {
   return value === null ? undefined : expr.decode(value);
 }
 
-const ORDER_BY_DIRECTIONS: readonly OrderByDirection[] = [
+/** The valid `orderBy` directions, which `em.query` and `em.find` check before interpolating a direction into SQL. */
+export const ORDER_BY_DIRECTIONS: readonly OrderByDirection[] = [
   "ASC",
   "DESC",
   "ASC NULLS FIRST",

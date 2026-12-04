@@ -73,6 +73,7 @@ await em.find(Author, { publisher: p }, {
 });
 ```
 
+Directions are `"ASC"` or `"DESC"`, optionally with `NULLS FIRST`/`NULLS LAST`, i.e. `"DESC NULLS LAST"`.
 Results always end with `ORDER BY id` for stable ordering. `findOne`/`findOneOrFail` take the same
 `populate` option; `em.load`/`em.loadAll` take the hint directly as their 3rd argument.
 

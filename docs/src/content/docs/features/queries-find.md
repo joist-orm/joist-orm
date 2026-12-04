@@ -239,6 +239,30 @@ This approach is admittedly contrary to `null` vs. `undefined` behavior in the r
 
 :::
 
+## Ordering
+
+The `orderBy` option sorts by the entity's own fields, or by the fields of its many-to-one relations, which Joist `LEFT OUTER JOIN`s in for you:
+
+```ts
+await em.find(Author, {}, { orderBy: { lastName: "ASC" } });
+await em.find(Author, {}, { orderBy: { publisher: { name: "DESC" } } });
+```
+
+To sort by multiple fields, pass an array, in order of precedence:
+
+```ts
+await em.find(Author, {}, { orderBy: [{ lastName: "ASC" }, { firstName: "ASC" }] });
+```
+
+Besides `"ASC"` and `"DESC"`, a direction can also say where `NULL`s go, with `"ASC NULLS FIRST"`, `"ASC NULLS LAST"`, `"DESC NULLS FIRST"`, or `"DESC NULLS LAST"`. Otherwise Postgres puts `NULL`s last for `ASC`, and first for `DESC`.
+
+```ts
+// Authors without a publisher, so with a `NULL` publisher name, come first
+await em.find(Author, {}, { orderBy: { publisher: { name: "ASC NULLS FIRST" } } });
+```
+
+Like conditions, an `undefined` direction is pruned. After the requested order (and any [default order](/getting-started/configuration/#entitiesorderby) from `joist-config.json`), Joist always orders by `id`, so that results are deterministic.
+
 ## Incrementally Building Queries
 
 Joist's filters, specifically the `FilterWithAlias` type, can be used to incrementally create/combine queries, in a fashion similar to Rails relations. For example something like:

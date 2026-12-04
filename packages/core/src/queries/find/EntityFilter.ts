@@ -3,6 +3,7 @@ import type { FindFilterOptions, IdOf } from "src/EntityManager.ts";
 import type { AndCondition, DomainPredicate, OrCondition, UnbrandedPredicate } from "src/queries/conditions.ts";
 import type { Alias } from "src/queries/find/Aliases.ts";
 import { type Scope, isScope, resolveScope } from "src/queries/find/scopes.ts";
+import type { OrderByDirection } from "src/queries/sql/query.ts";
 import type { FieldsOf, FilterOf, OrderOf } from "src/typeMap.ts";
 
 /** Combines a `where` filter with optional `orderBy`, `limit`, and `offset` settings. */
@@ -18,7 +19,12 @@ export type FilterAndSettings<T extends Entity> = {
   optimizeJoinsToExists?: boolean;
 };
 
-export type OrderBy = "ASC" | "DESC";
+/**
+ * An `em.find` `orderBy` direction, i.e. `"ASC"`, or `"DESC NULLS LAST"` to also control where `NULL`s sort.
+ *
+ * These are the same directions as `em.query`'s keyed `orderBy`.
+ */
+export type OrderBy = OrderByDirection;
 
 /**
  * A filter for an entity of type `T` for `em.find` inline conditions.

@@ -21,6 +21,7 @@ import { type Scope, isScope, isScopeJoinFilter, resolveScope } from "src/querie
 import type { ColumnCondition, ParsedExpressionFilter, RawCondition } from "src/queries/parsedConditions.ts";
 import { isDeferredCondition } from "src/queries/sql/Expr.ts";
 import { kq, kqDot } from "src/queries/sql/keywords.ts";
+import { ORDER_BY_DIRECTIONS } from "src/queries/sql/query.ts";
 import { type ParsedEntityFilter, mapToDb, parseEntityFilter, parseValueFilter } from "src/queries/valueFilters.ts";
 import { abbreviation, fail } from "src/utils.ts";
 
@@ -676,6 +677,8 @@ export function parseFindQuery(
       if (!value) continue; // prune undefined
       const field = meta.allFields[key] ?? fail(`${key} not found on ${meta.tableName}`);
       if (field.kind === "primitive" || field.kind === "primaryKey" || field.kind === "enum") {
+        // The direction is interpolated into the SQL, so never trust it, i.e. it might be a request param
+        if (!ORDER_BY_DIRECTIONS.includes(value)) fail(`Invalid orderBy direction '${value}' for ${key}`);
         const column = field.serde.columns[0];
         orderBys.push({
           alias: `${alias}${field.aliasSuffix ?? ""}`,

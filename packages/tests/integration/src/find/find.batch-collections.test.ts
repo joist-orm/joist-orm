@@ -323,6 +323,38 @@ describe("find.batch-collections", () => {
     `);
   });
 
+  it("preserves to-one joined nulls first ordering in each merged entry", async () => {
+    // Given authors whose publisher names sort in the opposite order to their ids
+    await insertPublisher({ id: 1, name: "z" });
+    await insertPublisher({ id: 2, name: "a" });
+    await insertAuthor({ first_name: "z-publisher", publisher_id: 1 });
+    await insertAuthor({ first_name: "a-publisher", publisher_id: 2 });
+    await insertBook({ title: "one", author_id: 1 });
+    await insertBook({ title: "two", author_id: 1 });
+    await insertBook({ title: "one", author_id: 2 });
+    // And an author with no publisher
+    await insertAuthor({ first_name: "no-publisher" });
+    await insertBook({ title: "two", author_id: 3 });
+    const em = newEntityManager();
+    resetQueryCount();
+    // When the entries request ordering by a to-one joined column with nulls first
+    const results = await Promise.all(
+      ["one", "two"].map((title) =>
+        em.find(Author, { books: { title } }, { orderBy: { publisher: { name: "ASC NULLS FIRST" } } }),
+      ),
+    );
+    // Then the null publisher sorts first in its entry, through the batched query
+    expect(results.map((rows) => rows.map((a) => a.firstName))).toEqual([
+      ["a-publisher", "z-publisher"],
+      ["no-publisher", "z-publisher"],
+    ]);
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "WITH _find (tag, arg0) AS MATERIALIZED (SELECT unnest($1::int[]), unnest_arrays($2::character varying[][])),  _cand AS MATERIALIZED (SELECT a AS _entity, ARRAY(SELECT b.title FROM books AS b WHERE (a.id = b.author_id AND b.deleted_at IS NULL) AND b.title = ANY($3)) AS _c0, p.name AS _o0, a.id AS _o1 FROM authors AS a LEFT OUTER JOIN publishers AS p ON a.publisher_id = p.id WHERE a.deleted_at IS NULL AND EXISTS (SELECT 1 FROM books AS b WHERE a.id = b.author_id AND b.deleted_at IS NULL AND b.title = ANY($4))),  _matched AS MATERIALIZED (SELECT a._entity, a._o0, a._o1, ARRAY(SELECT _find.tag FROM _find WHERE (a._c0 && _find.arg0)) AS _tags FROM _cand AS a) SELECT (a._entity).*, a._tags FROM _matched AS a WHERE cardinality(a._tags) > 0 ORDER BY a._o0 ASC NULLS FIRST, a._o1 ASC LIMIT $5",
+     ]
+    `);
+  });
+
   it("merges different parent references with a shared collection filter", async () => {
     // Given authors at two publishers with matching books
     await insertPublisher({ id: 1, name: "p1" });

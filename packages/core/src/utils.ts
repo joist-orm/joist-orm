@@ -1,7 +1,6 @@
 import { type Entity } from "src/Entity.ts";
 import { isDefined } from "src/EntityManager.ts";
 import type { New } from "src/loading/loadHints.ts";
-import type { OrderBy } from "src/queries/find/EntityFilter.ts";
 import { isReactiveField, isReference } from "src/relations/index.ts";
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -177,7 +176,7 @@ export function asNew<T extends Entity>(entity: T): New<T> {
   return entity as New<T>;
 }
 
-export function compareValues(av: any, bv: any, direction: OrderBy): number {
+export function compareValues(av: any, bv: any, direction: "ASC" | "DESC"): number {
   const d = direction === "ASC" ? 1 : -1;
   if (isReactiveField(av)) {
     av = !av.isSet ? -1 : av.get;

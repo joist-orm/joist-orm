@@ -1812,6 +1812,75 @@ describe("em.find", () => {
     });
   });
 
+  it("can order by string asc nulls first", async () => {
+    // Given authors with and without last names
+    await insertAuthor({ first_name: "a1", last_name: "l2" });
+    await insertAuthor({ first_name: "a2" });
+    await insertAuthor({ first_name: "a3", last_name: "l1" });
+    const em = newEntityManager();
+    resetQueryCount();
+    // When ordering by last name with nulls first, instead of PostgreSQL's default of last for ASC
+    const orderBy = { lastName: "ASC NULLS FIRST" } satisfies AuthorOrder;
+    const authors = await em.find(Author, {}, { orderBy });
+    // Then the author without a last name comes first, and the rest are still ascending
+    expect(authors).toMatchEntity([{ firstName: "a2" }, { firstName: "a3" }, { firstName: "a1" }]);
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT a.* FROM authors AS a WHERE a.deleted_at IS NULL ORDER BY a.last_name ASC NULLS FIRST, a.id ASC LIMIT $1",
+     ]
+    `);
+  });
+
+  it("can order by string desc nulls last", async () => {
+    // Given authors with and without last names
+    await insertAuthor({ first_name: "a1", last_name: "l1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertAuthor({ first_name: "a3", last_name: "l2" });
+    const em = newEntityManager();
+    resetQueryCount();
+    // When ordering by last name with nulls last, instead of PostgreSQL's default of first for DESC
+    const orderBy = { lastName: "DESC NULLS LAST" } satisfies AuthorOrder;
+    const authors = await em.find(Author, {}, { orderBy });
+    // Then the author without a last name comes last, and the rest are still descending
+    expect(authors).toMatchEntity([{ firstName: "a3" }, { firstName: "a1" }, { firstName: "a2" }]);
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT a.* FROM authors AS a WHERE a.deleted_at IS NULL ORDER BY a.last_name DESC NULLS LAST, a.id ASC LIMIT $1",
+     ]
+    `);
+  });
+
+  it("can order by joined string asc nulls first", async () => {
+    // Given authors with publishers, and an author without a publisher
+    await insertPublisher({ name: "pB" });
+    await insertPublisher({ id: 2, name: "pA" });
+    await insertAuthor({ first_name: "aB", publisher_id: 1 });
+    await insertAuthor({ first_name: "aA", publisher_id: 2 });
+    await insertAuthor({ first_name: "aNone" });
+    const em = newEntityManager();
+    resetQueryCount();
+    // When ordering by publisher name with nulls first
+    const orderBy = { publisher: { name: "ASC NULLS FIRST" } } satisfies AuthorOrder;
+    const authors = await em.find(Author, {}, { orderBy });
+    // Then the author without a publisher comes first, and the rest are by publisher name
+    expect(authors).toMatchEntity([{ firstName: "aNone" }, { firstName: "aA" }, { firstName: "aB" }]);
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT a.* FROM authors AS a LEFT OUTER JOIN publishers AS p ON a.publisher_id = p.id WHERE a.deleted_at IS NULL ORDER BY p.name ASC NULLS FIRST, a.id ASC LIMIT $1",
+     ]
+    `);
+  });
+
+  it("rejects an unknown order by direction", async () => {
+    // Given an order by direction from an untrusted request param
+    const orderBy: AuthorOrder = { firstName: "ASC; DROP TABLE authors" as any };
+    const em = newEntityManager();
+    // When finding with it
+    const authors = em.find(Author, {}, { orderBy });
+    // Then it's rejected instead of being put into the SQL
+    await expect(authors).rejects.toThrow("Invalid orderBy direction 'ASC; DROP TABLE authors' for firstName");
+  });
+
   it("can find empty results in a loop", async () => {
     await insertAuthor({ first_name: "a1" });
     const em = newEntityManager();

@@ -486,6 +486,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       pendingPercolate: this.#pendingPercolate,
       mutatedCollections: new Set(),
       pendingLoads: new Set(),
+      pendingLazyFields: new Set(),
       hooks: this.#hooks,
       rm: this.#rm,
       indexManager: this.#indexManager,
@@ -2167,6 +2168,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // fields on entities that will be deleted (and probably have unset/invalid FKs
         // that would NPE their logic anyway).
         await this.flushDeletes();
+        // Load collections and lazy fields that were set before they were loaded, so reactions see
+        // everything those sets changed, and don't react to sets that didn't change anything.
+        await this.#resolveSetsBeforeLoad();
         // Recalc before we run hooks, so the hooks will see the latest calculated values.
         await this.#rm.recalcPendingReactables("reactables", validateOnly);
       });
@@ -2183,12 +2187,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       const runHooksOnPendingEntities = async (): Promise<Entity[]> => {
         if (hookLoops++ >= 10) throw new Error("runHooksOnPendingEntities has ran 10 iterations, aborting");
 
-        // Resolve any pending o2m/m2m sets (set() called before load — need to load from DB to diff)
-        const pendingLoads = [...getEmInternalApi(this).pendingLoads];
-        if (pendingLoads.length > 0) {
-          getEmInternalApi(this).pendingLoads.clear();
-          await Promise.all(pendingLoads.map((collection) => collection.load()));
-        }
+        // Resolve any pending o2m/m2m/lazy field sets (set() called before load — need to load from DB to diff),
+        // i.e. from reactions in the RQF loop, before we look for dirty entities
+        await this.#resolveSetsBeforeLoad();
 
         // Any dirty entities we find, even if we skipped firing their hooks on this loop
         const pendingFlush: Set<Entity> = new Set();
@@ -2235,13 +2236,15 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             recalcSynchronousDerivedFields(todos);
 
             // The hooks could have deleted this-loop or prior-loop entities, so re-cascade again.
-            // Reactions (the recalc below) can themselves `em.delete` entities, so keep draining
-            // until both deletes and recalcs have settled.
+            // Reactions (the recalc below) can themselves `em.delete` entities, or set unloaded
+            // collections/lazy fields, so keep draining until deletes, sets, and recalcs have settled.
             do {
               await this.flushDeletes();
+              // The hooks could have set collections or lazy fields before loading them, so resolve them before reacting
+              await this.#resolveSetsBeforeLoad();
               // The hooks could have changed fields, so recalc again.
               await this.#rm.recalcPendingReactables("reactables", validateOnly);
-            } while (this.#pendingDeletes.length > 0);
+            } while (this.#pendingDeletes.length > 0 || this.#hasSetsBeforeLoad);
             // We may have reactables that failed earlier, but will succeed now that hooks have been run and cascade
             // deletes have been processed
             if (this.#rm.hasPendingTypeErrors) {
@@ -2984,6 +2987,31 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     return "EntityManager";
   }
 
+  /**
+   * Loads collections and lazy fields that were set before they were loaded.
+   *
+   * These sets only know what they changed once the db values are loaded, i.e. which children
+   * an `o2m.set` removed, or whether a `LazyField.set` changed the column at all. So `em.flush`
+   * calls this before each pass of reactions, and before it looks for dirty entities.
+   */
+  async #resolveSetsBeforeLoad(): Promise<void> {
+    const { pendingLoads, pendingLazyFields } = getEmInternalApi(this);
+    const collections = [...pendingLoads];
+    const lazyFields = [...pendingLazyFields];
+    pendingLoads.clear();
+    pendingLazyFields.clear();
+    await Promise.all([
+      ...collections.map((c) => c.load()),
+      ...lazyFields.map((lazyField) => lazyField.resolveSetBeforeLoad()),
+    ]);
+  }
+
+  /** Whether any collections or lazy fields were set before they were loaded, and still need resolving. */
+  get #hasSetsBeforeLoad(): boolean {
+    const { pendingLoads, pendingLazyFields } = getEmInternalApi(this);
+    return pendingLoads.size > 0 || pendingLazyFields.size > 0;
+  }
+
   /** Recursively cascades any pending deletions. */
   private async flushDeletes(): Promise<void> {
     let entities = this.#pendingDeletes;
@@ -3521,6 +3549,9 @@ export interface EntityManagerInternalApi {
 
   /** O2M/M2M collections with pending set() calls that need resolution before flush. */
   pendingLoads: Set<Collection<any, any>>;
+
+  /** Lazy fields set before they were loaded, whose db values flush loads to see if the sets changed them. */
+  pendingLazyFields: Set<LazyFieldImpl<any, any>>;
 
   /** Map of taggedId -> fieldName -> join-loaded data. */
   getPreloadedRelation<U>(taggedId: string, fieldName: string): U[] | undefined;

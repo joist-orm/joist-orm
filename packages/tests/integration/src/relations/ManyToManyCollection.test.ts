@@ -1032,4 +1032,24 @@ describe("ManyToManyCollection", () => {
       expect(tag.books.getWithDeleted).toMatchEntity([{ title: "b1" }]);
     });
   });
+
+  it("can set when unloaded in a hook", async () => {
+    // Given an author with tags t1 and t2
+    await insertAuthor({ first_name: "a1" });
+    await insertTag({ name: "t1" });
+    await insertTag({ name: "t2" });
+    await insertAuthorToTag({ author_id: 1, tag_id: 1 });
+    await insertAuthorToTag({ author_id: 1, tag_id: 2 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    const t2 = await em.load(Tag, "t:2");
+    // And the author is renamed, so its hooks run
+    a1.firstName = "a2";
+    // And its beforeFlush hook will set its tags to only t2, without loading them first
+    a1.transientFields.setTagsInFlush = [t2];
+    // When flushing
+    await em.flush();
+    // Then t1 was removed
+    expect(await select("authors_to_tags")).toMatchObject([{ author_id: 1, tag_id: 2 }]);
+  });
 });

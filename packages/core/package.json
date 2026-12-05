@@ -53,7 +53,7 @@
     "@swc/core": "1.16.22",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "jest": "30.4.2",
     "temporal-polyfill": "^1.0.8",
     "tsconfig-paths": "^4.2.0",

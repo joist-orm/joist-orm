@@ -338,16 +338,16 @@ export function addColumns(b: MigrationBuilder, tableName: string, columns: Colu
 }
 
 /**
- * Returns the index name node-pg-migrate would generate, unless that is over Postgres' 63 char limit.
+ * Returns the index name node-pg-migrate would generate, shortened when it is over Postgres' 63 byte limit.
  *
  * Postgres silently truncates longer names, so two indexes on the same table can end up with the same name.
  * In that case we keep a prefix of the name (so it still sorts next to its table) and replace the tail with
  * a hash of the full name, which keeps it deterministic and unique.
  */
-function indexName(tableName: string, columns: string[], unique = false): string | undefined {
+function indexName(tableName: string, columns: string[], unique = false): string {
   const name = `${tableName}_${columns.join("_")}${unique ? "_unique" : ""}_index`;
   // Postgres' limit is 63 bytes (not chars), so a multibyte name can overflow while being under 63 chars
-  if (Buffer.byteLength(name) <= 63) return undefined;
+  if (Buffer.byteLength(name) <= 63) return name;
   return `${truncateBytes(name, 54)}_${createHash("sha1").update(name).digest("hex").slice(0, 8)}`;
 }
 

@@ -165,7 +165,7 @@ export class ReactiveReferenceImpl<
             getEmInternalApi(this.entity.em).isLoadedCache.add(this);
             // Go through `this.get` so that `setField` is called to set our latest value
             this.#isCached = false;
-            return this.doGet(opts);
+            return this.doGet(opts?.withDeleted === true);
           })
           .finally(() => {
             this.#loadPromise = undefined;
@@ -198,7 +198,7 @@ export class ReactiveReferenceImpl<
     // IsLoadedCache/resetIsLoaded infra is good enough to "see all invalidating mutations",
     // so we don't need this explicit reset.
     // this.#isCached = false;
-    return this.doGet(opts);
+    return this.doGet(opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
@@ -224,18 +224,24 @@ export class ReactiveReferenceImpl<
     this.#isCached = false;
   }
 
-  private doGet(opts?: { withDeleted?: boolean }): U | N {
+  /**
+   * Returns our cached or recalculated value.
+   *
+   * This takes a `withDeleted` boolean instead of an opts object because V8 doesn't inline
+   * this method, so an opts object would be allocated on every `.get`.
+   */
+  private doGet(withDeleted: boolean): U | N {
     const { fn } = this;
     ensureNotDeleted(this.entity, "pending");
     // Fast pass if we've already calculated this (cache invalidation will happen on
     // any mutation via #resetIsLoaded)..
     if (this.#isCached) {
-      return this.filterDeleted(this.#state.doGet() as U | N, opts);
+      return this.filterDeleted(this.#state.doGet() as U | N, withDeleted);
     }
     // Call isLoaded to probe the load hint, and get `#isLoaded` set, but still have
     // our `if` check the raw `#isLoaded` to know if we should eval-latest or return `loaded`.
     if (this.isLoaded && this.#state.kind === "full") {
-      const newValue = this.filterDeleted(fn(this.entity as any) as any, opts);
+      const newValue = this.filterDeleted(fn(this.entity as any) as any, withDeleted);
       // It's cheap to set this every time we're called, i.e. even if it's not the
       // official "being called during em.flush" update (...unless we're accessing it
       // during the validate phase of `em.flush`, then skip it to avoid tripping up
@@ -256,7 +262,7 @@ export class ReactiveReferenceImpl<
       const noun = this.entity.isNewEntity ? "derived" : "loaded";
       throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
     }
-    return this.filterDeleted(this.#state.doGet() as U | N, opts);
+    return this.filterDeleted(this.#state.doGet() as U | N, withDeleted);
   }
 
   get fieldValue(): U | N {
@@ -264,11 +270,11 @@ export class ReactiveReferenceImpl<
   }
 
   get getWithDeleted(): U | N {
-    return this.doGet({ withDeleted: true });
+    return this.doGet(true);
   }
 
   get get(): U | N {
-    return this.doGet({ withDeleted: false });
+    return this.doGet(false);
   }
 
   set(_: U | N): void {
@@ -378,7 +384,7 @@ export class ReactiveReferenceImpl<
   current(opts?: { withDeleted?: boolean }): U | string | N {
     const current = getField(this.entity, this.fieldName);
     if (current !== undefined && isEntity(current)) {
-      return this.filterDeleted(current as U, opts);
+      return this.filterDeleted(current as U, opts?.withDeleted === true);
     }
     return current;
   }
@@ -410,8 +416,8 @@ export class ReactiveReferenceImpl<
    * (Contrasted with `author.books.get` which is more intuitive to have soft-deleted
    * entities filtered out, i.e. it doesn't fundamentally change the return type.)
    */
-  private filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
-    if (entity && (!opts || !opts.withDeleted) && entity.isDeletedEntity) {
+  private filterDeleted(entity: U | N, withDeleted: boolean): U | N {
+    if (entity && !withDeleted && entity.isDeletedEntity) {
       return undefined!;
     }
     return entity;

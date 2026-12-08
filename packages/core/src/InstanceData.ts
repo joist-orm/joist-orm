@@ -47,38 +47,25 @@ export class InstanceData {
   #referenceHistory: Record<string, any[]> | undefined = undefined;
   /** A bag to keep the flushed-to-database values, only for AsyncReactiveField reactivity. */
   flushedData: Record<any, any> | undefined;
-  /** Packs new/deleted operations, touch state, and pre-write hook state into one slot. */
+  /**
+   * Packs new/deleted operations, touch state, and pre-write hook state into one slot.
+   *
+   * - Bits 0-1 hold the new `Operation`, where 0 means the entity was loaded, i.e. not new.
+   * - Bits 2-3 hold the deleted `Operation`, where 0 means the entity is not deleted:
+   *   - `Pending` means we've been marked for deletion via `em.delete` but not issued a `DELETE`
+   *   - `Flushed` means we've flushed a `DELETE` but `em.flush` hasn't fully completed yet, likely due to AsyncReactiveField calcs
+   *   - `Complete` means we've been flushed and `em.flush` has completed
+   * - Bits 4-6 hold `isTouched`, `beforeCreateRan`, and `flushHooksCurrent`.
+   *
+   * We read and write these bits inline, instead of through `get #new`/`get #deleted` private
+   * accessors, because V8 doesn't inline private accessors, and `isDeletedEntity` is called
+   * on every `book.author.get`.
+   */
   #flags: number = 0;
   /** Assigned at creation and never changed or persisted. */
   clientId: string | undefined;
   /** The zero-based order this entity was registered with its EntityManager. */
   entityIndex: number = -1;
-
-  /** Whether our entity is new or not. */
-  get #new(): Operation | undefined {
-    const value = this.#flags & 0b11;
-    return value === 0 ? undefined : value;
-  }
-
-  set #new(op: Operation | undefined) {
-    this.#flags = (this.#flags & ~0b11) | (op ?? 0);
-  }
-
-  /**
-   * Whether our entity has been deleted or not.
-   *
-   * - `pending` means we've been marked for deletion via `em.delete` but not issued a `DELETE`
-   * - `flushed` means we've flushed a `DELETE` but `em.flush` hasn't fully completed yet, likely due to AsyncReactiveField calcs
-   * - `deleted` means we've been flushed and `em.flush` has completed
-   */
-  get #deleted(): Operation | undefined {
-    const value = (this.#flags >> 2) & 0b11;
-    return value === 0 ? undefined : value;
-  }
-
-  set #deleted(op: Operation | undefined) {
-    this.#flags = (this.#flags & ~0b1100) | ((op ?? 0) << 2);
-  }
 
   /** Whether our entity should flush regardless of any other changes. */
   get isTouched(): boolean {
@@ -113,12 +100,13 @@ export class InstanceData {
     this.em = em;
     this.metadata = metadata;
     if (isNew) {
-      this.#new = Operation.Pending;
+      // Inline setting the new bits to `Pending` because v8 doesn't inline private accessors
+      this.#flags = (this.#flags & ~0b11) | Operation.Pending;
       this.data = {};
       this.flushedData = undefined;
       if (em) this.markMaybePending();
     } else {
-      this.#new = undefined;
+      // Loaded entities leave the new bits as 0
       this.data = {};
       this.flushedData = undefined;
     }
@@ -142,8 +130,13 @@ export class InstanceData {
   /** If `em.flush` has detected a dirty RQF, reset our internal dirty state, w/o reseting our external-dirty state. */
   resetForRqfLoop() {
     this.flushedData = {};
-    if (this.#new === Operation.Pending) this.#new = Operation.Flushed;
-    if (this.#deleted === Operation.Pending) this.#deleted = Operation.Flushed;
+    // Inline moving the new & deleted bits from `Pending` to `Flushed` because v8 doesn't inline private accessors
+    if ((this.#flags & 0b11) === Operation.Pending) {
+      this.#flags = (this.#flags & ~0b11) | Operation.Flushed;
+    }
+    if (((this.#flags >> 2) & 0b11) === Operation.Pending) {
+      this.#flags = (this.#flags & ~0b1100) | (Operation.Flushed << 2);
+    }
   }
 
   resetAfterFlushed() {
@@ -152,23 +145,30 @@ export class InstanceData {
     this.flushedData = undefined;
     this.isTouched = false;
     this.flushHooksCurrent = false;
-    if (this.#new === Operation.Pending || this.#new === Operation.Flushed) {
-      this.#new = Operation.Complete;
+    // Inline moving the new & deleted bits from `Pending`/`Flushed` to `Complete` because v8 doesn't inline private accessors
+    const newOp = this.#flags & 0b11;
+    if (newOp === Operation.Pending || newOp === Operation.Flushed) {
+      this.#flags = (this.#flags & ~0b11) | Operation.Complete;
     }
-    if (this.#deleted === Operation.Pending || this.#deleted === Operation.Flushed) {
-      this.#deleted = Operation.Complete;
+    const deletedOp = (this.#flags >> 2) & 0b11;
+    if (deletedOp === Operation.Pending || deletedOp === Operation.Flushed) {
+      this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
     }
     this.unmarkMaybePending();
   }
 
   /** Our public-facing `isNewEntity`. */
   get isNewEntity(): boolean {
-    return this.#new !== undefined && this.#new !== Operation.Complete;
+    // Inline reading the new bits because v8 doesn't inline private accessors
+    const newOp = this.#flags & 0b11;
+    // 0 means the entity was loaded, and `Complete` means it was new but has been flushed
+    return newOp !== 0 && newOp !== Operation.Complete;
   }
 
   /** Our public-facing `isDeletedEntity`. */
   get isDeletedEntity(): boolean {
-    return this.#deleted !== undefined;
+    // Inline reading the deleted bits because v8 doesn't inline private accessors
+    return (this.#flags & 0b1100) !== 0;
   }
 
   /** The original values of mutated fields; a shared empty object until the entity is actually mutated. */
@@ -183,18 +183,21 @@ export class InstanceData {
 
   /** This is our internal "is pending flush", which is aware of RQF micro-flush loops. */
   get pendingOperation(): "insert" | "update" | "delete" | "none" | "created-then-deleted" {
-    if (this.#deleted !== undefined) {
+    // Inline reading the new & deleted bits because v8 doesn't inline private accessors
+    const newOp = this.#flags & 0b11;
+    const deletedOp = (this.#flags >> 2) & 0b11;
+    if (deletedOp !== 0) {
       // Mark entities that were created and them immediately `em.delete`-d; granted this is
       // probably rare, but we shouldn't run hooks or have the driver try and delete these.
       // Note that we return them, instead of skipping entirely, so that fixupCreatedThenDeleted
       // can later be called.
-      return this.#deleted === Operation.Pending && this.#new === Operation.Pending
+      return deletedOp === Operation.Pending && newOp === Operation.Pending
         ? "created-then-deleted"
-        : this.#deleted === Operation.Pending
+        : deletedOp === Operation.Pending
           ? "delete"
           : "none";
-    } else if (this.#new === Operation.Pending) {
-      // Per ^, if `#new === flushed`, we fall through to check if micro-flush UPDATEs are required
+    } else if (newOp === Operation.Pending) {
+      // Per ^, if `newOp === Flushed`, we fall through to check if micro-flush UPDATEs are required
       return "insert";
     } else if (this.flushedData) {
       return hasAnyKey(this.flushedData) ? "update" : "none";
@@ -214,12 +217,14 @@ export class InstanceData {
 
   /** Called when an `em.load` tries to find the entity and it's just gone from the db. */
   markDeletedBecauseNotFound(): void {
-    this.#deleted = Operation.Complete;
+    // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
+    this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
   markDeleted(): boolean {
-    if (this.#deleted === undefined) {
+    // Inline checking the deleted bits are unset because v8 doesn't inline private accessors
+    if ((this.#flags & 0b1100) === 0) {
       // Let any OneToManyCollection/ReactiveField/ReactiveReference.get caches know that they should recalc
       // (i.e. their filterDeleted logic) by asserting the `deleteBook.author` field is changing.
       const api = getEmInternalApi(this.em);
@@ -239,7 +244,8 @@ export class InstanceData {
           throw new Error(`Unhandled field kind ${field}`);
         }
       }
-      this.#deleted = Operation.Pending;
+      // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
+      this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
       this.markMaybePending();
       return true;
     }
@@ -248,7 +254,8 @@ export class InstanceData {
 
   fixupCreatedThenDeleted(): void {
     // Ideally we could do this via `resetAfterFlushed`?
-    this.#deleted = Operation.Complete;
+    // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
+    this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
     this.unmarkMaybePending();
   }
 
@@ -294,7 +301,8 @@ export class InstanceData {
   }
 
   get isDeletedAndFlushed(): boolean {
-    return this.#deleted === Operation.Complete;
+    // Inline reading the deleted bits because v8 doesn't inline private accessors
+    return (this.#flags & 0b1100) === Operation.Complete << 2;
   }
 
   /**
@@ -310,8 +318,9 @@ export class InstanceData {
    * created it, so we can set the OneToManyCollection to loaded.
    */
   get isOrWasNew(): boolean {
-    // #new will be left as `complete`
-    return this.#new !== undefined;
+    // Inline reading the new bits because v8 doesn't inline private accessors.
+    // After a flush, they will be left as `Complete`, so any non-zero value means new or was new.
+    return (this.#flags & 0b11) !== 0;
   }
 }
 

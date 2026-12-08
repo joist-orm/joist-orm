@@ -149,18 +149,27 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     this.#state = source.#state.import(this, findEntity);
   }
 
-  private doGet(opts?: { withDeleted?: boolean }): U | N {
+  /**
+   * Returns the loaded entity, instant-loading it from the EM if it's already in memory.
+   *
+   * `.get` is often called in tight loops, so this avoids an opts object and only reassigns
+   * `#state` when it changes, i.e. on the unloaded -> loaded transition.
+   */
+  private doGet(withDeleted: boolean): U | N {
     ensureNotDeleted(this.entity, "pending");
-    this.#state = this.#state.maybeInstantLoad();
-    return this.filterDeleted(this.#state.doGet() as U | N, opts);
+    let state = this.#state;
+    if (!state.isLoaded) state = this.#state = state.maybeInstantLoad();
+    const value = state.doGet() as U | N;
+    // Pending-hard-deletes read as unset, unless the caller asked for them; see `filterDeleted`
+    return !withDeleted && value !== undefined && value.isDeletedEntity ? (undefined as N) : value;
   }
 
   get getWithDeleted(): U | N {
-    return this.doGet({ withDeleted: true });
+    return this.doGet(true);
   }
 
   get get(): U | N {
-    return this.doGet({ withDeleted: false });
+    return this.doGet(false);
   }
 
   /** Returns the id of the current value. */

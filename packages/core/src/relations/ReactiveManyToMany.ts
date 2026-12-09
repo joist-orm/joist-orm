@@ -98,7 +98,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
           this.#loadedMode = "full";
           this.#isLoaded = true;
           getEmInternalApi(this.entity.em).isLoadedCache.add(this);
-          return this.#doGet(opts);
+          return this.#doGet(opts?.withDeleted === true);
         }));
       } else {
         // Load from join table (existing materialized state)
@@ -108,11 +108,11 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
           this.#isLoaded = true;
           this.#loaded = loaded;
           getEmInternalApi(this.entity.em).isLoadedCache.add(this);
-          return this.#filterDeleted(loaded, opts);
+          return this.#filterDeleted(loaded, opts?.withDeleted === true);
         }));
       }
     }
-    return this.#doGet(opts);
+    return this.#doGet(opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
@@ -139,13 +139,19 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     this.#isCached = false;
   }
 
-  #doGet(opts?: { withDeleted?: boolean }): U[] {
+  /**
+   * Returns our cached or recalculated members.
+   *
+   * This takes a `withDeleted` boolean instead of an opts object because V8 doesn't inline
+   * this method, so an opts object would be allocated on every `.get`.
+   */
+  #doGet(withDeleted: boolean): U[] {
     const { fn } = this;
     ensureNotDeleted(this.entity, "pending");
     // Fast pass if we've already calculated this (cache invalidation will happen on
     // any mutation via #resetIsLoaded)..
     if (this.#isCached) {
-      return this.#filterDeleted(this.#loaded ?? [], opts) as U[];
+      return this.#filterDeleted(this.#loaded ?? [], withDeleted) as U[];
     }
     // Call isLoaded to probe the load hint, and get `#isLoaded` set, but still have
     // our `if` check the raw `#isLoaded` to know if we should eval-latest or return `loaded`.
@@ -172,15 +178,15 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       const noun = this.entity.isNewEntity ? "derived" : "loaded";
       throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
     }
-    return this.#filterDeleted(this.#loaded ?? [], opts) as U[];
+    return this.#filterDeleted(this.#loaded ?? [], withDeleted) as U[];
   }
 
   get getWithDeleted(): U[] {
-    return this.#doGet({ withDeleted: true });
+    return this.#doGet(true);
   }
 
   get get(): U[] {
-    return this.#doGet({ withDeleted: false });
+    return this.#doGet(false);
   }
 
   /** Returns the stored membership without deriving or queuing join-row changes. */
@@ -331,10 +337,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
   }
 
-  #filterDeleted(entities: U[], opts?: { withDeleted?: boolean }): U[] {
-    return opts?.withDeleted === true
-      ? [...entities]
-      : entities.filter((e) => !e.isDeletedEntity && !(e as any).isSoftDeletedEntity);
+  #filterDeleted(entities: U[], withDeleted: boolean): U[] {
+    return withDeleted ? [...entities] : entities.filter((e) => !e.isDeletedEntity && !(e as any).isSoftDeletedEntity);
   }
 
   [RelationT]: T = null!;

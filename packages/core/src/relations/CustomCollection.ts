@@ -72,11 +72,11 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get get(): readonly U[] {
-    return this.doGet({ withDeleted: false });
+    return this.doGet(false);
   }
 
   get getWithDeleted(): readonly U[] {
-    return this.doGet({ withDeleted: true });
+    return this.doGet(true);
   }
 
   get isLoaded(): boolean {
@@ -110,7 +110,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
         await this.loadPromise;
       }
     }
-    return this.doGet(opts);
+    return this.doGet(opts.withDeleted === true);
   }
 
   get isPreloaded(): boolean {
@@ -147,7 +147,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     }
     const { find } = this.opts;
     if (find === undefined) {
-      return this.doGet().find((other) => other.id === id);
+      return this.doGet(false).find((other) => other.id === id);
     } else {
       return find(this.entity, id);
     }
@@ -193,14 +193,21 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return `CustomCollection(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
 
-  private doGet(opts?: { withDeleted?: boolean }): readonly U[] {
+  private doGet(withDeleted: boolean): readonly U[] {
     ensureNotDeleted(this.entity, "pending");
     this.ensureNewOrLoaded();
-    return this.filterDeleted(this.opts.get(this.entity), opts);
+    return this.filterDeleted(this.opts.get(this.entity), withDeleted);
   }
 
-  private filterDeleted(entities: readonly U[], opts?: { withDeleted?: boolean }): readonly U[] {
-    return entities.filter((entity) => opts?.withDeleted === true || !entity.isDeletedEntity);
+  /**
+   * Removes pending-hard-delete entities, unless `withDeleted` is set.
+   *
+   * This takes a `withDeleted` boolean instead of an opts object, and keeps the `filter` callback
+   * from capturing it, because otherwise every `.get` allocates both the opts object and a closure.
+   */
+  private filterDeleted(entities: readonly U[], withDeleted: boolean): readonly U[] {
+    // Copy either way, so callers never get back the array that `opts.get` returned
+    return withDeleted ? [...entities] : entities.filter((entity) => !entity.isDeletedEntity);
   }
 
   private ensureNewOrLoaded() {

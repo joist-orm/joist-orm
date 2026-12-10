@@ -77,7 +77,7 @@ jobs:
           steps:
             - run:
                 name: Run tests
-                command: bash scripts/ci-cpu-report.sh tests-node-<< parameters.node-version >> -- yarn workspaces foreach --worktree --parallel --jobs unlimited --include 'packages/tests/*' --include packages/orm --include packages/core --include packages/graphql-codegen --include packages/utils --exclude packages/tests/bun run test
+                command: bash scripts/ci-cpu-report.sh tests-node-<< parameters.node-version >> -- yarn workspaces foreach --worktree --parallel --jobs unlimited --include 'packages/tests/*' --include packages/orm --include packages/core --include packages/codegen --include packages/graphql-codegen --include packages/utils --exclude packages/tests/bun run test
       # For bun (with the default node-pg/knex driver), run only the bun:test-based tests
       - when:
           condition:

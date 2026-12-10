@@ -43,6 +43,9 @@
     }
   },
   "bin": "build/index.cjs",
+  "scripts": {
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest"
+  },
   "files": [
     "build",
     "skills"

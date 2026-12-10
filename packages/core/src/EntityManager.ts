@@ -34,7 +34,7 @@ import { getField, resetReadFields, setField } from "src/fields.ts";
 import { FlushLock } from "src/flush/FlushLock.ts";
 import { JoinRows, type ManyToManyLike } from "src/flush/JoinRows.ts";
 import type { PendingChange } from "src/flush/PendingChanges.ts";
-import { checkReadDrift } from "src/flush/ReadDrift.ts";
+import { type ReadAssertion, checkReadDrift } from "src/flush/ReadDrift.ts";
 import { type JoinRowTodo, Todo, combineJoinRows, createTodos, getTodo } from "src/flush/Todo.ts";
 import { IdentityMap } from "src/IdentityMap.ts";
 import {
@@ -150,7 +150,7 @@ import { RecursiveCycleError } from "src/relations/RecursiveCollection.ts";
 import { PojoRowData, type RowData } from "src/RowData.ts";
 import { type SimpleRule, TransitionGuardErrors } from "src/rules.ts";
 import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
-import { type OptsOf, type OrderOf, type TypeMap } from "src/typeMap.ts";
+import { type FieldsOf, type OptsOf, type OrderOf, type TypeMap } from "src/typeMap.ts";
 import { upsert } from "src/upsert.ts";
 import {
   type MaybePromise,
@@ -392,7 +392,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   };
   // Hooks persist across flushes, so a forced hook keeps requiring a transaction on each flush.
   #forceTransaction = false;
-  #readSet = new Set<EntityW>();
+  #readSet = new Map<EntityW, ReadAssertion>();
   readonly #preloader: PreloadPlugin | undefined;
   #fieldLogger: FieldLogger = noopFieldLogger;
   #metrics: EntityMetrics | undefined;
@@ -2426,7 +2426,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         this.#forceTransaction ||
         dryRun
       ) {
-        const checkedReads = new Set<EntityW>();
+        const checkedReads = new Map<EntityW, ReadAssertion>();
         // The driver will handle the right thing if we're already in an existing transaction.
         await this.driver.transaction(this, async () => {
           do {
@@ -2837,20 +2837,48 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /**
    * Protects read dependencies at every subsequent flush for this EntityManager's lifetime.
    *
-   * New entities are enrolled immediately and checked after persistence. Written entities use oplocks instead. Types without updatedAt
-   * cannot be protected. A drift requires retrying the whole unit of work in a fresh EM.
+   * Without `fields`, any change to the entity's row version fails the flush. With `fields`, only a change to
+   * those fields' column values fails it, i.e. `em.assertUnchanged(plan, ["draftVersion"])` ignores a concurrent
+   * rename of the plan. Either way, the flush locks the whole row `FOR SHARE` until it commits.
+   *
+   * Repeated calls with different `fields` assert all of them. A row assertion covers any field assertions
+   * on the same entity.
+   * New entities are enrolled immediately and checked after persistence. Written entities use oplocks instead.
+   * Types without updatedAt cannot be protected. A drift requires retrying the whole unit of work in a fresh EM.
    */
   assertUnchanged(entity: EntityW): void;
   assertUnchanged(entities: readonly EntityW[]): void;
-  assertUnchanged(entityOrEntities: EntityW | readonly EntityW[]): void {
+  assertUnchanged<T extends EntityW>(entity: T, fields: readonly (keyof FieldsOf<T> & string)[]): void;
+  assertUnchanged<T extends EntityW>(entities: readonly T[], fields: readonly (keyof FieldsOf<T> & string)[]): void;
+  assertUnchanged(entityOrEntities: EntityW | readonly EntityW[], fields?: readonly string[]): void {
     const entities = isEntity(entityOrEntities) ? [entityOrEntities] : entityOrEntities;
     for (const entity of entities) {
-      if (this.#readSet.has(entity)) continue;
+      const existing = this.#readSet.get(entity);
+      // A row assertion already covers every field, and repeated field reads need no more work.
+      if (existing === "row" || (existing && fields?.every((f) => existing.has(f)))) continue;
       if (entity.em !== this) throw new Error("assertUnchanged requires entities from this EntityManager");
-      if (!getBaseMeta(getMetadata(entity)).timestampFields?.updatedAt) {
+      const meta = getMetadata(entity);
+      if (!getBaseMeta(meta).timestampFields?.updatedAt) {
         throw new Error(`assertUnchanged requires updatedAt on ${entity}`);
       }
-      this.#readSet.add(entity);
+
+      // Without fields, upgrade to a row assertion, replacing any field assertions.
+      if (!fields) {
+        this.#readSet.set(entity, "row");
+        continue;
+      }
+
+      // Only fields with columns have a stored value to compare, i.e. not collections.
+      for (const fieldName of fields) {
+        if (!meta.allFields[fieldName]?.serde) {
+          throw new Error(`assertUnchanged requires a field stored in a column, but ${meta.type}.${fieldName} is not`);
+        }
+      }
+      // An empty `fields` asserts nothing; it does not fall back to a row assertion.
+      if (fields.length === 0) continue;
+      const merged = existing ?? new Set<string>();
+      for (const fieldName of fields) merged.add(fieldName);
+      this.#readSet.set(entity, merged);
     }
   }
 

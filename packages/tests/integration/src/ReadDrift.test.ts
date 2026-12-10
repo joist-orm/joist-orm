@@ -1,6 +1,35 @@
 import { ReadDriftError, getField, isFieldSet, runInTrustedContext } from "joist-orm";
-import { Author, AuthorSchedule, Book, FavoriteShape, PublisherStatus, SmallPublisher, newAuthor } from "src/entities";
-import { insertAuthor, insertAuthorSchedule, insertBook, insertSmallPublisher } from "src/entities/inserts";
+import {
+  Author,
+  AuthorSchedule,
+  AuthorStat,
+  Book,
+  Comment,
+  FavoriteShape,
+  LargePublisher,
+  ParentGroup,
+  Publisher,
+  PublisherStatus,
+  SmallPublisher,
+  Task,
+  TaskNew,
+  TaskOld,
+  User,
+  newAuthor,
+  newAuthorStat,
+} from "src/entities";
+import {
+  insertAuthor,
+  insertAuthorSchedule,
+  insertBook,
+  insertComment,
+  insertLargePublisher,
+  insertParentGroup,
+  insertPublisher,
+  insertSmallPublisher,
+  insertTask,
+  insertUser,
+} from "src/entities/inserts";
 import { knex, newEntityManager, pool, queries, resetQueryCount } from "src/testEm";
 
 describe("ReadDrift", () => {
@@ -19,8 +48,8 @@ describe("ReadDrift", () => {
     await em.flush();
     // Then each table is locked exactly once, in id order
     expect(shareQueries()).toEqual([
-      "SELECT id AS id, updated_at AS version FROM authors WHERE id = ANY($1) ORDER BY id FOR SHARE",
-      "SELECT id AS id, updated_at AS version FROM books WHERE id = ANY($1) ORDER BY id FOR SHARE",
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at FROM authors t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at FROM books t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
     ]);
   });
 
@@ -227,7 +256,7 @@ describe("ReadDrift", () => {
     await em.flush();
     // Then there is exactly one read-dependency locking query
     expect(shareQueries()).toEqual([
-      "SELECT id AS id, updated_at AS version FROM authors WHERE id = ANY($1) ORDER BY id FOR SHARE",
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at FROM authors t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
     ]);
   });
 
@@ -284,8 +313,8 @@ describe("ReadDrift", () => {
         .catch(() => {});
       // Then both checks were submitted in table order without waiting for the author query to finish
       expect(shareQueries()).toEqual([
-        "SELECT id AS id, updated_at AS version FROM authors WHERE id = ANY($1) ORDER BY id FOR SHARE",
-        "SELECT id AS id, updated_at AS version FROM books WHERE id = ANY($1) ORDER BY id FOR SHARE",
+        "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at FROM authors t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
+        "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at FROM books t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
       ]);
     } finally {
       await writer.query("ROLLBACK");
@@ -308,7 +337,7 @@ describe("ReadDrift", () => {
     // Then the unchanged row is checked once inside the flush transaction
     expect(queries).toEqual([
       "BEGIN;",
-      "SELECT id AS id, updated_at AS version FROM author_schedules WHERE id = ANY($1) ORDER BY id FOR SHARE",
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at FROM author_schedules t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
       "COMMIT;",
     ]);
   });
@@ -652,9 +681,442 @@ describe("ReadDrift", () => {
     // Then the deleted dependency requires neither a read check nor an empty transaction
     expect(queries).toEqual([]);
   });
+
+  it("compares an asserted field in Postgres while locking its row", async () => {
+    // Given a loaded author
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // When a decision only depends on its first name
+    em.assertUnchanged(author, ["firstName"]);
+    resetQueryCount();
+    await em.flush();
+    // Then the row is locked, and only a drift flag for that column comes back
+    expect(shareQueries()).toEqual([
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::character varying[]) AS first_name) SELECT t.id AS id, t.first_name IS DISTINCT FROM expected.first_name AS first_name FROM authors t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
+    ]);
+  });
+
+  it("passes a field assertion when only another column changes", async () => {
+    // Given an author whose first name is asserted
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    em.assertUnchanged(author, ["firstName"]);
+    // And another connection changes only its last name, bumping the row version
+    await knex("authors").where("id", 1).update({ last_name: "changed", updated_at: "2050-01-01" });
+    // When we flush
+    const flushed = em.flush();
+    // Then the unrelated change does not fail the flush
+    await expect(flushed).resolves.toEqual([]);
+  });
+
+  it("rejects a field assertion when the asserted column changes", async () => {
+    // Given an author whose first name is asserted
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    em.assertUnchanged(author, ["firstName"]);
+    // And another connection renames the author
+    await knex("authors").where("id", 1).update({ first_name: "a2" });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift names the field with its expected and actual values
+    await expect(flushed).rejects.toThrow('Read drift: a:1.firstName expected "a1", actual "a2"');
+  });
+
+  it("rejects a field assertion when the row is deleted", async () => {
+    // Given an author whose first name is asserted
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    em.assertUnchanged(author, ["firstName"]);
+    // And another connection deletes the author
+    await knex("authors").where("id", 1).delete();
+    // When we flush
+    const flushed = em.flush();
+    // Then the missing row is drift
+    await expect(flushed).rejects.toThrow('Read drift: a:1.firstName expected "a1", actual deleted');
+  });
+
+  it("rejects a row assertion when an unrelated column changes", async () => {
+    // Given an author whose whole row is asserted
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    em.assertUnchanged(author);
+    // And another connection changes only its last name, bumping the row version
+    await knex("authors").where("id", 1).update({ last_name: "changed", updated_at: "2050-01-01" });
+    // When we flush
+    const flushed = em.flush();
+    // Then the row-level assertion still fails
+    await expect(flushed).rejects.toThrow(ReadDriftError);
+  });
+
+  it("treats a row and a field assertion on the same entity as a row assertion", async () => {
+    // Given an author whose first name is asserted
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    em.assertUnchanged(author, ["firstName"]);
+    // And its whole row is also asserted
+    em.assertUnchanged(author);
+    // And another connection changes only its last name, bumping the row version
+    await knex("authors").where("id", 1).update({ last_name: "changed", updated_at: "2050-01-01" });
+    // When we flush
+    const flushed = em.flush();
+    // Then the row assertion fails the flush on the last-name change
+    await expect(flushed).rejects.toThrow(ReadDriftError);
+  });
+
+  it("rejects a field assertion when a many-to-one foreign key changes", async () => {
+    // Given two authors
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    // And a book whose author is asserted
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    em.assertUnchanged(book, ["author"]);
+    // And another connection moves the book to the second author
+    await knex("books").where("id", 1).update({ author_id: 2 });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift reports the tagged ids
+    await expect(flushed).rejects.toThrow('Read drift: b:1.author expected "a:1", actual "a:2"');
+  });
+
+  it("rejects a field assertion when an enum column changes", async () => {
+    // Given a small publisher whose size is asserted
+    await insertPublisher({ name: "p1", size_id: 1 });
+    const em = newEntityManager();
+    const publisher = await em.load(SmallPublisher, "p:1");
+    em.assertUnchanged(publisher, ["size"]);
+    // And another connection changes its size
+    await knex("publishers").where("id", 1).update({ size_id: 2 });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift reports the enum codes
+    await expect(flushed).rejects.toThrow('Read drift: p:1.size expected "SMALL", actual "LARGE"');
+  });
+
+  it("rejects a field assertion when a jsonb column changes", async () => {
+    // Given an author stat with some json
+    await saveAuthorStat({ json: { a: 1 } });
+    const em = newEntityManager();
+    const stat = await em.load(AuthorStat, "as:1");
+    em.assertUnchanged(stat, ["json"]);
+    // And another connection changes the json
+    await knex("author_stats")
+      .where("id", 1)
+      .update({ json: { a: 2 } });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift reports both json values
+    await expect(flushed).rejects.toThrow('Read drift: as:1.json expected {"a":1}, actual {"a":2}');
+  });
+
+  it("ignores jsonb key order when comparing a saved value", async () => {
+    // Given an author stat with some json
+    await saveAuthorStat({ json: { a: 1 } });
+    const em = newEntityManager();
+    const stat = await em.load(AuthorStat, "as:1");
+    // And this EM saves json, and Postgres stores its keys in a different order
+    stat.json = { zeta: { y: 1, x: 2 }, a: 1 };
+    await em.flush();
+    // When the saved json becomes a read dependency
+    em.assertUnchanged(stat, ["json"]);
+    const flushed = em.flush();
+    // Then the reordered keys are not drift
+    await expect(flushed).resolves.toEqual([]);
+  });
+
+  it("rejects a field assertion when an array column changes", async () => {
+    // Given an author stat with some days
+    await saveAuthorStat({ days: [1, 2] });
+    const em = newEntityManager();
+    const stat = await em.load(AuthorStat, "as:1");
+    em.assertUnchanged(stat, ["days"]);
+    // And another connection appends a day
+    await knex("author_stats")
+      .where("id", 1)
+      .update({ days: [1, 2, 3] });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift reports both arrays
+    await expect(flushed).rejects.toThrow("Read drift: as:1.days expected [1,2], actual [1,2,3]");
+  });
+
+  it("rejects a field assertion when a polymorphic reference changes", async () => {
+    // Given an author and a book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    // And a comment on the book whose parent is asserted
+    await insertComment({ text: "c1", parent_book_id: 1 });
+    const em = newEntityManager();
+    const comment = await em.load(Comment, "comment:1");
+    em.assertUnchanged(comment, ["parent"]);
+    // And another connection moves the comment to the author
+    await knex("comments").where("id", 1).update({ parent_book_id: null, parent_author_id: 1 });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift reports the tagged ids of both parents
+    await expect(flushed).rejects.toThrow('Read drift: comment:1.parent expected "b:1", actual "a:1"');
+  });
+
+  it("rejects a field assertion when a column on a CTI subtype table changes", async () => {
+    // Given a small publisher whose city, stored in small_publishers, is asserted
+    await insertPublisher({ name: "p1", city: "c1" });
+    const em = newEntityManager();
+    const publisher = await em.load(SmallPublisher, "p:1");
+    em.assertUnchanged(publisher, ["city"]);
+    // And another connection changes its city
+    await knex("small_publishers").where("id", 1).update({ city: "c2" });
+    // When we flush
+    const flushed = em.flush();
+    // Then the subtype column's drift is detected
+    await expect(flushed).rejects.toThrow('Read drift: p:1.city expected "c1", actual "c2"');
+  });
+
+  it("locks each CTI table that owns an asserted column, in table order", async () => {
+    // Given a small publisher
+    await insertPublisher({ name: "p1", city: "c1" });
+    const em = newEntityManager();
+    const publisher = await em.load(SmallPublisher, "p:1");
+    // When a decision depends on its name, stored in publishers, and its city, stored in small_publishers
+    em.assertUnchanged(publisher, ["city", "name"]);
+    resetQueryCount();
+    await em.flush();
+    // Then the flush locks each table once, in table order
+    expect(shareQueries()).toEqual([
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::character varying[]) AS name) SELECT t.id AS id, t.name IS DISTINCT FROM expected.name AS name FROM publishers t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::text[]) AS city) SELECT t.id AS id, t.city IS DISTINCT FROM expected.city AS city FROM small_publishers t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
+    ]);
+  });
+
+  it("checks a column that CTI sibling subtypes both assert", async () => {
+    // Given a small publisher and a large publisher, whose names both live in publishers
+    await insertPublisher({ id: 1, name: "p1" });
+    await insertLargePublisher({ id: 2, name: "p2" });
+    const em = newEntityManager();
+    const small = await em.load(SmallPublisher, "p:1");
+    const large = await em.load(LargePublisher, "p:2");
+    // And both names are asserted
+    em.assertUnchanged(small, ["name"]);
+    em.assertUnchanged(large, ["name"]);
+    // And another connection renames the large publisher
+    await knex("publishers").where("id", 2).update({ name: "p3" });
+    // When we flush
+    const flushed = em.flush();
+    // Then one check of the shared column detects the rename
+    await expect(flushed).rejects.toThrow('Read drift: p:2.name expected "p2", actual "p3"');
+  });
+
+  it("checks a column that STI sibling subtypes both assert", async () => {
+    // Given an old task and a new task, which share the tasks table
+    await insertTask({ type: "OLD", shared_subtype_field: 1 });
+    await insertTask({ type: "NEW", shared_subtype_field: 2 });
+    const em = newEntityManager();
+    const [oldTask, newTask] = await em.loadAll(Task, ["task:1", "task:2"]);
+    // And both tasks' shared subtype field is asserted
+    em.assertUnchanged(oldTask as TaskOld, ["sharedSubtypeField"]);
+    em.assertUnchanged(newTask as TaskNew, ["sharedSubtypeField"]);
+    // And another connection changes the new task's value
+    await knex("tasks").where("id", 2).update({ shared_subtype_field: 3 });
+    // When we flush
+    const flushed = em.flush();
+    // Then one check of the shared column detects the change
+    await expect(flushed).rejects.toThrow("Read drift: task:2.sharedSubtypeField expected 2, actual 3");
+  });
+
+  it("does not read lock a field assertion on a written entity", async () => {
+    // Given an author whose first name is asserted
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    em.assertUnchanged(author, ["firstName"]);
+    // When this EM also changes the author
+    author.firstName = "changed";
+    resetQueryCount();
+    await em.flush();
+    // Then the oplock covers it instead of a read lock
+    expect(shareQueries()).toEqual([]);
+  });
+
+  it("uses the last saved value when checking a field assertion", async () => {
+    // Given an author loaded into this EM
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And this EM successfully renames the author
+    author.firstName = "a2";
+    await em.flush();
+    // When the first name becomes a read dependency in a later flush
+    em.assertUnchanged(author, ["firstName"]);
+    const flushed = em.flush();
+    // Then the saved first name is accepted instead of the loaded one
+    await expect(flushed).resolves.toEqual([]);
+  });
+
+  it("does not check an unloaded lazy field", async () => {
+    // Given a parent group whose lazy bulk data is asserted but never loaded
+    await insertParentGroup({ bulk_data: { a: 1 } });
+    const em = newEntityManager();
+    const group = await em.load(ParentGroup, "parentGroup:1");
+    em.assertUnchanged(group, ["bulkData"]);
+    // And another connection changes the bulk data
+    await knex("parent_groups")
+      .where("id", 1)
+      .update({ bulk_data: { a: 2 } });
+    // When we flush
+    resetQueryCount();
+    await em.flush();
+    // Then the flush locks no rows, because code can't have read an unloaded value
+    expect(shareQueries()).toEqual([]);
+  });
+
+  it("rejects a field assertion when a loaded lazy field changes", async () => {
+    // Given a parent group whose lazy bulk data is loaded and asserted
+    await insertParentGroup({ bulk_data: { a: 1 } });
+    const em = newEntityManager();
+    const group = await em.load(ParentGroup, "parentGroup:1");
+    await group.bulkData.load();
+    em.assertUnchanged(group, ["bulkData"]);
+    // And another connection changes the bulk data
+    await knex("parent_groups")
+      .where("id", 1)
+      .update({ bulk_data: { a: 2 } });
+    // When we flush
+    const flushed = em.flush();
+    // Then the loaded value's drift is detected
+    await expect(flushed).rejects.toThrow('Read drift: parentGroup:1.bulkData expected {"a":1}, actual {"a":2}');
+  });
+
+  it('detects drift after reading a field configured with "field"', async () => {
+    // Given an author stat whose nullableText is configured with `"assertUnchanged": "field"`
+    await saveAuthorStat({});
+    await knex("author_stats").where("id", 1).update({ nullable_text: "1" });
+    const em = newEntityManager();
+    const stat = await em.load(AuthorStat, "as:1");
+    // When application logic reads it
+    void stat.nullableText;
+    // And another connection changes it
+    await knex("author_stats").where("id", 1).update({ nullable_text: "2" });
+    // Then the implicit field assertion detects the drift
+    await expect(em.flush()).rejects.toThrow('Read drift: as:1.nullableText expected "1", actual "2"');
+  });
+
+  it('ignores other columns after reading a field configured with "field"', async () => {
+    // Given an author stat whose nullableText is configured with `"assertUnchanged": "field"`
+    await saveAuthorStat({});
+    await knex("author_stats").where("id", 1).update({ nullable_text: "1" });
+    const em = newEntityManager();
+    const stat = await em.load(AuthorStat, "as:1");
+    // When application logic reads it
+    void stat.nullableText;
+    // And another connection changes only its name, bumping the row version
+    await knex("author_stats").where("id", 1).update({ name: "changed", updated_at: "2050-01-01" });
+    // Then the unrelated change does not fail the flush
+    await expect(em.flush()).resolves.toEqual([]);
+  });
+
+  it('detects drift after a ReactiveField configured with "field" returns its stored value', async () => {
+    // Given a publisher whose favoriteAuthorName is configured with `"assertUnchanged": "field"`
+    await insertPublisher({ name: "p1" });
+    await knex("publishers").where("id", 1).update({ favorite_author_name: "a1" });
+    const em = newEntityManager();
+    const publisher = await em.load(Publisher, "p:1");
+    // When application logic reads the stored value, without loading the hint to recompute it
+    void publisher.favoriteAuthorName.get;
+    // And another connection changes the stored value
+    await knex("publishers").where("id", 1).update({ favorite_author_name: "a2" });
+    // Then the implicit field assertion detects the drift
+    await expect(em.flush()).rejects.toThrow('Read drift: p:1.favoriteAuthorName expected "a1", actual "a2"');
+  });
+
+  it("accepts an unchanged timestamp field despite microsecond precision in the database", async () => {
+    // Given an author whose created_at has microseconds, which a JS Date drops
+    await insertAuthor({ first_name: "a1" });
+    await knex("authors").where("id", 1).update({ created_at: "2020-01-01T00:00:00.123456Z" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // When its millisecond-precision createdAt is asserted
+    em.assertUnchanged(author, ["createdAt"]);
+    const flushed = em.flush();
+    // Then the dropped microseconds are not drift
+    await expect(flushed).resolves.toEqual([]);
+  });
+
+  it("accepts an unchanged enum array field whose column is null", async () => {
+    // Given an author whose favorite_colors column is null, which loads as an empty array
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // When its favoriteColors are asserted
+    em.assertUnchanged(author, ["favoriteColors"]);
+    const flushed = em.flush();
+    // Then the empty array matches the null column
+    await expect(flushed).resolves.toEqual([]);
+  });
+
+  it("accepts an unchanged polymorphic reference whose components share a base type", async () => {
+    // Given a small publisher
+    await insertPublisher({ id: 1, name: "p1" });
+    // And a user whose favoritePublisher, which has large and small components, points at the small publisher
+    await insertUser({ name: "u1", favorite_publisher_small_id: 1 });
+    const em = newEntityManager();
+    // And the EM only knows the tagged id p:1, not whether it's a small or large publisher
+    const user = await em.load(User, "u:1");
+    // When the favorite publisher is asserted
+    em.assertUnchanged(user, ["favoritePublisher"]);
+    const flushed = em.flush();
+    // Then the unchanged reference is not drift
+    await expect(flushed).resolves.toEqual([]);
+  });
+
+  it("rejects a field assertion when a polymorphic reference moves to another component of the same base type", async () => {
+    // Given a small publisher and a large publisher
+    await insertPublisher({ id: 1, name: "p1" });
+    await insertLargePublisher({ id: 2, name: "p2" });
+    // And a user whose favorite publisher is the small publisher, and is asserted
+    await insertUser({ name: "u1", favorite_publisher_small_id: 1 });
+    const em = newEntityManager();
+    const user = await em.load(User, "u:1");
+    em.assertUnchanged(user, ["favoritePublisher"]);
+    // And another connection changes it to the large publisher
+    await knex("users").where("id", 1).update({ favorite_publisher_small_id: null, favorite_publisher_large_id: 2 });
+    // When we flush
+    const flushed = em.flush();
+    // Then the drift reports both publishers
+    await expect(flushed).rejects.toThrow('Read drift: u:1.favoritePublisher expected "p:1", actual "p:2"');
+  });
+
+  it("checks row and field assertions on the same table in one query", async () => {
+    // Given two authors
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    const em = newEntityManager();
+    const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+    // When the first author's row and the second author's first name are asserted
+    em.assertUnchanged(a1);
+    em.assertUnchanged(a2, ["firstName"]);
+    resetQueryCount();
+    await em.flush();
+    // Then one query locks both rows, with drift flags for the version and the first name
+    expect(shareQueries()).toEqual([
+      "WITH expected AS (SELECT unnest($1::int[]) AS id, unnest($2::timestamp with time zone[]) AS updated_at, unnest($3::character varying[]) AS first_name) SELECT t.id AS id, date_trunc('milliseconds', t.updated_at) IS DISTINCT FROM expected.updated_at AS updated_at, t.first_name IS DISTINCT FROM expected.first_name AS first_name FROM authors t JOIN expected ON t.id = expected.id ORDER BY t.id FOR SHARE OF t",
+    ]);
+  });
 });
+
+/** Saves an author stat in its own EM, so each test can load it into a fresh EM. */
+async function saveAuthorStat(opts: Parameters<typeof newAuthorStat>[1]): Promise<void> {
+  const em = newEntityManager();
+  newAuthorStat(em, opts);
+  await em.flush();
+}
 
 /** Returns only the read drift locking queries. */
 function shareQueries(): string[] {
-  return queries.filter((q) => q.endsWith("FOR SHARE"));
+  return queries.filter((q) => q.includes(" FOR SHARE"));
 }

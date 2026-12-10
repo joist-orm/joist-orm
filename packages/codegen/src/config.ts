@@ -33,14 +33,30 @@ const fieldConfig = z
     hasDefault: z.optional(z.boolean()),
     // Exclude a (large jsonb/text) column from the default SELECT and expose it as a lazy-loaded LazyField
     lazy: z.optional(z.boolean()),
-    /** Mark the entity for read locking whenever the field's value is read. */
-    assertUnchanged: z.optional(z.boolean()),
+    /**
+     * Mark the entity for read locking whenever the field's value is read.
+     *
+     * `true` asserts the whole row is unchanged, and `"field"` asserts only this field's column value.
+     */
+    assertUnchanged: z.optional(z.union([z.boolean(), z.literal("field")])),
   })
   .strict()
-  .refine((field) => !field.assertUnchanged || (!field.derived && !field.lazy && !field.ignore), {
-    message: "assertUnchanged requires a non-derived, non-lazy, non-ignored field",
-    path: ["assertUnchanged"],
-  });
+  // A ReactiveField's `.get` reads its stored column only when it doesn't recompute, so `"field"` can
+  // assert that column's value. Derived getters (`"sync"`) never read their column, so they stay rejected.
+  // `true` stays rejected on every derived field, as before `"field"` existed, because a row assertion
+  // doesn't need the field: `em.assertUnchanged(entity)` already protects the whole row.
+  .refine(
+    (field) =>
+      !field.assertUnchanged ||
+      (!field.lazy &&
+        !field.ignore &&
+        (!field.derived || (field.derived === "async" && field.assertUnchanged === "field"))),
+    {
+      message:
+        'assertUnchanged requires a non-derived, non-lazy, non-ignored field, or "field" on a derived async field',
+      path: ["assertUnchanged"],
+    },
+  );
 
 export type FieldConfig = z.infer<typeof fieldConfig>;
 

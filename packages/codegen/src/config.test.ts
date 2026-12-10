@@ -167,6 +167,32 @@ describe("config", () => {
     expect(validate).toThrow("assertUnchanged requires a non-derived, non-lazy, non-ignored field");
   });
 
+  it("rejects row-level read drift protection on ReactiveFields", () => {
+    // Given a ReactiveField with a row-level assertion, which `em.assertUnchanged(entity)` already provides
+    const input = {
+      entities: { Author: { tag: "a", fields: { numberOfBooks: { derived: "async", assertUnchanged: true } } } },
+    };
+    // When validating the config
+    function validate() {
+      return config.parse(input);
+    }
+    // Then codegen only allows field-scoped protection of its stored column
+    expect(validate).toThrow("on a derived async field");
+  });
+
+  it("rejects field-scoped read drift protection on derived getters", () => {
+    // Given a derived getter, whose value comes from its calculation, not its stored column
+    const input = {
+      entities: { Author: { tag: "a", fields: { initials: { derived: "sync", assertUnchanged: "field" } } } },
+    };
+    // When validating the config
+    function validate() {
+      return config.parse(input);
+    }
+    // Then codegen rejects it, because reading the getter never reads the column it would protect
+    expect(validate).toThrow("assertUnchanged requires a non-derived, non-lazy, non-ignored field");
+  });
+
   it("rejects a legacy delimiter that would turn client IDs into database IDs", () => {
     // Given a project that lists the reserved client ID separator as a legacy delimiter
     const input = { tagDelimiter: "", legacyTagDelimiter: "#" };

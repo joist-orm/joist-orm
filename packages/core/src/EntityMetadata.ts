@@ -146,8 +146,12 @@ export type Field = (
   | OneToOneField
   | PolymorphicField
 ) & {
-  /** When true, application reads mark this entity for read locking at flush. */
-  assertUnchanged?: boolean;
+  /**
+   * When set, application reads mark this entity for read locking at flush.
+   *
+   * `true` asserts the whole row version is unchanged, and `"field"` asserts only this field's column value.
+   */
+  assertUnchanged?: boolean | "field";
 };
 
 // Only the fields that have defined `serde` keys; should be a mapped type of Field

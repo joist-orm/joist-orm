@@ -77,7 +77,7 @@
                 "notNull": { "type": "boolean" },
                 "hasDefault": { "type": "boolean" },
                 "lazy": { "type": "boolean" },
-                "assertUnchanged": { "type": "boolean" }
+                "assertUnchanged": { "anyOf": [{ "type": "boolean" }, { "type": "string", "const": "field" }] }
               },
               "additionalProperties": false
             }

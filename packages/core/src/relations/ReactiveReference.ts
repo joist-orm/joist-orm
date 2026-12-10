@@ -1,6 +1,6 @@
 import { type Entity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
-import { checkBeforeGetField, getField, setField } from "src/fields.ts";
+import { checkBeforeGetField, getField, isFieldSet, setField } from "src/fields.ts";
 import {
   type EntityMetadata,
   type ManyToOneField,
@@ -125,6 +125,8 @@ export class ReactiveReferenceImpl<
   #isLoaded: boolean | undefined = undefined;
   #isCached: boolean = false;
   #loadPromise: Promise<U | N> | undefined;
+  // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our stored value
+  #recalcPromise: Promise<U | N> | undefined;
 
   constructor(
     entity: T,
@@ -147,54 +149,73 @@ export class ReactiveReferenceImpl<
     (getInstanceData(entity).relations ??= {})[field.fieldName] = this;
   }
 
+  /**
+   * Returns our latest entity, recalculating it if a mutation might have changed it.
+   *
+   * If nothing might have changed it, we only load our previously-calculated/materialized entity,
+   * instead of loading our full load hint.
+   */
   async load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
+    // Check `needsRecalc` first, b/c an `em.populate` after the mutation might have loaded our stored entity,
+    // and then `loadStored` would see `isLoaded` and return it
+    return opts?.forceReload || this.needsRecalc ? this.recalc(opts) : this.loadStored(opts);
+  }
+
+  /**
+   * Returns our stored entity without recalculating it, even if a mutation might have changed it.
+   *
+   * `em.populate` calls this. If we've never been calculated, i.e. on a new entity before its first flush,
+   * we calculate ourselves.
+   */
+  async loadStored(opts?: { withDeleted?: boolean }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
-    const { loadHint } = this;
-    if (!this.isLoaded || opts?.forceReload) {
-      const { em } = this.entity;
-      // Just because we're not loaded, doesn't mean we necessarily need to load our full hint.
-      // We prefer to load only our previously-calculated/materialized value, and only load the
-      // full load hint if we need recalculated.
-      const maybeDirty = opts?.forceReload || this.isMaybePendingRecalc;
-      if (maybeDirty) {
-        return (this.#loadPromise ??= em
-          .populate(this.entity, { hint: loadHint, ...opts })
-          .then(() => {
-            this.#state = this.#state.enterRecalcMode(this);
-            this.#isLoaded = true;
-            getEmInternalApi(this.entity.em).isLoadedCache.add(this);
-            // Go through `this.get` so that `setField` is called to set our latest value
-            this.#isCached = false;
-            return this.doGet(opts?.withDeleted === true);
-          })
-          .finally(() => {
-            this.#loadPromise = undefined;
-          }));
-      } else {
-        // If we don't need a full recalc, just make sure we have the entity in memory
-        // ...ideally we would check `isSet` and whether the key was in the `instanceData`
-        const current = this.current();
-        if (isEntity(current) || current === undefined) {
-          this.markLoaded(current as U | N);
-          return current as U | N;
-        } else {
-          return (this.#loadPromise ??= em
-            .load(this.#otherMeta.cstr, current)
-            .then((loaded) => {
-              this.markLoaded(loaded);
-              return loaded;
-            })
-            .finally(() => {
-              this.#loadPromise = undefined;
-            }));
-        }
-      }
+    if (!isFieldSet(this.entity, this.fieldName)) return this.recalc(opts);
+    if (this.isLoaded) return this.doGet(opts?.withDeleted === true);
+    return this.#loadStoredEntity();
+  }
+
+  /** Loads our previously-calculated/materialized entity into memory. */
+  #loadStoredEntity(): Promise<U | N> {
+    const current = this.current();
+    if (isEntity(current) || current === undefined) {
+      this.markLoaded(current as U | N);
+      return Promise.resolve(current as U | N);
     }
-    // The ReactiveField.load() always sets `#isCached = false`, but our assertion is that our
-    // IsLoadedCache/resetIsLoaded infra is good enough to "see all invalidating mutations",
-    // so we don't need this explicit reset.
-    // this.#isCached = false;
-    return this.doGet(opts?.withDeleted === true);
+    return (this.#loadPromise ??= this.entity.em
+      .load(this.#otherMeta.cstr, current)
+      .then((loaded) => {
+        this.markLoaded(loaded);
+        return loaded;
+      })
+      .finally(() => {
+        this.#loadPromise = undefined;
+      }));
+  }
+
+  /**
+   * Loads our full load hint, and recalculates and stores the latest entity.
+   *
+   * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
+   */
+  async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
+    ensureNotDeleted(this.entity, "pending");
+    // If our load hint is already loaded, i.e. from an earlier recalc this flush, skip another populate
+    if (!opts?.forceReload && this.isLoaded && this.#state.kind === "full") {
+      return this.doGet(opts?.withDeleted === true);
+    }
+    return (this.#recalcPromise ??= this.entity.em
+      .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
+      .then(() => {
+        this.#state = this.#state.enterRecalcMode(this);
+        this.#isLoaded = true;
+        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+        // Go through `this.get` so that `setField` is called to set our latest value
+        this.#isCached = false;
+        return this.doGet(opts?.withDeleted === true);
+      })
+      .finally(() => {
+        this.#recalcPromise = undefined;
+      }));
   }
 
   get isLoaded(): boolean {
@@ -202,7 +223,8 @@ export class ReactiveReferenceImpl<
     if (this.#isLoaded !== undefined) return this.#isLoaded;
     getEmInternalApi(this.entity.em).isLoadedCache.add(this);
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
-    if (this.isMaybePendingRecalc) {
+    const { rm } = getEmInternalApi(this.entity.em);
+    if (this.canRecalcSynchronously && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
       // If we're dirty, only being "full" loaded is good enough to recalc
       this.#state = this.#state.enterRecalcMode(this);
       this.#isLoaded = isLoaded(this.entity, this.loadHint);
@@ -219,14 +241,18 @@ export class ReactiveReferenceImpl<
     this.#isCached = false;
   }
 
-  /**
-   * Whether a mutation might have made our stored value stale, so `fn` needs to rerun from the load hint.
-   *
-   * AsyncReactiveReferences override this to always be false, because they can't rerun their async `fn`
-   * from a synchronous `.get`, and so always serve their stored value.
-   */
-  protected get isMaybePendingRecalc(): boolean {
+  /** Whether `load` should recalculate, b/c a mutation might have made our stored entity stale. */
+  protected get needsRecalc(): boolean {
     return getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
+  }
+
+  /**
+   * Whether `.get` and `isLoaded` can rerun `fn` synchronously, from an already-loaded load hint.
+   *
+   * AsyncReactiveReferences can't, b/c their `fn` is async, so they always serve their stored entity.
+   */
+  protected get canRecalcSynchronously(): boolean {
+    return true;
   }
 
   /** Marks `value` as our loaded, stored value, i.e. so `.get` can return it without recalculating. */
@@ -322,6 +348,7 @@ export class ReactiveReferenceImpl<
     this.#isLoaded = false;
     this.#isCached = false;
     this.#loadPromise = undefined;
+    this.#recalcPromise = undefined;
   }
 
   import(other: ReactiveReferenceImpl<T, U, H, N>, findEntity: (e: U) => U): void {
@@ -390,6 +417,7 @@ export class ReactiveReferenceImpl<
     this.#isLoaded = false;
     this.#isCached = false;
     this.#loadPromise = undefined;
+    this.#recalcPromise = undefined;
   }
 
   // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
@@ -493,6 +521,12 @@ class PluginReactiveReference<
   override async load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = await runInTrustedContext(() => super.load(opts));
+    return this.check(target);
+  }
+
+  override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
+    checkBeforeGetField(this.entity, this.fieldName);
+    const target = await runInTrustedContext(() => super.recalc(opts));
     return this.check(target);
   }
 

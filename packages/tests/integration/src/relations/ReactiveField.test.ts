@@ -38,9 +38,9 @@ describe("ReactiveField", () => {
     await insertBook({ title: "b2", author_id: 2 });
     await insertBookReview({ rating: 1, book_id: 1 });
     const em = newEntityManager();
-    // And we can load the numberOfPublicReviews tree
+    // And we can recalc the numberOfPublicReviews tree
     const a = await em.load(Author, "a:1");
-    expect(await a.numberOfPublicReviews.load()).toBe(1);
+    expect(await a.numberOfPublicReviews.load({ forceReload: true })).toBe(1);
     // When we move Book b2 into a1 (instead of creating a new one, to ensure its review collection is not loaded)
     const b2 = await em.load(Book, "b:2");
     b2.author.set(a);
@@ -790,5 +790,18 @@ describe("ReactiveField", () => {
     author.lastName = "Changed";
     // Then the cached intermediate value survives
     expect(author.transientFields.numberOfBooksCache).toBe(0);
+  });
+
+  it("load returns the stored value when no mutation might have changed it", async () => {
+    // Given an author whose stored book count is stale in the database
+    await insertAuthor({ first_name: "a1", number_of_books: 1 });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    // When the field is loaded, without anything in the em changing
+    const count = await a1.numberOfBooks.load();
+    // Then it returns the stored count, instead of loading the author's books
+    expect(count).toBe(1);
   });
 });

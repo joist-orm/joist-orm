@@ -223,7 +223,7 @@ export class ReactionsManager {
   /**
    * Given source `Reactable` "reverse indexes" that have been queued as dirty by calls
    * to setters, `em.register`, or `em.delete`, asynchronously walks/crawls to the downstream
-   * derived fields and calls `.load()` on them to calc.
+   * derived fields and calls `.recalc()` on them to calc.
    *
    * We also do this in a loop to handle reactive fields depending on other reactive fields.
    */
@@ -402,6 +402,10 @@ export class ReactionsManager {
     this.postCreationWindowEntities.clear();
     this.pendingCommitTransitions.length = 0;
     this.#needsRecalc = { populate: false, query: false, reaction: false };
+    // The flush recalculated every pending field, so nothing is maybe-dirty until the next mutation.
+    // This also keeps `dirtyFields` in sync with `pendingReactables`, b/c `getPending` only marks
+    // a field dirty when it creates that field's pending entry.
+    this.dirtyFields.clear();
   }
 
   setLogger(logger: ReactionLogger | undefined): void {
@@ -421,9 +425,9 @@ export class ReactionsManager {
   #doAction(action: ReactiveAction) {
     const { r, entity } = action;
     if (r.kind === "reaction") return r.fn(entity, this.em.ctx);
-    // AsyncReactiveReferences only rerun their lambda from `recalc`, so that reads never create entities
-    if (r.kind === "populate" && r.explicitRecalc) return (entity as any)[r.name].recalc();
-    return (entity as any)[r.name].load();
+    // Call `recalc` instead of `load`, b/c `load` decides for itself whether to rerun the field's lambda,
+    // and `recalc` always reruns it
+    return (entity as any)[r.name].recalc();
   }
 
   /** Remembers a TypeError'd action to retry post-hooks, deduped by (target field name, entity). */

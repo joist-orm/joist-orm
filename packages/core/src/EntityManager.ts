@@ -2852,9 +2852,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * - You've changed the field's business logic and want to update the database to the latest value.
    *
    * Pass `reactionName` to run only that named reaction on each entity. You can also trigger a recalc for
-   * specific fields by calling `.load()` on the property, i.e.
-   * `author.numberOfBooks.load()`. This `recalc` method is just a helper method to call `load` for
-   * all derived fields on the given entity/entities.
+   * specific fields by calling `.load({ forceReload: true })` on the property, i.e.
+   * `author.numberOfBooks.load({ forceReload: true })`. This `recalc` method is just a helper method to
+   * recalc all derived fields on the given entity/entities.
    */
   public recalc(entity: EntityW): Promise<void>;
   public recalc(entities: EntityW[]): Promise<void>;
@@ -2883,10 +2883,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         .filter((f) => "derived" in f && f.derived === "async")
         .map((field) => (entity as any)[field.fieldName]),
     );
-    // Use forceReload: true to tell ReactiveReferences to recalc against their full graph
+    // Use forceReload: true to recalc against the latest data in the database
     // This intentionally mirrors ReactionsManager.recalcPendingReactables's NoIdError retry. These direct relations
     // are not ReactiveActions, and all failures except NoIdError are returned directly to the caller.
-    const results = await Promise.allSettled(relations.map((r: any) => r.load({ forceReload: true })));
+    const results = await Promise.allSettled(relations.map((r: any) => r.recalc({ forceReload: true })));
     const relationsPendingAssignedIds: any[] = [];
     const failures: any[] = [];
     results.forEach((result, i) => {
@@ -2901,7 +2901,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (relationsPendingAssignedIds.length > 0) {
       await this.assignNewIds();
       const retryResults = await Promise.allSettled(
-        relationsPendingAssignedIds.map((r: any) => r.load({ forceReload: true })),
+        relationsPendingAssignedIds.map((r: any) => r.recalc({ forceReload: true })),
       );
       retryResults.forEach((result) => {
         if (result.status === "rejected") {
@@ -2921,7 +2921,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         }),
     );
 
-    // `.load()` recalculated the immediate relations, go ahead and recalc any downstream reactables.
+    // `.recalc()` recalculated the immediate relations, go ahead and recalc any downstream reactables.
     // We'll still defer AsyncReactiveFields to the em.flush loop.
     await this.#rm.recalcPendingReactables("reactables");
   }

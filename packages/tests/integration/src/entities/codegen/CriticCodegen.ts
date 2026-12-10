@@ -30,6 +30,7 @@ import {
   type OptsOf,
   type OrderBy,
   type PartialOrNull,
+  type ReactiveReference,
   type Scope,
   setField,
   setOpts,
@@ -58,6 +59,9 @@ import {
   type PublisherGroupOrder,
   type SmallPublisherGroup,
   type SmallPublisherGroupId,
+  type Tag,
+  type TagId,
+  type TagOrder,
 } from "../entities";
 
 export type CriticId = Flavor<string, "Critic">;
@@ -69,6 +73,7 @@ export interface CriticFields {
   updatedAt: { kind: "primitive"; type: Date; unique: false; nullable: never; derived: true };
   favoriteLargePublisher: { kind: "m2o"; type: LargePublisher; nullable: undefined; derived: false };
   group: { kind: "m2o"; type: PublisherGroup; nullable: undefined; derived: false };
+  nameTag: { kind: "m2o"; type: Tag; nullable: undefined; derived: true };
   bookReviews: { kind: "o2m"; type: BookReview };
   criticColumn: { kind: "o2o"; type: CriticColumn };
 }
@@ -94,6 +99,7 @@ export interface CriticColumns {
     insert: "optional";
     update: true;
   };
+  nameTagId: { type: IdOf<Tag>; entity: Tag; fieldName: "nameTag"; nullable: true; insert: "optional"; update: true };
   ignoreFavouriteBookId: { type: number; fieldName: never; nullable: true; insert: "optional"; update: true };
   ignoreWorstBookId: { type: number; fieldName: never; nullable: true; insert: "optional"; update: true };
 }
@@ -126,6 +132,7 @@ export interface CriticFilter {
     FilterOf<SmallPublisherGroup>,
     null
   >;
+  nameTag?: EntityFilter<Tag, TagId, FilterOf<Tag>, null>;
   criticColumn?: EntityFilter<CriticColumn, CriticColumnId, FilterOf<CriticColumn>, null | undefined>;
   bookReviews?: EntityFilter<BookReview, BookReviewId, FilterOf<BookReview>, null | undefined>;
 }
@@ -145,6 +152,8 @@ export interface CriticGraphQLFilter {
     GraphQLFilterOf<SmallPublisherGroup>,
     null
   >;
+  nameTag?: EntityGraphQLFilter<Tag, TagId, GraphQLFilterOf<Tag>, null>;
+  nameTagId?: ValueGraphQLFilter<TagId>;
   criticColumn?: EntityGraphQLFilter<CriticColumn, CriticColumnId, GraphQLFilterOf<CriticColumn>, null | undefined>;
   bookReviews?: EntityGraphQLFilter<BookReview, BookReviewId, GraphQLFilterOf<BookReview>, null | undefined>;
 }
@@ -156,6 +165,7 @@ export interface CriticOrder {
   updatedAt?: OrderBy;
   favoriteLargePublisher?: LargePublisherOrder;
   group?: PublisherGroupOrder;
+  nameTag?: TagOrder;
 }
 
 export interface CriticFactoryExtras {
@@ -199,6 +209,7 @@ export abstract class CriticCodegen extends BaseEntity<EntityManager, string, nu
 
   declare readonly __type: { 0: "Critic" };
 
+  abstract readonly nameTag: ReactiveReference<Critic, Tag, undefined>;
   readonly bookReviews: Collection<Critic, BookReview> = hasMany();
   readonly favoriteLargePublisher: ManyToOneReference<Critic, LargePublisher, undefined> = hasOne();
   readonly group: ManyToOneReference<Critic, PublisherGroup, undefined> = hasOne();
@@ -233,7 +244,7 @@ export abstract class CriticCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 64) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
   }
 
   /**

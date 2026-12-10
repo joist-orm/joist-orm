@@ -304,13 +304,14 @@
     "group",
     "id",
     "name",
+    "nameTag",
     "publisherGroup",
     "updatedAt"
   ],
   "CriticColumn": ["createdAt", "critic", "id", "name", "updatedAt"],
   "CriticColumnFilter": ["createdAt", "criticId", "id", "name", "updatedAt"],
   "CriticColumnsPage": ["entities", "pageInfo"],
-  "CriticFilter": ["createdAt", "favoriteLargePublisherId", "groupId", "id", "name", "updatedAt"],
+  "CriticFilter": ["createdAt", "favoriteLargePublisherId", "groupId", "id", "name", "nameTagId", "updatedAt"],
   "CriticsPage": ["entities", "pageInfo"],
   "Employee": ["createdAt", "id", "manager", "managerOfClosure", "managersClosure", "name", "reports", "updatedAt"],
   "EmployeeFilter": ["createdAt", "id", "managerId", "name", "updatedAt"],
@@ -676,6 +677,7 @@
     "groupId",
     "id",
     "name",
+    "nameTagId",
     "publisherGroupId",
     "updatedAt"
   ],

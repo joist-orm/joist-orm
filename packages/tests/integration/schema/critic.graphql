@@ -5,6 +5,7 @@ type Critic {
   updatedAt: Date!
   group: PublisherGroup
   favoriteLargePublisher: LargePublisher
+  nameTag: Tag
 }
 
 extend type Mutation {
@@ -18,6 +19,7 @@ input SaveCriticInput {
   updatedAt: Date
   groupId: ID
   favoriteLargePublisherId: ID
+  nameTagId: ID
 }
 
 type SaveCriticResult {
@@ -41,4 +43,5 @@ input CriticFilter {
   updatedAt: [DateTime!]
   favoriteLargePublisherId: [ID!]
   groupId: [ID!]
+  nameTagId: [ID!]
 }

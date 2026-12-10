@@ -327,6 +327,7 @@ export interface CriticResolvers {
   group: Resolver<Critic, {}, PublisherGroup | null | undefined>;
   id: Resolver<Critic, {}, string>;
   name: Resolver<Critic, {}, string>;
+  nameTag: Resolver<Critic, {}, Tag | null | undefined>;
   updatedAt: Resolver<Critic, {}, Date>;
 }
 
@@ -1672,6 +1673,7 @@ export interface CriticFilter {
   groupId?: string[] | null | undefined;
   id?: string[] | null | undefined;
   name?: string[] | null | undefined;
+  nameTagId?: string[] | null | undefined;
   updatedAt?: Date[] | null | undefined;
 }
 
@@ -1865,6 +1867,7 @@ export interface SaveCriticInput {
   groupId?: string | null | undefined;
   id?: string | null | undefined;
   name?: string | null | undefined;
+  nameTagId?: string | null | undefined;
   updatedAt?: Date | null | undefined;
 }
 

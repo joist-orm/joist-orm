@@ -155,7 +155,7 @@ export class ReactiveReferenceImpl<
       // Just because we're not loaded, doesn't mean we necessarily need to load our full hint.
       // We prefer to load only our previously-calculated/materialized value, and only load the
       // full load hint if we need recalculated.
-      const maybeDirty = opts?.forceReload || getEmInternalApi(em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
+      const maybeDirty = opts?.forceReload || this.isMaybePendingRecalc;
       if (maybeDirty) {
         return (this.#loadPromise ??= em
           .populate(this.entity, { hint: loadHint, ...opts })
@@ -175,17 +175,13 @@ export class ReactiveReferenceImpl<
         // ...ideally we would check `isSet` and whether the key was in the `instanceData`
         const current = this.current();
         if (isEntity(current) || current === undefined) {
-          this.#state = new RRRefState<U, N>(this, current as U | N | undefined);
-          this.#isLoaded = true;
-          getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+          this.markLoaded(current as U | N);
           return current as U | N;
         } else {
           return (this.#loadPromise ??= em
             .load(this.#otherMeta.cstr, current)
             .then((loaded) => {
-              this.#state = new RRRefState<U, N>(this, loaded);
-              this.#isLoaded = true;
-              getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+              this.markLoaded(loaded);
               return loaded;
             })
             .finally(() => {
@@ -206,8 +202,7 @@ export class ReactiveReferenceImpl<
     if (this.#isLoaded !== undefined) return this.#isLoaded;
     getEmInternalApi(this.entity.em).isLoadedCache.add(this);
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
-    const maybeDirty = getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
-    if (maybeDirty) {
+    if (this.isMaybePendingRecalc) {
       // If we're dirty, only being "full" loaded is good enough to recalc
       this.#state = this.#state.enterRecalcMode(this);
       this.#isLoaded = isLoaded(this.entity, this.loadHint);
@@ -222,6 +217,23 @@ export class ReactiveReferenceImpl<
   resetIsLoaded(): void {
     this.#isLoaded = undefined;
     this.#isCached = false;
+  }
+
+  /**
+   * Whether a mutation might have made our stored value stale, so `fn` needs to rerun from the load hint.
+   *
+   * AsyncReactiveReferences override this to always be false, because they can't rerun their async `fn`
+   * from a synchronous `.get`, and so always serve their stored value.
+   */
+  protected get isMaybePendingRecalc(): boolean {
+    return getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
+  }
+
+  /** Marks `value` as our loaded, stored value, i.e. so `.get` can return it without recalculating. */
+  protected markLoaded(value: U | N): void {
+    this.#state = new RRRefState<U, N>(this, value);
+    this.#isLoaded = true;
+    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
   }
 
   /**

@@ -17,6 +17,7 @@ import { maybeResolveReferenceToId, setTaggedIdDelimiter, tagFromId } from "src/
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { reverseReactiveHint } from "src/reactivity/reactiveHints.ts";
 import { AsyncReactiveFieldImpl } from "src/relations/AsyncReactiveField.ts";
+import { AsyncReactiveReferenceImpl } from "src/relations/AsyncReactiveReference.ts";
 import { ReactiveAsyncMethodImpl } from "src/relations/hasReactiveAsyncMethod.ts";
 import { type ReactiveManyToManyImpl, type ReactiveReferenceImpl, type Reference } from "src/relations/index.ts";
 import { type ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
@@ -449,6 +450,9 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
             name: field.fieldName,
             path,
             fields,
+            // AsyncReactiveReferences run their async lambda in the same pre-flush loop as ReactiveReferences,
+            // but only when we explicitly ask them to, i.e. not on every `.load()`.
+            ...(ap instanceof AsyncReactiveReferenceImpl ? { explicitRecalc: true as const } : {}),
             runOnce: false,
           });
         }

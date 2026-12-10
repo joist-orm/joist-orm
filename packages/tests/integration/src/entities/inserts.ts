@@ -355,6 +355,7 @@ export function insertCritic(row: {
   name: string;
   group_id?: number;
   favorite_large_publisher_id?: number;
+  name_tag_id?: number;
 }) {
   return testDriver.insert("critics", row);
 }

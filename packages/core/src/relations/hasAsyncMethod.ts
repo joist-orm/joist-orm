@@ -4,9 +4,7 @@ import { getMetadata } from "src/EntityMetadata.ts";
 import { type LoadHint, type Loaded, isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
-
-export const AsyncMethodM = Symbol();
-export const AsyncMethodPopulateSecret = Symbol();
+import { AsyncMethodM, AsyncMethodPopulateSecret } from "src/relations/AsyncMethodSymbols.ts";
 
 export interface AsyncMethod<T extends Entity, A extends unknown[], V> {
   // To differentiate from AsyncProperties

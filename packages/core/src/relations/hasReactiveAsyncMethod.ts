@@ -6,7 +6,8 @@ import { isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
-import { type AsyncMethod, AsyncMethodM, AsyncMethodPopulateSecret } from "src/relations/hasAsyncMethod.ts";
+import { AsyncMethodM, AsyncMethodPopulateSecret } from "src/relations/AsyncMethodSymbols.ts";
+import { type AsyncMethod } from "src/relations/hasAsyncMethod.ts";
 
 /** Creates an explicitly reactive method without memoizing results or running it during flush. */
 export function hasReactiveAsyncMethod<T extends Entity, const H extends ReactiveHint<T>, A extends unknown[], V>(

@@ -82,6 +82,11 @@ export {
   isReactiveReference,
 } from "src/relations/ReactiveReference.ts";
 export {
+  AsyncReactiveReferenceImpl,
+  hasAsyncReactiveReference,
+  isAsyncReactiveReference,
+} from "src/relations/AsyncReactiveReference.ts";
+export {
   type LoadedReadOnlyCollection,
   type ReadOnlyCollection,
   isLoadedReadOnlyCollection,

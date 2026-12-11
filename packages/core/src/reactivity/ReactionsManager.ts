@@ -420,7 +420,10 @@ export class ReactionsManager {
 
   #doAction(action: ReactiveAction) {
     const { r, entity } = action;
-    return r.kind === "reaction" ? r.fn(entity, this.em.ctx) : (entity as any)[r.name].load();
+    if (r.kind === "reaction") return r.fn(entity, this.em.ctx);
+    // AsyncReactiveReferences only rerun their lambda from `recalc`, so that reads never create entities
+    if (r.kind === "populate" && r.explicitRecalc) return (entity as any)[r.name].recalc();
+    return (entity as any)[r.name].load();
   }
 
   /** Remembers a TypeError'd action to retry post-hooks, deduped by (target field name, entity). */

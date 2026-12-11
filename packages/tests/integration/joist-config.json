@@ -73,6 +73,7 @@
         "ignoreWorstBook": { "ignore": true },
         "tags": { "ignore": true }
       },
+      "relations": { "nameTag": { "derived": "async" } },
       "tag": "c"
     },
     "CriticColumn": { "tag": "cc" },

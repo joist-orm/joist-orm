@@ -300,6 +300,26 @@ describe("ReactiveReference", () => {
      ]
     `);
   });
+
+  it("loads only the stored value after a flush has recalculated pending changes", async () => {
+    // Given two authors that each have a stored favorite book
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 2 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    await update("authors", { id: 2, favorite_book_id: 2 });
+    const em = newEntityManager();
+    const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+    // And a1 gets a new book, which marks favoriteBook as maybe-dirty for all authors
+    em.create(Book, { title: "b3", author: a1 });
+    // And the flush recalculates a1's favorite book
+    await em.flush();
+    // When a2's favorite book is loaded
+    await a2.favoriteBook.load();
+    // Then a2's books are not loaded to recalculate it, because nothing is pending recalc anymore
+    expect(a2.books.isLoaded).toBe(false);
+  });
 });
 
 beforeEach(() => {

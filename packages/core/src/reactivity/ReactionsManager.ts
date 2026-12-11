@@ -402,6 +402,10 @@ export class ReactionsManager {
     this.postCreationWindowEntities.clear();
     this.pendingCommitTransitions.length = 0;
     this.#needsRecalc = { populate: false, query: false, reaction: false };
+    // The flush recalculated every pending field, so nothing is maybe-dirty until the next mutation.
+    // This also keeps `dirtyFields` in sync with `pendingReactables`, b/c `getPending` only marks
+    // a field dirty when it creates that field's pending entry.
+    this.dirtyFields.clear();
   }
 
   setLogger(logger: ReactionLogger | undefined): void {

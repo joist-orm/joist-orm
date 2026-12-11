@@ -1,6 +1,6 @@
 [![npm](https://img.shields.io/npm/v/joist-orm)](https://www.npmjs.com/package/joist-orm)
 [![npm next](https://img.shields.io/npm/v/joist-orm/next)](https://www.npmjs.com/package/joist-orm)
-[![CircleCI](https://circleci.com/gh/joist-orm/joist-orm.svg?style=svg)](https://circleci.com/gh/joist-orm/joist-orm)
+[![CI](https://github.com/joist-orm/joist-orm/actions/workflows/ci.yml/badge.svg)](https://github.com/joist-orm/joist-orm/actions/workflows/ci.yml)
 
 ## Joist
 

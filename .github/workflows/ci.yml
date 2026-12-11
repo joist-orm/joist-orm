@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - release
+  pull_request:
+  workflow_dispatch:
+
+# Jobs only get the permissions they ask for; the publish jobs below add what they need
+permissions:
+  contents: read
+
+# Cancel superseded runs on a PR. Pushes to main/release each get their own group, b/c a shared group
+# would cancel any run that's waiting behind another one, so some commits would never get tested.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # Keep running the other runtimes when one fails, so we see every failure at once
+      fail-fast: false
+      matrix:
+        include:
+          - name: node-24 # EOL 30 Apr 2028
+            node-version: "24"
+          - name: node-26 # Current
+            node-version: "26"
+          # Runs only the bun:test-based tests, with node available for yarn and the build
+          - name: bun
+            node-version: "24"
+            bun: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: yarn
+
+      - name: Install bun
+        if: matrix.bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - run: yarn install --immutable
+      - run: yarn build
+
+      - name: Start Postgres database
+        run: |
+          docker compose build db
+          docker compose up db --wait
+
+      - name: Run migrations
+        run: yarn migrate
+
+      - name: Run codegen
+        run: yarn codegen
+
+      - name: Clone integration databases
+        run: yarn db:clone
+
+      # Fail if the committed codegen output doesn't match what migrate + codegen just generated
+      - name: Check codegen is up to date
+        if: matrix.name == 'node-24'
+        run: git diff --exit-code
+
+      # For all Node targets, run everything -- except tests/bun (run in the bun job)
+      - name: Run tests
+        if: ${{ !matrix.bun }}
+        run: >-
+          bash scripts/ci-cpu-report.sh tests-${{ matrix.name }} --
+          yarn workspaces foreach --worktree --parallel --jobs unlimited
+          --include 'packages/tests/*' --include packages/orm --include packages/core --include packages/codegen
+          --include packages/graphql-codegen --include packages/utils --exclude packages/tests/bun
+          run test
+
+      # For bun (with the default node-pg/knex driver), run only the bun:test-based tests
+      - name: Run tests
+        if: matrix.bun
+        run: bash scripts/ci-cpu-report.sh tests-bun -- yarn workspace joist-tests-bun run test
+
+      # JUnit results and CPU reports, so failed and slow runs can be debugged
+      - name: Upload test artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-${{ matrix.name }}
+          path: artifacts/
+          if-no-files-found: ignore
+
+  # Publish 'next' releases on every merge to main
+  publish-next:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Two publishes at once would both pick the same next.N version. A newer publish waiting here replaces
+    # an older one that hasn't started, which is fine, b/c it publishes the later commit.
+    concurrency:
+      group: publish-next
+      cancel-in-progress: false
+    permissions:
+      # Push the v{version} git tag
+      contents: write
+      # npm trusted publishing, i.e. npm trusts this ci.yml to publish our packages
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn build
+      - name: Publish next release
+        run: ./scripts/publish-next.sh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Publish stable releases on every merge to the release branch
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Like publish-next, but semantic-release on the newest commit also covers any release that it replaces
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      # Push the release commit and tag, and create the GitHub release
+      contents: write
+      # Comment on released issues and PRs
+      issues: write
+      pull-requests: write
+      # npm trusted publishing, i.e. npm trusts this ci.yml to publish our packages
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # semantic-release reads every tag and commit to pick the next version
+          fetch-depth: 0
+          # semantic-release pushes with GITHUB_TOKEN itself, so don't also leave it in the git config
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn build
+      - name: Release
+        run: yarn semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

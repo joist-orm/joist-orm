@@ -7,7 +7,6 @@
     "clean": "rm -rf build && find packages -type d -name build -prune -exec rm -rf '{}' + && find packages -name '*.tsbuildinfo' -delete",
     "semantic-release": "semantic-release",
     "publish-next": "./scripts/publish-next.sh",
-    "trust-npm-circleci": "node ./scripts/trust-npm-circleci.mjs",
     "migrate": "yarn workspaces foreach --all run migrate",
     "codegen": "yarn workspaces foreach --all run codegen",
     "db:clone": "bash scripts/clone-integration-dbs.sh",

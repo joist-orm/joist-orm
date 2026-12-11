@@ -126,6 +126,8 @@ jobs:
         run: ./scripts/publish-next.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Publish with npm provenance, i.e. a signed link from each package back to this commit and workflow
+          YARN_NPM_PUBLISH_PROVENANCE: "true"
 
   # Publish stable releases on every merge to the release branch
   release:
@@ -162,3 +164,5 @@ jobs:
         run: yarn semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Publish with npm provenance, see publish-next
+          YARN_NPM_PUBLISH_PROVENANCE: "true"

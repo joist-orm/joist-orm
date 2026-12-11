@@ -3,6 +3,11 @@
   "version": "2.0.3",
   "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/joist-orm/joist-orm.git",
+    "directory": "packages/test-utils"
+  },
   "main": "build/index.cjs",
   "module": "build/index.js",
   "types": "build/index.d.mts",

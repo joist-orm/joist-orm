@@ -109,10 +109,11 @@ describe("ReactiveManyToMany", () => {
       // When we first load the 1st review, and change its rating
       const br1 = await em.load(BookReview, "br:1");
       br1.rating = 6;
-      // Then we populate bestReviews
-      const a = await em.load(Author, "a:1", "bestReviews");
+      // Then we load bestReviews
+      const a = await em.load(Author, "a:1");
+      const bestReviews = await a.bestReviews.load();
       // It knows it needs to do a full populate & recalc
-      expect(a.bestReviews.get).toMatchEntity([br1, "br:2"]);
+      expect(bestReviews).toMatchEntity([br1, "br:2"]);
       expect(entitiesSorted(em)).toMatchEntity(["a:1", "b:1", "br:1", "br:2"]);
       expect(a.transientFields.bestReviewsCalcInvoked).toBe(1);
     });
@@ -508,6 +509,24 @@ describe("ReactiveManyToMany", () => {
     await fork.flush();
     // Then the persisted best-review membership is empty
     expect(await select("authors_to_best_reviews")).toEqual([]);
+  });
+
+  it("populate uses the stored members even when a mutation might have changed them", async () => {
+    // Given an author with two reviews
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 4 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    // And only one of them has been derived as a best review
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 2 });
+    const em = newEntityManager();
+    // And the 1st review's rating changes, which makes bestReviews maybe-dirty
+    const br1 = await em.load(BookReview, "br:1");
+    br1.rating = 6;
+    // When we populate bestReviews
+    const a = await em.load(Author, "a:1", "bestReviews");
+    // Then it uses the stored best review, instead of loading the author's reviews to recalculate it
+    expect(a.bestReviews.get).toMatchEntity(["br:2"]);
   });
 });
 

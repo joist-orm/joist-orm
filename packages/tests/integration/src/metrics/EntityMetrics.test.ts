@@ -67,7 +67,7 @@ describe("EntityMetrics", () => {
       let now = 10;
       jest.spyOn(performance, "now").mockImplementation(() => now);
       // When time passes while dependencies load, before the callback runs
-      const count = author.numberOfBooks.load();
+      const count = author.numberOfBooks.load({ forceReload: true });
       now = 25;
       await count;
       // Then the dependency-loading interval is not charged to the calculation

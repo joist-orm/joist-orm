@@ -78,7 +78,7 @@ export function hasAsyncReactiveReference<
  * Implements AsyncReactiveReferences.
  *
  * We reuse the `ReactiveReferenceImpl` for storing, loading, and returning our value, but
- * tell it that we're never pending a (synchronous) recalc, so its `.get` always serves the stored value.
+ * tell it that it can't recalc synchronously, so its `.get` always serves the stored value.
  *
  * Then only `recalc` runs our async `fn`, which `ReactionsManager` calls during `em.flush`, and our
  * `load` calls when our target might be stale.
@@ -103,21 +103,10 @@ export class AsyncReactiveReferenceImpl<
     fn: (entity: Reacted<T, H1>) => Promise<MaybeReactedEntity<U> | N>,
   ) {
     // We pass the base class the merged hint, so `configureMetadata` reacts to both hints, and a `fn`
-    // that fails, b/c we tell the base class it never needs to recalc, so it should never call it.
+    // that fails, b/c we tell the base class it can't recalc synchronously, so it should never call it.
     super(entity, field, reactiveHint, () => fail(`${entity}.${field.fieldName} should only be recalculated async`));
     this.#loadHint = loadHint;
     this.#fn = fn;
-  }
-
-  /**
-   * Returns our stored value, unless our target might be stale, or `forceReload` asks to rerun `fn`.
-   *
-   * `em.recalc` passes `forceReload`, so it can backfill/fix stored values outside of `em.flush`.
-   */
-  override load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
-    if (opts?.forceReload) return this.recalc({ forceReload: true });
-    if (this.#isMaybeStale()) return this.recalc();
-    return super.load(opts);
   }
 
   override resetIsLoaded(): void {
@@ -128,14 +117,16 @@ export class AsyncReactiveReferenceImpl<
   /**
    * Populates our load hint, reruns our async `fn`, and stores its result.
    *
-   * `ReactionsManager` calls this during `em.flush`, when our hint has changed. If `fn` uses
-   * `em.findOrCreate`, rerunning it within the same flush will find the entity that the prior
-   * run created (`findOrCreate` checks new entities in memory), so it doesn't create duplicates.
+   * `ReactionsManager` calls this during `em.flush`, when our hint has changed, and `em.recalc` /
+   * `.load({ forceReload: true })` call it to backfill/fix stored values outside of `em.flush`.
+   *
+   * If `fn` uses `em.findOrCreate`, rerunning it within the same flush will find the entity that the
+   * prior run created (`findOrCreate` checks new entities in memory), so it doesn't create duplicates.
    */
-  recalc(opts?: { forceReload?: true }): Promise<U | N> {
+  override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
     return (this.#recalcPromise ??= this.entity.em
-      .populate(this.entity, { hint: this.loadHint, ...opts })
+      .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
       .then(() => this.#fn(this.entity as Reacted<T, H1>))
       .then((value) => {
         const entity = value as U | N;
@@ -158,12 +149,12 @@ export class AsyncReactiveReferenceImpl<
   }
 
   /**
-   * Whether a mutation might have changed our target since we last ran `fn`.
+   * Whether `load` should rerun `fn`, b/c a mutation might have changed our target since we last ran it.
    *
-   * This uses the same `isMaybePendingRecalc` check as `ReactiveReference.load`, which can report
-   * false positives, i.e. renaming one critic marks every critic's `nameTag` as maybe stale.
+   * This uses the same `isMaybePendingRecalc` check as `ReactiveReference`, which can report
+   * false positives, i.e. renaming one critic marks every critic's `nameTag` as maybe-dirty.
    */
-  #isMaybeStale(): boolean {
+  protected override get needsRecalc(): boolean {
     if (this.#isRecalced) return false;
     const { isValidating, rm } = getEmInternalApi(this.entity.em);
     // Validation rules can't mutate entities, so don't let them create any
@@ -171,7 +162,7 @@ export class AsyncReactiveReferenceImpl<
   }
 
   /** We can't rerun our async `fn` from a synchronous `.get`, so tell the base class to only serve our stored value. */
-  protected override get isMaybePendingRecalc(): boolean {
+  protected override get canRecalcSynchronously(): boolean {
     return false;
   }
 }
@@ -203,6 +194,12 @@ class PluginAsyncReactiveReference<
   override async load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = await runInTrustedContext(() => super.load(opts));
+    return this.check(target);
+  }
+
+  override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
+    checkBeforeGetField(this.entity, this.fieldName);
+    const target = await runInTrustedContext(() => super.recalc(opts));
     return this.check(target);
   }
 

@@ -76,10 +76,22 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
     return hint;
   }
 
+  /**
+   * Reruns our query and returns the latest value.
+   *
+   * Unlike other derived fields, we don't return our stored value when nothing is maybe-dirty. Our docs ask
+   * queries to only read data in our hints, but in practice queries often read other rows, so our stored
+   * value can be stale without any mutation that Joist tracks. I.e. a hook that inserts a row that our query
+   * reads, but our hints don't watch, can call `.load()` to pick up the new row.
+   */
   load(opts?: { forceReload?: boolean }): Promise<V> {
-    // if (!this.isSet || opts?.forceReload) {
+    return this.recalc(opts);
+  }
+
+  /** Loads our load hint, reruns our query-based `fn`, and stores the latest value. */
+  recalc(opts?: { forceReload?: boolean }): Promise<V> {
     return (this.#loadPromise ??= this.entity.em
-      .populate(this.entity, { hint: this.loadHint } as any)
+      .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload } as any)
       .then(() => {
         // Even if the factory used a `with...`, we'll still go through the RFQ logic, but just ignore the new value
         if (this.#useFactoryValue) return this.fieldValue;
@@ -109,8 +121,6 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
         this.#loadPromise = undefined;
         throw e;
       }));
-    // }
-    // return tryResolve(() => this.get);
   }
 
   /** Returns the previously-calculated value. */
@@ -161,9 +171,10 @@ class PluginAsyncReactiveField<
   H2 extends ReactiveHint<T>,
   V,
 > extends AsyncReactiveFieldImpl<T, H1, H2, V> {
-  override async load(opts?: { forceReload?: boolean }): Promise<V> {
+  // `load` delegates to `recalc`, so this checks both
+  override async recalc(opts?: { forceReload?: boolean }): Promise<V> {
     checkBeforeGetField(this.entity, this.fieldName);
-    return runInTrustedContext(() => super.load(opts));
+    return runInTrustedContext(() => super.recalc(opts));
   }
 
   override get isLoaded(): boolean {

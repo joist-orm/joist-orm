@@ -652,12 +652,6 @@ export interface ReactiveField {
   path: string[];
   /** The name of the reactive field in the downstream entity to recalc. */
   name: string;
-  /**
-   * Whether the downstream field only reruns its lambda from an explicit `recalc()` call, instead of `load()`.
-   *
-   * AsyncReactiveReferences set this, so that only flushes, and not reads, run their (maybe entity-creating) lambda.
-   */
-  explicitRecalc?: true;
   runOnce: false;
 }
 

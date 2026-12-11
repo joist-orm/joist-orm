@@ -20,6 +20,8 @@ import type { LoadHint } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { getRelationFromMaybePolyKey, isPolyHint } from "src/reactivity/reactiveHints.ts";
 import { ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
+import { ReactiveManyToManyImpl } from "src/relations/ReactiveManyToMany.ts";
+import { ReactiveReferenceImpl } from "src/relations/ReactiveReference.ts";
 import { toArray } from "src/utils.ts";
 
 export const populateOperation = "populate";
@@ -114,30 +116,35 @@ export function populateBatchLoader(
             throw new Error(`Invalid load hint '${key}' on ${entity}`);
           }
 
-          // If we're populating a hasReactiveField, don't bother loading it
-          // if it's already been calculated (i.e. we have no reason to believe its value
-          // is stale, so we should avoid pulling all of its data into memory).
-          //
-          // (Note that we can't do this same optimization for ReactiveReferenceImpl, because
-          // as a FK, it will always need at least some `.load()` to fetch its entity from the database.
-          // So we go ahead and call `.load()`, assuming it will just load its cached value, but it
-          // will also check internally if it's marked for recalc, and load its load hint if necessary.
-          if (relation instanceof ReactiveFieldImpl && relation.isSet) continue;
           if (relation.isLoaded && !opts.forceReload) continue;
           if (relation.isPreloaded) {
             relation.preload();
             continue;
           }
 
+          // Populating a derived field (ReactiveField, ReactiveReference, etc.) uses its stored value,
+          // even if a mutation might have changed it, instead of loading its whole load hint to recalculate
+          // it like `.load()` does. That way one derived field can depend on another derived field without
+          // pulling in the other's subgraph. This includes `forceReload` populates, i.e. `em.recalc` reloading
+          // one field's hint shouldn't recalculate every derived field in that hint.
+          // We check the relation instead of `field.derived`, b/c `layerMeta` might be a base type that doesn't
+          // have a subtype's derived field. AsyncReactiveFields aren't included, b/c their stored value can be
+          // stale without a tracked mutation (see `AsyncReactiveFieldImpl.load`), so they keep the usual path:
+          // the `isLoaded` skip above, otherwise the `.load()` fallback below.
+          if (usesStoredValue(relation)) {
+            fallbackPromises.push(relation.loadStored());
+            continue;
+          }
+
           // For non-derived SQL relations on existing entities, use batch loaders directly
           // (1 shared promise per batch instead of per-entity async overhead).
-          // Skip new entities (no id) and derived relations (reactive m2m/m2o have extra logic in load).
+          // Skip new entities (no id).
           if (!entity.isNewEntity && field) {
             if (field.kind === "o2m") {
               batchPromise = (loader ??= oneToManyBatchLoader(em, relation)).load(entity.idTagged!);
               relationsToPreload.push(relation);
               continue;
-            } else if (field.kind === "m2m" && !field.derived) {
+            } else if (field.kind === "m2m") {
               batchPromise = (loader ??= manyToManyBatchLoader(em, relation)).load(
                 `${relation.columnName}=${entity.id}`,
               );
@@ -147,7 +154,7 @@ export function populateBatchLoader(
               batchPromise = (loader ??= oneToOneBatchLoader(em, relation)).load(entity.idTagged!);
               relationsToPreload.push(relation);
               continue;
-            } else if (field.kind === "m2o" && !field.derived) {
+            } else if (field.kind === "m2o") {
               const taggedId = relation.idTaggedMaybe;
               if (taggedId) {
                 batchPromise = (loader ??= loadBatchLoader(em, field.otherMetadata())).load({
@@ -214,4 +221,16 @@ export function populateBatchLoader(
 
     await populateLayer(meta, buildHintTree(populates));
   });
+}
+
+/**
+ * Whether `em.populate` should use `relation`'s stored value, i.e. it's a ReactiveField, (Async)ReactiveReference,
+ * or ReactiveManyToMany.
+ */
+function usesStoredValue(relation: unknown): relation is { loadStored(): Promise<unknown> } {
+  return (
+    relation instanceof ReactiveFieldImpl ||
+    relation instanceof ReactiveReferenceImpl ||
+    relation instanceof ReactiveManyToManyImpl
+  );
 }

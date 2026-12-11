@@ -588,8 +588,8 @@ describe("relationAccess", () => {
       const em = newEntityManager();
       em.addPlugin(new ProtectedFieldsPlugin(["book"]));
       const review = await em.load(BookReview, "br:1");
-      // When the caller loads the reactive field
-      const isPublic = await review.isPublic.load();
+      // When the caller recalculates the reactive field
+      const isPublic = await review.isPublic.load({ forceReload: true });
       // Then the calculation reads the book as trusted domain logic
       expect(isPublic).toBe(true);
     });

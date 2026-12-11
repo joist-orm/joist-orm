@@ -32,20 +32,20 @@ export interface ReactiveField<T extends Entity, V> {
   isSet: boolean;
 
   /**
-   * Calculates the latest derived value.
+   * Returns the latest derived value, recalculating it if a mutation might have changed it.
    *
-   * Users are not required to call this method explicitly, as Joist will keep the
-   * persisted value automatically in-sync, but if for some reason (code changes,
-   * bug fixes, etc.) you need to trigger an explicit recalc, you can call `.load()`,
-   * any dependent data will be loaded from the database, and the latest value
-   * returned, and then later stored to the database on `em.flush`.
+   * If nothing might have changed it, this returns the previously-calculated value, without
+   * loading the field's load hint.
    *
-   * Note that persisted properties used in load hints, i.e. `em.populate`s that
-   * accidentally list reactive fields (instead of just relations) will not have
-   * `.load()` invoked, and will instead use the previously-calculated value.
-   * The rationale is that one persisted property should be able to declare its
-   * dependency on another persisted property (for its reactive field-level hint)
-   * without causing that dependent property's populate hint to itself be loaded.
+   * Listing the field in an `em.populate` hint is different: it always uses the previously-calculated
+   * value, so that one persisted property can depend on another without loading the other property's
+   * whole load hint.
+   *
+   * Users are not required to recalc fields explicitly, as Joist will keep the persisted value
+   * automatically in-sync, but if for some reason (code changes, bug fixes, etc.) you need to
+   * trigger an explicit recalc, you can call `em.recalc(entity)` or `.load({ forceReload: true })`.
+   * Any dependent data will be loaded from the database, and the latest value returned, and then
+   * later stored to the database on `em.flush`.
    */
   load(opts?: { forceReload?: boolean }): Promise<V>;
 
@@ -110,28 +110,52 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     this.#reactiveHint = reactiveHint;
   }
 
+  /**
+   * Returns our latest value, recalculating it if a mutation might have changed it.
+   *
+   * If nothing might have changed it, we return our stored value, instead of loading our load hint.
+   */
   async load(opts?: { forceReload?: boolean }): Promise<V> {
-    // Even without `forceReload=true`, any explicit calls to `.load()` ==> ensure a fresh value,
-    // because `.get` may have cached the stale/previously-calculated value.
-    //
-    // (Currently `em.populate` / `populateDataLoader` has a hack/escape hatch that ignores calling
-    // RF.load(), to avoid pulling in the RF subgraph over using the materialized value, which ideally would be
-    // replaced with us learning to do the maybeDirty approach.)
+    const { rm } = getEmInternalApi(this.entity.em);
+    const needsRecalc = rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    return opts?.forceReload || needsRecalc ? this.recalc(opts) : this.loadStored();
+  }
+
+  /**
+   * Returns our stored value without loading our load hint, even if a mutation might have changed it.
+   *
+   * `em.populate` calls this. If we've never been calculated, i.e. on a new entity before its first flush,
+   * we calculate ourselves. If our load hint is already loaded, `.get` still returns the latest value.
+   */
+  async loadStored(): Promise<V> {
+    return this.isSet ? this.get : this.recalc();
+  }
+
+  /**
+   * Loads our load hint, and calculates and stores the latest value.
+   *
+   * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
+   */
+  async recalc(opts?: { forceReload?: boolean }): Promise<V> {
     if (!this.isLoaded || opts?.forceReload) {
-      return (this.#loadPromise ??= this.entity.em.populate(this.entity, { hint: this.loadHint } as any).then(() => {
-        this.#loadPromise = undefined;
-        this.#isLoaded = true;
-        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
-        // Wait and reset `#isCached` until inside this `then`, so that we don't have a race condition where:
-        // - two relations (us and someone else) are both passed to `em.calc`
-        // - their load hint is simpler, so their promises resolves first, and their `.get` calls our `.get`
-        // - our `.get` sees we're not loaded, but calls `fieldValue` for the existing value, and dutifully sets `#isCached=true`
-        // - finally our promise runs, and if we didn't immediately set `#isCached=false` here, our `.get` would again
-        //   early return and keep using the stale fieldValue.
-        this.resetCacheUnlessFactoryPinned();
-        // Go through `this.get` so that `setField` is called to set our latest value
-        return this.get;
-      }));
+      return (this.#loadPromise ??= this.entity.em
+        .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload } as any)
+        .then(() => {
+          this.#isLoaded = true;
+          getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+          // Wait and reset `#isCached` until inside this `then`, so that we don't have a race condition where:
+          // - two relations (us and someone else) are both passed to `em.calc`
+          // - their load hint is simpler, so their promises resolves first, and their `.get` calls our `.get`
+          // - our `.get` sees we're not loaded, but calls `fieldValue` for the existing value, and dutifully sets `#isCached=true`
+          // - finally our promise runs, and if we didn't immediately set `#isCached=false` here, our `.get` would again
+          //   early return and keep using the stale fieldValue.
+          this.resetCacheUnlessFactoryPinned();
+          // Go through `this.get` so that `setField` is called to set our latest value
+          return this.get;
+        })
+        .finally(() => {
+          this.#loadPromise = undefined;
+        }));
     }
     this.resetCacheUnlessFactoryPinned();
     return this.get;
@@ -153,7 +177,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     // our IsLoadedCache cache that is immediately invalidated on write-path), and if we've drifted to not-loaded, it's
     // better to fail and tell the user.
     if (this.isLoaded) {
-      return this.recalc();
+      return this.calculate();
     } else if (this.isSet) {
       this.#isCached = true;
       getEmInternalApi(this.entity.em).isLoadedCache.add(this);
@@ -208,7 +232,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   [PropertyT] = undefined as any as T;
 
   /** Invokes `fn` against our loaded subgraph, and stores the latest value in the entity. */
-  protected recalc(): V {
+  protected calculate(): V {
     const { fn } = this;
     const metrics = getEmInternalApi(this.entity.em).metrics;
     let newValue: V;
@@ -249,19 +273,19 @@ export function isReactiveField(maybeReactiveField: any): maybeReactiveField is 
 
 /**
  * The inherited `.get` reads cached and stored values through `getField` in the caller's context.
- * When it needs a fresh value, it calls `recalc` instead. We check access to the field there
+ * When it needs a fresh value, it calls `calculate` instead. We check access to the field there
  * before running the calculation in trusted context.
  */
 class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extends ReactiveFieldImpl<T, H, V> {
-  protected override recalc(): V {
+  protected override calculate(): V {
     checkBeforeGetField(this.entity, this.fieldName);
-    return runInTrustedContext(() => super.recalc());
+    return runInTrustedContext(() => super.calculate());
   }
 
-  override async load(opts?: { forceReload?: boolean }): Promise<V> {
+  override async recalc(opts?: { forceReload?: boolean }): Promise<V> {
     // Check the caller's access before loading dependencies on their behalf.
     checkBeforeGetField(this.entity, this.fieldName);
-    return super.load(opts);
+    return super.recalc(opts);
   }
 
   override get isLoaded(): boolean {

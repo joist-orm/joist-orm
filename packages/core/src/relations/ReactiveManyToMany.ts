@@ -67,6 +67,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #isLoaded: boolean | undefined = undefined;
   #isCached: boolean = false;
   #loadPromise: Promise<ReadonlyArray<U>> | undefined;
+  #recalcPromise: Promise<ReadonlyArray<U>> | undefined;
 
   constructor(
     entity: T,
@@ -80,39 +81,70 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     (getInstanceData(entity).relations ??= {})[this.fieldName] = this;
   }
 
+  /**
+   * Returns our latest members, recalculating them if a mutation might have changed them.
+   *
+   * If nothing might have changed them, we only load our previously-calculated/materialized join rows,
+   * instead of loading our full load hint.
+   */
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<ReadonlyArray<U>> {
+    const { rm } = getEmInternalApi(this.entity.em);
+    // Check this first, b/c an `em.populate` after the mutation might have loaded our join rows,
+    // and then `loadStored` would see `isLoaded` and return them
+    const needsRecalc = rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    return opts?.forceReload || needsRecalc ? this.recalc(opts) : this.loadStored(opts);
+  }
+
+  /**
+   * Returns our stored members without recalculating them, even if a mutation might have changed them.
+   *
+   * `em.populate` calls this. A new entity has no join rows to load, so we calculate its members instead.
+   */
+  async loadStored(opts?: { withDeleted?: boolean }): Promise<ReadonlyArray<U>> {
     ensureNotDeleted(this.entity, "pending");
-    const { loadHint } = this;
+    if (this.entity.isNewEntity) return this.recalc(opts);
+    if (this.isLoaded) return this.#doGet(opts?.withDeleted === true);
+    const loaded = await (this.#loadPromise ??= this.#loadFromJoinTable()
+      .then((loaded) => {
+        this.#loadedMode = "ref";
+        this.#isLoaded = true;
+        this.#loaded = loaded;
+        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+        return loaded;
+      })
+      .finally(() => {
+        this.#loadPromise = undefined;
+      }));
+    return this.#filterDeleted(loaded, opts?.withDeleted === true);
+  }
 
-    if (!this.isLoaded || opts?.forceReload) {
-      const { em } = this.entity;
-      const maybeDirty = opts?.forceReload || getEmInternalApi(em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
-
-      if (maybeDirty) {
-        this.#isCached = false;
-        return (this.#loadPromise ??= Promise.all([
-          em.populate(this.entity, { hint: loadHint, ...opts }),
-          !this.#isJoinTableLoaded || opts?.forceReload ? this.#loadFromJoinTable() : undefined,
-        ]).then(() => {
-          this.#loadPromise = undefined;
-          this.#loadedMode = "full";
-          this.#isLoaded = true;
-          getEmInternalApi(this.entity.em).isLoadedCache.add(this);
-          return this.#doGet(opts?.withDeleted === true);
-        }));
-      } else {
-        // Load from join table (existing materialized state)
-        return (this.#loadPromise ??= this.#loadFromJoinTable().then((loaded) => {
-          this.#loadPromise = undefined;
-          this.#loadedMode = "ref";
-          this.#isLoaded = true;
-          this.#loaded = loaded;
-          getEmInternalApi(this.entity.em).isLoadedCache.add(this);
-          return this.#filterDeleted(loaded, opts?.withDeleted === true);
-        }));
-      }
+  /**
+   * Loads our full load hint and old join rows, and recalculates and stores the latest members.
+   *
+   * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
+   */
+  async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<ReadonlyArray<U>> {
+    ensureNotDeleted(this.entity, "pending");
+    // If our load hint and join rows are already loaded, i.e. from an earlier recalc this flush, skip another populate
+    if (!opts?.forceReload && this.isLoaded && this.#loadedMode === "full") {
+      return this.#doGet(opts?.withDeleted === true);
     }
-    return this.#doGet(opts?.withDeleted === true);
+    const { em } = this.entity;
+    this.#isCached = false;
+    // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our join rows
+    return (this.#recalcPromise ??= Promise.all([
+      em.populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload }),
+      !this.#isJoinTableLoaded || opts?.forceReload ? this.#loadFromJoinTable() : undefined,
+    ])
+      .then(() => {
+        this.#loadedMode = "full";
+        this.#isLoaded = true;
+        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+        return this.#doGet(opts?.withDeleted === true);
+      })
+      .finally(() => {
+        this.#recalcPromise = undefined;
+      }));
   }
 
   get isLoaded(): boolean {
@@ -337,7 +369,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
   }
 
-  #filterDeleted(entities: U[], withDeleted: boolean): U[] {
+  #filterDeleted(entities: readonly U[], withDeleted: boolean): U[] {
     return withDeleted ? [...entities] : entities.filter((e) => !e.isDeletedEntity && !(e as any).isSoftDeletedEntity);
   }
 
@@ -369,6 +401,12 @@ class PluginReactiveManyToMany<
   override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     this.#checkBeforeGet();
     const members = await runInTrustedContext(() => super.load(opts));
+    return visibleMembers(this.entity, members);
+  }
+
+  override async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
+    this.#checkBeforeGet();
+    const members = await runInTrustedContext(() => super.recalc(opts));
     return visibleMembers(this.entity, members);
   }
 

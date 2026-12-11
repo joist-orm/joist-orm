@@ -119,4 +119,18 @@ describe("AsyncReactiveReference", () => {
     // Then it only found or created the tag the first time
     expect(c.transientFields.nameTagCalcInvoked).toBe(1);
   });
+
+  it("populate uses the stored target even after its hint changes", async () => {
+    // Given a critic that points to their name's tag
+    await insertTag({ name: "c1" });
+    await insertCritic({ name: "c1", name_tag_id: 1 });
+    const em = newEntityManager();
+    const c = await em.load(Critic, "c:1");
+    // And the critic is renamed, but not flushed
+    c.name = "c2";
+    // When the reference is populated
+    await em.populate(c, "nameTag");
+    // Then it uses the stored tag, instead of finding or creating the new name's tag
+    expect(c.transientFields.nameTagCalcInvoked).toBe(0);
+  });
 });

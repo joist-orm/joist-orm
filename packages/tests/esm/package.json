@@ -17,8 +17,8 @@
   "dependencies": {
     "joist-graphql-resolver-utils": "workspace:*",
     "joist-orm": "workspace:*",
-    "node-pg-migrate": "^9.0.0",
-    "temporal-polyfill": "^1.0.8"
+    "node-pg-migrate": "^9.0.1",
+    "temporal-polyfill": "^1.0.9"
   },
   "devDependencies": {
     "@graphql-codegen/add": "^8.0.0",

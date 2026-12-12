@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "joist-orm": "workspace:*",
-    "node-pg-migrate": "^9.0.0"
+    "node-pg-migrate": "^9.0.1"
   },
   "devDependencies": {
     "@swc/core": "1.16.22",

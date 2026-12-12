@@ -13,10 +13,10 @@
   "dependencies": {
     "@astrojs/starlight": "0.43.2",
     "@astrojs/starlight-tailwind": "5.0.0",
-    "astro": "^7.4.13",
+    "astro": "^7.4.14",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "starlight-blog": "^0.31.0"
   },
   "devDependencies": {

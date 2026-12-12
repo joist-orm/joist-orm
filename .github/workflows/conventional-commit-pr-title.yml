@@ -1,16 +1,22 @@
 name: Validate PR Title
 
 on:
-  pull_request_target:
+  # `pull_request` instead of `pull_request_target`, which GitHub restricts on public repos by default.
+  # The action only reads the PR's title and commits, which a read-only token can do, even for forks.
+  pull_request:
     types:
       - opened
       - reopened
       - edited
       - synchronize
 
+permissions:
+  pull-requests: read
+
 jobs:
   validate_pr_title:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: amannn/action-semantic-pull-request@v6.1.4
         env:

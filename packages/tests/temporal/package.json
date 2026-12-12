@@ -19,7 +19,7 @@
     "temporal-polyfill": "^1.0.9"
   },
   "devDependencies": {
-    "@swc/core": "1.16.22",
+    "@swc/core": "1.16.30",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.11",
@@ -30,7 +30,7 @@
     "joist-migration-utils": "workspace:*",
     "joist-test-utils": "workspace:*",
     "joist-utils": "workspace:*",
-    "postgrejs": "3.15.3",
+    "postgrejs": "3.17.1",
     "superstruct": "^2.0.2",
     "tsconfig-paths": "^4.2.0",
     "typescript": "7.0.2"

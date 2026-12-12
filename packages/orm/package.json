@@ -260,7 +260,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
-    "postgrejs": "3.15.3",
+    "postgrejs": "3.17.1",
     "tsconfig-paths": "^4.2.0",
     "typescript": "7.0.2"
   }

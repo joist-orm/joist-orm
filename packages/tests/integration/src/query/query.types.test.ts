@@ -249,7 +249,7 @@ async function populateTypeAssertions() {
  * `tsc` is the test. The statements live in `typeAssertions`, which is never called, so importing this file
  * runs no queries; the one `it` keeps jest from complaining about an empty suite.
  */
-async function typeAssertions() {
+async function typeAssertions(book: Book) {
   const em = newEntityManager();
   const [a, b, p] = tables(Author, Book, Publisher);
 
@@ -450,10 +450,20 @@ async function typeAssertions() {
   em.execute({ update: findAuthor, set: { first_name: "updated" } });
   // @ts-expect-error: find aliases are not DELETE targets
   em.execute({ delete: findAuthor });
-  // @ts-expect-error: a reference relationship is join-only, not a selectable expression
+  // @ts-expect-error: select authorId to read the foreign key
   em.query({ from: b, select: { author: b.author } });
-  // @ts-expect-error: compare the physical author_id column, not the relationship
+
+  // Given a book's references to its author and optional reviewer
+  // When comparing the reference to an author ID or a list of author IDs
   b.author.eq(a.id);
+  b.author.in(["a:1", "a:2"]);
+  // Then eq rejects a list, in rejects a book ID, and reviewer.in rejects null
+  // @ts-expect-error: use in for a list of authors
+  b.author.eq(["a:1"]);
+  // @ts-expect-error: a book ID cannot identify an author
+  b.author.in([book.id]);
+  // @ts-expect-error: use reviewer.eq(null) to find books without a reviewer
+  b.reviewer.in(null);
 
   // === Relationship join sugar: the relation is the join factory, and the join kind follows the
   // === relation's nullability, so the row types come out right with no annotations
@@ -521,6 +531,8 @@ async function typeAssertions() {
   sp.name;
   // @ts-expect-error: specialized group storage still belongs to Publisher
   sp.groupId;
+  // @ts-expect-error: Publisher stores the spotlight author ID, so filter through p.spotlightAuthor
+  sp.spotlightAuthor.eq(a.id);
   // @ts-expect-error: Publisher's physical table has no subtype city column
   p.city;
   // When selecting CTI root and subtype tables as entities

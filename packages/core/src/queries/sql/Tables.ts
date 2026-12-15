@@ -192,7 +192,8 @@ type TableShape<T extends Entity, Name extends string> = {
         ? PrimitiveColumn<V, N extends true ? null : never, Name, P>
         : never;
 } & {
-  // Add relation join sugar such as `a.books.as(b)` for fields that are not physical columns.
+  // Relationships support joins like `a.books.as(b)`. Only expose `eq` and `in` where the table stores the FK.
+  // I.e. SmallPublisher inherits spotlightAuthor, but Publisher stores its ID.
   [
     P in keyof FieldsOf<T> as P extends keyof ColumnsOf<T>
       ? never
@@ -200,7 +201,8 @@ type TableShape<T extends Entity, Name extends string> = {
         ? P
         : never
   ]: FieldsOf<T>[P] extends { kind: "m2o"; type: infer U extends Entity; nullable: infer N }
-    ? ReferenceJoin<U, N extends undefined ? null : never, Name>
+    ? ReferenceJoin<U, N extends undefined ? null : never, Name> &
+        (P extends LocalFieldNames<T> ? ReferencePredicates<U> : {})
     : FieldsOf<T>[P] extends { kind: "poly"; type: infer U extends Entity; nullable: infer N }
       ? PolyReference<U, N extends undefined ? null : never, Name>
       : FieldsOf<T>[P] extends { kind: "o2m" | "lo2m" | "m2m" | "o2o"; type: infer U extends Entity }
@@ -220,6 +222,15 @@ type TableShape<T extends Entity, Name extends string> = {
 
 /** Keeps explicit base and subtype sources independent, with generic entities untracked. */
 type TableNameOf<T> = T extends { __type: { 0: string } } ? TypeNameOf<T> & string : string;
+
+/** Compares a local foreign key without joining the referenced table. */
+interface ReferencePredicates<T> {
+  eq: EntityColumn<T>["eq"];
+  in(values: EntityList<T>): SqlCondition;
+}
+
+/** A list may include null to match a missing reference. Use `.eq(null)` to match only missing references. */
+type EntityList<T> = readonly (T | IdOf<T> | null)[] | ExprLike<IdOf<T> | null> | undefined;
 
 /** Provides fluent methods for creating joins through an owning reference relationship. */
 export interface ReferenceJoin<U extends Entity, N extends null | never, Src extends string = string> {
@@ -384,7 +395,7 @@ export interface EntityColumn<
   >(
     value: QueryArg<F, S, J, Name>,
   ): SqlCondition;
-  in(value: readonly (T | IdOf<T> | null)[] | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition;
+  in(value: EntityList<T> | null): SqlCondition;
   /** Applies an IN condition unless the list is empty, null, or undefined. */
   inNonEmpty(value: readonly (T | IdOf<T> | null)[] | null | undefined): SqlCondition;
   nin(value: readonly (T | IdOf<T> | null)[] | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition;
@@ -475,8 +486,17 @@ export function newTableProxy<T extends Entity>(cstr: MaybeAbstractEntityConstru
       }
       const field = relation ?? fail(`No physical field ${key} on ${cstr.name}; join its base table explicitly`);
       switch (field.kind) {
-        case "m2o":
-          return new ReferenceJoinImpl(new EntityColumnImpl(meta, field.serde.columns[0].column, mgmt));
+        case "m2o": {
+          // `b.author` can filter or join on author_id, but only `b.authorId` is a selectable expression.
+          const column = new EntityColumnImpl(meta, field.serde.columns[0].column, mgmt);
+          return {
+            eq: column.eq.bind(column),
+            in: column.in.bind(column),
+            as: column.as.bind(column),
+            inner: column.inner.bind(column),
+            left: column.left.bind(column),
+          };
+        }
         case "poly":
           return new PolyReferenceImpl(meta, mgmt, field);
         case "o2m":
@@ -772,8 +792,8 @@ class EntityColumnImpl<T> extends TableColumn implements EntityColumn<T> {
     J extends QueryJoinInput = [],
     Name extends string = "?",
   >(values: QueryArg<F, S, J, Name>): SqlCondition;
-  in(values: readonly (T | IdOf<T> | null)[] | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition;
-  in(values: object | readonly (T | IdOf<T> | null)[] | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
+  in(values: EntityList<T> | null): SqlCondition;
+  in(values: object | EntityList<T> | null): SqlCondition {
     if (values === undefined) {
       return skipCondition;
     } else if (values === null) {
@@ -1156,23 +1176,6 @@ function requireTable(other: object): TableFor<Entity> {
 /** The id column of a joined table, for building sugar ON conditions. */
 function idColumnOf(other: object): TableColumn {
   return (other as any).id;
-}
-
-/** Keeps relation names join-only; physical FK columns retain expression methods. */
-class ReferenceJoinImpl {
-  constructor(private column: EntityColumnImpl<unknown>) {}
-
-  as(other: object): object {
-    return this.column.as(other);
-  }
-
-  inner(other: object): object {
-    return this.column.inner(other);
-  }
-
-  left(other: object): object {
-    return this.column.left(other);
-  }
 }
 
 /** Identifies domain relationship keys exposed alongside physical columns. */

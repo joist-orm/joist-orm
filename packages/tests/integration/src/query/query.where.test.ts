@@ -398,6 +398,58 @@ describe("em.query / where", () => {
       expect(names).toEqual(enabled ? ["Alice"] : ["Alice", "Bob"]);
     });
   });
+
+  it("filters books by a single author with author.eq", async () => {
+    // Given Alice's book
+    const em = newEntityManager();
+    const alice = newAuthor(em, { books: [{ title: "First" }] });
+    // And a book by another author
+    newAuthor(em, { books: [{ title: "Second" }] });
+    await em.flush();
+    const b = table(Book);
+
+    // When filtering by Alice's entity
+    const titles = await em.query({ from: b, where: b.author.eq(alice), select: b.title });
+    // Then only Alice's book matches
+    expect(titles).toEqual(["First"]);
+  });
+
+  it("filters books by a list of authors with author.in", async () => {
+    // Given Alice's book
+    const em = newEntityManager();
+    const alice = newAuthor(em, { books: [{ title: "First" }] });
+    // And Bob's book
+    const bob = newAuthor(em, { books: [{ title: "Second" }] });
+    // And a book by a third author
+    newAuthor(em, { books: [{ title: "Third" }] });
+    await em.flush();
+    const b = table(Book);
+
+    // When filtering by both author entities
+    const titles = await em.query({
+      from: b,
+      where: b.author.in([alice, bob]),
+      select: b.title,
+      orderBy: b.title.asc(),
+    });
+    // Then both authors' books match and the third author's book does not
+    expect(titles).toEqual(["First", "Second"]);
+  });
+
+  it("compares author and reviewer IDs without joining the authors table", async () => {
+    // Given a book table with separate author and reviewer references
+    const em = newEntityManager();
+    const b = table(Book);
+    resetQueryCount();
+    // When filtering by one author and two possible reviewers
+    await em.query({ from: b, where: [b.author.eq("a:1"), b.reviewer.in(["a:2", "a:3"])], select: b.title });
+    // Then both conditions use the foreign keys on books
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT b.title AS value FROM books AS b WHERE (b.author_id = $1 AND b.reviewer_id = ANY($2)) AND b.deleted_at IS NULL",
+     ]
+    `);
+  });
 });
 
 /**

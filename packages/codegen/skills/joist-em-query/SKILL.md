@@ -30,6 +30,7 @@ const rows = await em.query({
 ## Tables and joins
 
 - `table(Book)` / `tables(Author, Book)` give typed columns; `table(Book, "b2")` picks an explicit alias.
+- Filter a many-to-one reference with `b.author.eq(author)` or `b.author.in(authors)`. Both accept entities or IDs without a join.
 - Join along relations with `a.books.as(b)` (LEFT JOIN) or `b.author.inner(a)` (INNER JOIN), or
   explicitly with `{ inner: b, on: b.authorId.eq(a.id) }` / `{ left: b, on: ... }`.
 - Joins to collections fan out rows; for "has a matching child" without duplicates use `exists`/`in`.

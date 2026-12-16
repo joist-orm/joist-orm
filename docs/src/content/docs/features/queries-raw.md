@@ -250,6 +250,9 @@ Columns become conditions by using a comparison method, like `eq` or `ne`, as we
 - `coalesce(fallback)`
 - Other functions like `b.authorId.taggedId()` which return `"a:1"` values for use in SQL expression, like `arrayAgg`
 
+For many-to-one references, `b.author.eq(author)` and `b.author.in(authors)` compare the book's `author_id` without joining the `authors` table.
+You can pass entities or IDs. Use `b.authorId` to select the foreign key and `b.author.as(a)` to join the author.
+
 Just like `em.find`, the `where` and `having` keys take the same `{ and: [...] }` / `{ or: [...] }` expressions for creating nested/complex conditions.
 
 ```ts

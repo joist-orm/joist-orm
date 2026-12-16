@@ -115,6 +115,7 @@ export async function generateFiles(config: Config, dbMeta: DbMetadata): Promise
       ${setRuntimeConfig}({
         temporal: ${config.temporal ? { timeZone: typeof config.temporal === "boolean" ? "UTC" : config.temporal.timeZone } : "false"},
         ${maybeTagDelimiter}
+        ${config.legacyTagDelimiters?.length ? code`legacyTagDelimiters: ${JSON.stringify(config.legacyTagDelimiters)},` : code``}
       });
       
       export class ${def("EntityManager")} extends ${JoistEntityManager}<${contextType}, Entity, ${txnType}> {}

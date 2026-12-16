@@ -1,9 +1,22 @@
-import { deTagId, getMetadata, isTaggedId, tagFromId, tagId, tagIds, unsafeDeTagIds } from "joist-orm";
+import {
+  deTagId,
+  getMetadata,
+  isTaggedId,
+  setTaggedIdDelimiter,
+  tagFromId,
+  tagId,
+  tagIds,
+  unsafeDeTagIds,
+} from "joist-orm";
 import { Author, newAuthor } from "src/entities";
 import { insertAuthor } from "src/entities/inserts";
 import { newEntityManager } from "src/setupDbTests";
 
 describe("slug ids", () => {
+  // Exercise slug-only projects independently of the fixture's migration tests.
+  beforeAll(() => setTaggedIdDelimiter(undefined));
+  afterAll(() => setTaggedIdDelimiter(undefined, [":"]));
+
   it("hydrates integer database ids as slug ids", async () => {
     await insertAuthor({ first_name: "a1" });
     const em = newEntityManager();

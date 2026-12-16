@@ -7,12 +7,27 @@ import { type Reference } from "src/relations/index.ts";
 import { assertNever, fail } from "src/utils.ts";
 
 let tagDelimiter: string | undefined = ":";
+let migrationDelimiters: readonly string[] | undefined;
 
 /** Sets the process-wide tagged-id format during metadata boot. */
-export function setTaggedIdDelimiter(delimiter: string | undefined): void {
-  if (delimiter?.includes(clientIdTag))
+export function setTaggedIdDelimiter(delimiter: string | undefined, legacy: readonly string[] = []): void {
+  if (delimiter?.includes(clientIdTag) || legacy.some((d) => d.includes(clientIdTag)))
     throw new Error(`${clientIdTag} is reserved for client IDs and cannot be a database ID delimiter`);
   tagDelimiter = delimiter;
+  migrationDelimiters = legacy.length ? [delimiter ?? "", ...legacy] : undefined;
+}
+
+/**
+ * Converts an accepted ID to the format Joist currently writes, without looking up its entity type.
+ *
+ * Only the delimiter changes. I.e. `book:001` becomes `book001`. Raw keys, client IDs and unknown formats pass through.
+ */
+export function normalizeTaggedId(id: string): string;
+export function normalizeTaggedId(id: IdType): IdType;
+export function normalizeTaggedId(id: IdType): IdType {
+  if (!migrationDelimiters || typeof id !== "string") return id;
+  const match = matchMigrationId(id);
+  return match ? formatMigrationId(match) : id;
 }
 
 // I'm not entirely sure this is still necessary, but use a small subset of EntityMetadata so
@@ -55,6 +70,10 @@ export function keyToNumber(meta: HasTagName, value: any): number | undefined {
   } else if (typeof value === "number") {
     return value;
   } else if (typeof value === "string") {
+    if (migrationDelimiters) {
+      const match = matchMigrationId(value, meta);
+      if (match) return maybeNumberUnlessUuid(meta, match[3]);
+    }
     if (tagDelimiter === undefined) {
       const id = value.startsWith(meta.tagName) ? value.slice(meta.tagName.length) : value;
       return maybeNumberUnlessUuid(meta, id);
@@ -101,7 +120,8 @@ export function taggedIdPrefix(meta: Pick<HasTagName, "tagName">): string {
 /** Fails if any keys are untagged; internal batch-loader keys must always be tagged. */
 export function assertIdsAreTagged(keys: readonly string[]): void {
   for (const key of keys) {
-    const isTagged = tagDelimiter === undefined ? validSlugId.test(key) : key.indexOf(tagDelimiter) !== -1;
+    const isTagged =
+      migrationDelimiters || tagDelimiter === undefined ? isTaggedId(key) : key.indexOf(tagDelimiter) !== -1;
     if (!isTagged) throw new Error(`Key ${key} is missing a tag`);
   }
 }
@@ -119,9 +139,11 @@ export function isTaggedId(metaOrId: string | number | HasTagName, id?: string):
     return false;
   } else if (typeof metaOrId === "string") {
     // string overload
+    if (migrationDelimiters) return !!matchMigrationId(metaOrId);
     return tagDelimiter === undefined ? validSlugId.test(metaOrId) : hasTagDelimiter(metaOrId);
   } else {
     // meta + string overload
+    if (migrationDelimiters) return matchMigrationId(id!)?.[1] === metaOrId.tagName;
     return isTaggedIdForMeta(metaOrId, id!);
   }
 }
@@ -132,31 +154,11 @@ export function assertIdIsTagged(id: string): void {
   }
 }
 
-/** We accept an entity in case this is m2o storing a not-yet-saved entity. */
+/** Tags a relation ID, treating an empty string as an unset reference. */
 export function toTaggedId(meta: HasTagName, id: IdType): TaggedId;
 export function toTaggedId(meta: HasTagName, id: IdType | undefined): TaggedId | undefined;
 export function toTaggedId(meta: HasTagName, id: IdType | undefined): TaggedId | undefined {
-  if (typeof id === "number") {
-    return `${meta.tagName}${tagDelimiter ?? ""}${id}`;
-  } else if (typeof id === "string") {
-    // This seems odd, but is covered by a unit test, so I guess we need it?
-    if (id === "") return undefined;
-    if (tagDelimiter === undefined) {
-      const tag = validSlugId.exec(id)?.[1];
-      if (tag && tag !== meta.tagName) {
-        throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
-      }
-      return tag ? id : `${meta.tagName}${id}`;
-    } else {
-      const i = id.indexOf(tagDelimiter);
-      if (i === -1) return `${meta.tagName}${tagDelimiter}${id}`;
-      const tag = id.slice(0, i);
-      if (tag !== meta.tagName) {
-        throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
-      }
-    }
-  }
-  return id;
+  return id === "" ? undefined : tagId(meta, id);
 }
 
 /** Similar to `toTaggedId`, but we accept an entity for handling relations to not-yet-saved entities. */
@@ -183,6 +185,10 @@ export function tagId(
   }
   if (id === null || id === undefined) {
     return undefined;
+  }
+  if (migrationDelimiters) {
+    const match = matchMigrationId(id, meta);
+    if (match) return formatMigrationId(match);
   }
   if (tagDelimiter === undefined) {
     const existingTag = validSlugId.exec(id)?.[1];
@@ -232,7 +238,9 @@ export function deTagIds(meta: HasTagName, keys: readonly string[]): readonly st
 export function unsafeDeTagIds(keys: readonly string[]): readonly string[] {
   const deTagged = Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
-    if (tagDelimiter === undefined) {
+    if (migrationDelimiters) {
+      deTagged[i] = matchMigrationId(keys[i])?.[3];
+    } else if (tagDelimiter === undefined) {
       deTagged[i] = validSlugId.exec(keys[i])?.[2];
     } else {
       const delimiterIndex = keys[i].indexOf(tagDelimiter);
@@ -247,6 +255,9 @@ export function tagFromId(id: string): string {
   // Client IDs use # regardless of the configured database-ID delimiter.
   const hash = id.indexOf(clientIdTag);
   if (hash !== -1) return id.slice(0, hash);
+  if (migrationDelimiters) {
+    return matchMigrationId(id)?.[1] ?? fail(`Unknown tagged id format: "${id}"`);
+  }
   if (tagDelimiter === undefined) {
     return validSlugId.exec(id)?.[1] ?? fail(`Unknown tagged id format: "${id}"`);
   }
@@ -259,6 +270,27 @@ export function tagFromId(id: string): string {
 /** Returns the metadata needed to format an id. */
 function metadata(metaOrCstr: HasTagName | EntityConstructor<any>): HasTagName {
   return typeof metaOrCstr === "function" ? getMetadata(metaOrCstr) : metaOrCstr;
+}
+
+/**
+ * Extracts the tag, separator and digits in either deployment. Rejects a different entity's tag when given metadata.
+ *
+ * Codegen requires alphabetic tags and numeric keys. Keeping the digits as text preserves bigint precision.
+ */
+function matchMigrationId(id: string, meta?: HasTagName): RegExpExecArray | undefined {
+  // I.e. `book:001` gives ["book", ":", "001"] in groups 1–3. For `book001`, group 2 is "".
+  const match = /^([a-z]+)([^a-z0-9#]*)(\d+)$/i.exec(id);
+  if (!match || !migrationDelimiters?.includes(match[2])) return undefined;
+  if (meta && match[1] !== meta.tagName) {
+    throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
+  }
+  return match;
+}
+
+/** Reuse an ID already in the current format; otherwise replace just the separator. */
+function formatMigrationId(match: RegExpExecArray): string {
+  const delimiter = tagDelimiter ?? "";
+  return match[2] === delimiter ? match[0] : `${match[1]}${delimiter}${match[3]}`;
 }
 
 /** Returns whether `id` has the tag and database id shape required by `meta`. */

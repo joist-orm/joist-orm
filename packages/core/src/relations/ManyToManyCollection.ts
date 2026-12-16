@@ -14,6 +14,7 @@ import {
   getInstanceData,
   getMetadata,
   getMetadataForField,
+  normalizeTaggedId,
   toTaggedId,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
@@ -106,6 +107,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
+    id = normalizeTaggedId(id) as IdOf<U>;
     const inMemory = this.#state.find(id);
     if (inMemory) return inMemory;
     if (this.#state.isLoaded) return undefined;

@@ -79,10 +79,12 @@ import {
   getRelationEntries,
   getRelations,
   isLoadedReference,
+  isTaggedId,
   keyToNumber,
   keyToTaggedId,
   loadLens,
   mergeFindOptions,
+  normalizeTaggedId,
   optimizeCollectionJoins,
   setOpts,
   tagId,
@@ -620,7 +622,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   getEntity<T extends Entity & { id: string }>(id: IdOf<T>): T | undefined;
   getEntity(id: TaggedId): Entity | undefined;
   getEntity(id: TaggedId): Entity | undefined {
-    const entity = this.#entitiesById.get(id);
+    const entity = this.#entitiesById.get(normalizeTaggedId(id));
     return entity && this.#canViewEntity(entity) ? entity : undefined;
   }
 
@@ -3425,6 +3427,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     data.clientId = clientId;
 
     // Check opts.id for an explicitly-set id
+    if (meta.idType === "tagged-string" && typeof fields.id === "string" && isTaggedId(fields.id)) {
+      const id = tagId(meta, fields.id);
+      if (id !== fields.id) fields = { ...fields, id };
+    }
     this.#doRegister(entity as any, fields.id);
 
     // api will be undefined during getFakeInstance
@@ -3620,7 +3626,10 @@ export function sameEntity(a: Entity | string | number | undefined, b: Entity | 
   // Otherwise check by ID
   const aId = isEntity(a) ? a.idTaggedMaybe : a;
   const bId = isEntity(b) ? b.idTaggedMaybe : b;
-  return aId === bId;
+  return (
+    aId === bId ||
+    (typeof aId === "string" && typeof bId === "string" && normalizeTaggedId(aId) === normalizeTaggedId(bId))
+  );
 }
 
 /** Compares the value `a` to `b`, with handling of new entities w/o ids assigned yet. */

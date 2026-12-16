@@ -159,6 +159,8 @@ export const config = z
     idType: z.optional(z.union([z.literal("tagged-string"), z.literal("untagged-string"), z.literal("number")])),
     /** The separator between entity tags and ids; defaults to `:`, and `""` disables the separator. */
     tagDelimiter: z.optional(z.string()),
+    /** Additional separators accepted on input, including `""` for slug IDs. */
+    legacyTagDelimiters: z.optional(z.array(z.string())),
     /** How we should support non-deferred foreign keys. */
     nonDeferredForeignKeys: z.optional(z.union([z.literal("error"), z.literal("warn"), z.literal("ignore")])),
     /** Enables esm output. */
@@ -179,7 +181,13 @@ export const config = z
     /** A list of postgres schemas to use for finding tables */
     schemas: z.optional(z.array(z.string())),
   })
-  .strict();
+  .strict()
+  .refine(
+    (c) =>
+      !c.legacyTagDelimiters?.length ||
+      [c.tagDelimiter ?? ":", ...c.legacyTagDelimiters].every((d) => !/[a-z0-9#]/i.test(d)),
+    "ID delimiters cannot contain letters, digits or # during migration",
+  );
 
 export type Config = z.infer<typeof config> & {
   // We don't persist this, and instead just use it as a cache

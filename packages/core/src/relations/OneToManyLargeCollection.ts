@@ -3,7 +3,7 @@ import { type Entity } from "src/Entity.ts";
 import { type IdOf, appendStack, hasVisibilityHook, sameEntity } from "src/EntityManager.ts";
 import { type EntityMetadata, type LargeOneToManyField, getMetadataForField } from "src/EntityMetadata.ts";
 import { getStoredField } from "src/fields.ts";
-import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata } from "src/index.ts";
+import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata, normalizeTaggedId } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -34,6 +34,7 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
+    id = normalizeTaggedId(id) as IdOf<U>;
     // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query
     const localAdd = this.#locallyAdded.find((u) => u.id === id);

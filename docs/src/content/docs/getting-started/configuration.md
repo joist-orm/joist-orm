@@ -44,6 +44,8 @@ Joist's default behavior is `tagged-string` which means the type of `Author.id` 
 
 The delimiter can be customized separately with `tagDelimiter`. For example, `"tagDelimiter": "_"` produces `"a_1"`, while an empty delimiter produces URL-friendly ids such as `"author123"`. Delimiterless ids require alphabetic tags and non-negative `int` or `bigint` primary keys.
 
+Use `legacyTagDelimiters` to keep accepting old links when [migrating to slugs](../advanced/tagged-ids.md#migrating-existing-links-to-slugs).
+
 If you do not want the `a:` tagged prefix, you can use `untagged-string` or `number`:
 
 ```json

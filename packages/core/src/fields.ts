@@ -9,6 +9,7 @@ import {
   cleanStringValue,
   ensureNotDeleted,
   maybeResolveReferenceToId,
+  normalizeTaggedId,
 } from "src/index.ts";
 import type { InstanceData } from "src/InstanceData.ts";
 import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
@@ -142,6 +143,8 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
 
   const currentValue = getField(entity, fieldName, true);
   const isReference = field.kind === "m2o" || field.kind === "poly";
+  // An old link to the current target must not mark the relationship dirty.
+  newValue = normalizeFieldId(field, newValue);
   const currentEqualsNew = fieldValueEquals(field, currentValue, newValue);
 
   // Tell any `#isLoaded` or `#value` caches that they might be stale, but only
@@ -225,6 +228,14 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
   if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
     instanceData.flushHooksCurrent = false;
   return true;
+}
+
+/** Normalize ID fields only. A book title like "a:1" must still match the literal text. */
+export function normalizeFieldId(field: Field, value: unknown): unknown {
+  if (typeof value === "string" && (field.kind === "m2o" || field.kind === "poly" || field.kind === "primaryKey")) {
+    return normalizeTaggedId(value);
+  }
+  return value;
 }
 
 /**

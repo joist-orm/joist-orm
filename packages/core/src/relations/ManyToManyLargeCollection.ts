@@ -2,7 +2,7 @@ import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoad
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, appendStack, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadataForField } from "src/EntityMetadata.ts";
-import { type ManyToManyCollection, ensureNotDeleted, getMetadata, toTaggedId } from "src/index.ts";
+import { type ManyToManyCollection, ensureNotDeleted, getMetadata, normalizeTaggedId, toTaggedId } from "src/index.ts";
 import { lazyField, resolveOtherMeta } from "src/newEntity.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -58,6 +58,7 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
+    id = normalizeTaggedId(id) as IdOf<U>;
 
     // locallyAdded is never authorative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query

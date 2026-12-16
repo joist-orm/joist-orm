@@ -486,17 +486,8 @@ export function newTableProxy<T extends Entity>(cstr: MaybeAbstractEntityConstru
       }
       const field = relation ?? fail(`No physical field ${key} on ${cstr.name}; join its base table explicitly`);
       switch (field.kind) {
-        case "m2o": {
-          // `b.author` can filter or join on author_id, but only `b.authorId` is a selectable expression.
-          const column = new EntityColumnImpl(meta, field.serde.columns[0].column, mgmt);
-          return {
-            eq: column.eq.bind(column),
-            in: column.in.bind(column),
-            as: column.as.bind(column),
-            inner: column.inner.bind(column),
-            left: column.left.bind(column),
-          };
-        }
+        case "m2o":
+          return new ReferenceJoinImpl(new EntityColumnImpl(meta, field.serde.columns[0].column, mgmt));
         case "poly":
           return new PolyReferenceImpl(meta, mgmt, field);
         case "o2m":
@@ -1176,6 +1167,31 @@ function requireTable(other: object): TableFor<Entity> {
 /** The id column of a joined table, for building sugar ON conditions. */
 function idColumnOf(other: object): TableColumn {
   return (other as any).id;
+}
+
+/** `b.author` can filter or join on author_id, but only `b.authorId` is a selectable expression. */
+class ReferenceJoinImpl {
+  constructor(private column: EntityColumnImpl<unknown>) {}
+
+  eq(value: unknown): SqlCondition {
+    return this.column.eq(value);
+  }
+
+  in(values: EntityList<unknown>): SqlCondition {
+    return this.column.in(values);
+  }
+
+  as(other: object): object {
+    return this.column.as(other);
+  }
+
+  inner(other: object): object {
+    return this.column.inner(other);
+  }
+
+  left(other: object): object {
+    return this.column.left(other);
+  }
 }
 
 /** Identifies domain relationship keys exposed alongside physical columns. */

@@ -286,6 +286,57 @@ Use `notExists` instead to select Authors without matching Books.
 A POJO `select` is also type-checked against the query's scope: selecting a column from a source that is neither `from` nor in `join` is a compile error that names the missing source. (Conditions in `where`/`having`/`orderBy` are not scope-checked at compile time; an out-of-scope source there fails at runtime.)
 
 
+### Filtering groups with `boolOr` and `boolAnd`
+
+Use `having: { boolOr: condition }` to keep an entire group when at least one row matches.
+Use `boolAnd` to check whether every non-NULL result of the condition is true.
+For example, find authors who wrote "Dawn" or "Midnight" and list **all** their titles:
+
+```ts
+import { tables } from "joist-orm";
+
+const [a, b] = tables(Author, Book);
+const matches = b.title.in(["Dawn", "Midnight"]);
+const rows = await em.query({
+  from: a,
+  join: [a.books.inner(b)],
+  groupBy: [a.id],
+  having: { boolOr: matches },
+  select: {
+    author: a.firstName,
+    titles: b.title.arrayAgg({ orderBy: [b.title.asc()] }),
+    allMatch: { boolAnd: matches },
+  },
+});
+```
+
+If Alice wrote "Dawn" and "Dusk", her `titles` are `["Dawn", "Dusk"]` and `allMatch` is `false`.
+Using `where: matches` would remove "Dusk" before `arrayAgg` sees it.
+
+Put `and` or `or` **inside** the aggregate to test each row, or **outside** to combine group conditions.
+For example, require at least two books and one title that both starts with "D" and ends with "n":
+
+```ts
+having: {
+  and: [b.id.count().gte(2), { boolOr: { and: [b.title.like("D%"), b.title.like("%n")] } }],
+}
+```
+
+PostgreSQL's `BOOL_OR` and `BOOL_AND` ignore NULL inputs. They return NULL for zero rows or all-NULL inputs.
+Each expression has the value type `boolean | null`. In query results, `em.query` converts SQL NULL to `undefined`,
+so the result type is `boolean | undefined`. Wrap the aggregate in `expr()` to chain methods or select a single value:
+
+```ts
+import { expr } from "joist-orm";
+
+const hasMatch = expr({ boolOr: matches }).coalesce(false);
+const rows = await em.query({ from: b, select: hasMatch }); // boolean[]
+```
+
+If Joist [prunes](#condition--join-pruning) the entire condition inside `boolOr` or `boolAnd`, it removes that aggregate
+from `having`. By default, Joist also prunes any unused joins. In `select`, Joist keeps the aggregate and passes
+SQL NULL as its argument.
+
 ### Find Style Filters
 
 One of `em.find`'s DX wins for filters is that, if incoming API `filter` shapes matched your domain 1:1, you can drop those key/values into `em.find` without manual translation:
@@ -341,6 +392,7 @@ For these, Joist has two mechanisms:
     ] }
     ```
   - Array aggregation `{ arrayAgg: b.title }`
+  - [Boolean aggregation](#filtering-groups-with-boolor-and-booland) `{ boolOr: b.title.eq("Dawn") }` and `{ boolAnd: b.order.gt(0) }`
   - `{ nullIf: [a.lastName, ""] }`
 
 - **`sql` Tagged Literals** are SQL injection-safe strings of arbitrary SQL.

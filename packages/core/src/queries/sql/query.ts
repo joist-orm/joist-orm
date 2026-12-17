@@ -32,6 +32,11 @@ import {
   selectKeyBrand,
 } from "src/queries/sql/Expr.ts";
 import {
+  type BooleanAggregateInput,
+  isBooleanAggregate,
+  parseBooleanAggregate,
+} from "src/queries/sql/expressions/booleanAggregate.ts";
+import {
   type CheckInput,
   type ExprFromInput,
   type ExprInput,
@@ -97,12 +102,11 @@ import { fail } from "src/utils.ts";
  * to reference a query's columns, the outer query needs *values* for them, and no POJO can manufacture
  * values keyed off its own `select` keys.
  *
- * `table()`/`tables()` and `query()` are the only free functions a query needs, plus the `sql` tagged
- * template as the escape hatch for SQL with no modeled shape. Everything else is in-DSL: join kinds are
- * keyword keys (`{ left: b, on }`), SQL functions are methods on
- * expressions (`b.id.count()`, `b.title.max()`, `x.coalesce(0)`), conditions are methods
- * (`a.age.gte(18)`), and pruning is `undefined`: an `undefined` condition drops out, and a join nothing
- * references anymore drops with it (see "Pruning" below).
+ * Use `table()`/`tables()` and `query()` for sources. Specify joins with keys like `left` in `{ left: b, on }`.
+ * Expressions have methods for SQL functions (`b.id.count()`, `b.title.max()`, `x.coalesce(0)`)
+ * and conditions (`a.age.gte(18)`). Use `{ boolOr: condition }` or `{ boolAnd: condition }` to test a group.
+ * Use the `sql` tagged template for SQL outside the DSL.
+ * By default, Joist prunes `undefined` conditions and unused joins (see "Pruning" below).
  *
  * User documentation: `docs/src/content/docs/features/queries-raw.md`.
  */
@@ -125,12 +129,20 @@ export type ExistsQuery = QueryTable<unknown, string> | EntityQuery<Entity> | { 
  * I.e. `{ and: [a.age.gte(18), { exists: booksForAuthor }] }` selects adult Authors with Books,
  * where `booksForAuthor` is `query({ from: b, where: b.author_id.eq(a.id), select: b.id })`.
  */
-export type QueryCondition =
+export type QueryCondition = QueryConditionTree<never>;
+
+/** HAVING accepts boolean aggregates as predicates, even inside nested AND/OR groups. WHERE and ON do not. */
+type HavingCondition = QueryConditionTree<
+  BooleanAggregateInput & { and?: never; or?: never; exists?: never; notExists?: never }
+>;
+
+type QueryConditionTree<Extra> =
+  | Extra
   | SqlPredicate
   | UnbrandedPredicate
   | ((
-      | { and: readonly (QueryCondition | undefined)[]; or?: never; exists?: never; notExists?: never }
-      | { or: readonly (QueryCondition | undefined)[]; and?: never; exists?: never; notExists?: never }
+      | { and: readonly (QueryConditionTree<Extra> | undefined)[]; or?: never; exists?: never; notExists?: never }
+      | { or: readonly (QueryConditionTree<Extra> | undefined)[]; and?: never; exists?: never; notExists?: never }
     ) & { pruneIfUndefined?: "any" | "all" })
   | { exists: ExistsQuery | undefined; notExists?: never; and?: never; or?: never }
   | { notExists: ExistsQuery | undefined; exists?: never; and?: never; or?: never };
@@ -294,7 +306,7 @@ export interface Clauses<S extends QuerySelect = QuerySelect, J extends QueryJoi
    */
   where?: QueryCondition | readonly (QueryCondition | undefined)[];
   groupBy?: readonly ExprLike<any>[];
-  having?: QueryCondition;
+  having?: HavingCondition;
   select: S;
   orderBy?:
     | readonly (CheckedExpressionOrderBy<S> | OrderByKeys<S> | undefined)[]
@@ -1749,7 +1761,7 @@ export class Ctx implements ExprContext {
 
   parseCondition(cond: QueryCondition): ParsedSql | undefined {
     // Inside another expression (i.e. a `sql` template), keep `a OR b` grouped
-    return parseCondition(cond, this, false);
+    return parseCondition(cond, this, "expression");
   }
 }
 
@@ -1865,9 +1877,9 @@ function parseSelectQuery(
   const userJoins: ParsedJoin[] = pendingJoins.map((j) => {
     const source = j.parseSource();
     // Soft-delete predicates must not rescue an ON whose optional conditions all disappeared.
-    const userOn = parseCondition(j.on, ctx, true);
+    const userOn = parseCondition(j.on, ctx, "on");
     const injected = injectedConditions(source, j.softDeletes ? softDeletes : "include");
-    const on = userOn && injected.length > 0 ? parseCondition({ and: [j.on, ...injected] }, ctx, true) : userOn;
+    const on = userOn && injected.length > 0 ? parseCondition({ and: [j.on, ...injected] }, ctx, "on") : userOn;
     return { kind: j.kind, keep: j.keep, source, on };
   });
   const cti = ctiEntityPlan(q, from, assigner);
@@ -1876,8 +1888,12 @@ function parseSelectQuery(
   const { selects, decodeRows, output } = selectsToSql(q, ctx, from, cti.selects ?? sti.selects);
   const fromInjected = [...injectedConditions(from, softDeletes), ...sti.conditions];
   const predicate = normalizeWhere(q.where);
-  const where = parseCondition(fromInjected.length > 0 ? { and: [predicate, ...fromInjected] } : predicate, ctx, true);
-  const having = parseCondition(q.having, ctx, true);
+  const where = parseCondition(
+    fromInjected.length > 0 ? { and: [predicate, ...fromInjected] } : predicate,
+    ctx,
+    "where",
+  );
+  const having = parseCondition(q.having, ctx, "having");
   const groupBys = (q.groupBy ?? []).map((g) => asExpr(g, "groupBy").parseSql(ctx));
   const orderBys = orderBysToSql(q, ctx);
 
@@ -2238,14 +2254,18 @@ function orderBysToSql(q: AnyQuery, ctx: Ctx): ParsedSql[] {
 }
 
 /**
- * Parses a user-facing condition (a single condition or an `{ and }`/`{ or }` filter) with the same
- * `ConditionBuilder` `em.find` uses, so `undefined` members drop out, empty groups drop, and
- * `pruneIfUndefined` applies unchanged. Deferred SQL expression conditions are resolved
- * against the context first.
+ * Parses a condition for its SQL clause (see `HavingCondition` for predicates specific to HAVING).
+ *
+ * Like `em.find`, this parser prunes `undefined` conditions and empty groups and respects `pruneIfUndefined`.
  */
-export function parseCondition(cond: QueryCondition | undefined, ctx: Ctx, topLevel: boolean): ParsedSql | undefined {
-  checkCondition(cond);
+export function parseCondition(
+  cond: HavingCondition | undefined,
+  ctx: Ctx,
+  clause: "where" | "having" | "on" | "expression",
+): ParsedSql | undefined {
+  checkCondition(cond, clause === "having");
   if (cond === undefined) return undefined;
+  // Resolve deferred expressions before ConditionBuilder decides which groups to prune.
   const resolved = resolveQueryCondition(cond, ctx);
   if (resolved === undefined) return undefined;
   const filter: ConditionGroup<ConditionTree<ParsedSqlConditionLeaf>> = isFilter(resolved)
@@ -2253,7 +2273,7 @@ export function parseCondition(cond: QueryCondition | undefined, ctx: Ctx, topLe
     : { and: [resolved] };
   const parsed = parseExpression<ParsedSqlConditionLeaf>(filter);
   if (!parsed) return undefined;
-  return conditionFragment(parsed, topLevel);
+  return conditionFragment(parsed, clause !== "expression");
 }
 
 /**
@@ -2261,7 +2281,7 @@ export function parseCondition(cond: QueryCondition | undefined, ctx: Ctx, topLe
  * I.e. an invalid Author-name condition stays invalid even inside a group that would otherwise prune,
  * while an explicitly omitted query-valued condition is allowed to prune.
  */
-function checkCondition(value: unknown): void {
+function checkCondition(value: unknown, inHaving = false): void {
   if (
     isDeferredAliasCondition(value) ||
     (value && typeof value === "object" && predicateBrand in value && value[predicateBrand] === "domain")
@@ -2284,7 +2304,11 @@ function checkCondition(value: unknown): void {
   if (!value || typeof value !== "object" || Array.isArray(value) || isExpr(value))
     fail("Query predicate must be a condition or an and/or group");
   const condition = value as Record<string, unknown>;
-  if ("and" in condition || "or" in condition) {
+  if (isBooleanAggregate(condition)) {
+    if (!inHaving) fail("Boolean aggregates can only be used as predicates in HAVING");
+    const key = "boolOr" in condition ? "boolOr" : "boolAnd";
+    checkPojoKeys(condition, [key], "Boolean aggregate");
+  } else if ("and" in condition || "or" in condition) {
     if ("and" in condition === "or" in condition) fail("Query conditions require exactly one and/or group");
     const key = "and" in condition ? "and" : "or";
     checkPojoKeys(condition, [key, "pruneIfUndefined"], "Query condition group");
@@ -2295,7 +2319,7 @@ function checkCondition(value: unknown): void {
       condition.pruneIfUndefined !== "all"
     )
       fail("Invalid query pruneIfUndefined policy");
-    for (const child of condition[key]) checkCondition(child);
+    for (const child of condition[key]) checkCondition(child, inHaving);
   } else if ("exists" in condition || "notExists" in condition) {
     const key = "exists" in condition ? "exists" : "notExists";
     checkPojoKeys(condition, [key], "Query existence condition");
@@ -2397,10 +2421,14 @@ export function checkPojoKeys(value: object, allowed: readonly PropertyKey[], de
  * Keeps each subquery's projection and reports its outer aliases for join pruning.
  */
 function resolveQueryCondition(
-  cond: QueryCondition | undefined,
+  cond: HavingCondition | undefined,
   ctx: Ctx,
 ): ConditionTree<ParsedSqlConditionLeaf> | undefined {
   if (cond === undefined || cond === skipCondition) return undefined;
+  if (isBooleanAggregate(cond)) {
+    const expression = parseBooleanAggregate(cond).parsePredicate(ctx);
+    return expression && { kind: "expression", expression };
+  }
   if (isDeferredCondition(cond)) {
     return { kind: "expression", expression: cond[deferredSym](ctx) };
   }

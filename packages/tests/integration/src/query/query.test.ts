@@ -8,6 +8,7 @@ import {
   type RawCondition,
   alias,
   declareTable,
+  expr,
   getAliasMgmt,
   getMetadata,
   query,
@@ -3984,5 +3985,213 @@ describe("em.query", () => {
 
     // Then Authors are returned in ascending age order
     expect(rows).toEqual([{ name: "Bob" }, { name: "Alice" }]);
+  });
+
+  describe("boolean aggregates", () => {
+    it("keeps every title for authors with at least one matching book", async () => {
+      // Given Alice wrote "Dawn" and "Dusk"
+      await insertAuthor({ first_name: "Alice" });
+      await insertBook({ author_id: 1, title: "Dawn" });
+      await insertBook({ author_id: 1, title: "Dusk" });
+      // And Bob wrote only "Noon"
+      await insertAuthor({ first_name: "Bob" });
+      await insertBook({ author_id: 2, title: "Noon" });
+      const em = newEntityManager();
+      const [a, b] = tables(Author, Book);
+
+      // When we ask for all titles by authors who wrote "Dawn" or "Midnight"
+      const rows = await em.query({
+        from: a,
+        join: [a.books.inner(b)],
+        groupBy: [a.id],
+        having: { boolOr: b.title.in(["Dawn", "Midnight"]) },
+        select: { author: a.firstName, titles: b.title.arrayAgg({ orderBy: [b.title.asc()] }) },
+      });
+
+      // Then only Alice qualifies, and her titles include "Dusk" even though only "Dawn" matched
+      expect(rows).toEqual([{ author: "Alice", titles: ["Dawn", "Dusk"] }]);
+    });
+
+    it("keeps the book join when only nested HAVING conditions reference books", async () => {
+      // Given Alice's title "Dawn" starts with D and ends with n
+      await insertAuthor({ first_name: "Alice" });
+      await insertBook({ author_id: 1, title: "Dawn" });
+      // And Bob's "Dusk" starts with D but only "Noon" ends with n
+      await insertAuthor({ first_name: "Bob" });
+      await insertBook({ author_id: 2, title: "Dusk" });
+      await insertBook({ author_id: 2, title: "Noon" });
+      const em = newEntityManager();
+      const [a, b] = tables(Author, Book);
+      resetQueryCount();
+
+      // When we look for a title that starts with D and ends with n, or for "Sunset"
+      // And we exclude authors who wrote "Midnight"
+      const matchingTitle = { and: [b.title.like("D%"), b.title.like("%n"), undefined] };
+      const names = await em.query({
+        from: a,
+        join: [a.books.inner(b)],
+        groupBy: [a.id],
+        having: {
+          and: [
+            { boolAnd: b.title.ne("Midnight") },
+            { or: [{ boolOr: matchingTitle }, { boolOr: b.title.eq("Sunset") }, { boolOr: b.title.eq(undefined) }] },
+          ],
+        },
+        select: a.firstName,
+      });
+
+      // Then only Alice qualifies
+      expect(names).toEqual(["Alice"]);
+      expect(queries).toMatchInlineSnapshot(`
+       [
+         "SELECT a.first_name AS value FROM authors AS a JOIN books AS b ON b.author_id = a.id AND b.deleted_at IS NULL WHERE a.deleted_at IS NULL GROUP BY a.id HAVING bool_and((b.title != $1)) AND (bool_or((b.title LIKE $2 AND b.title LIKE $3)) OR bool_or((b.title = $4)))",
+       ]
+      `);
+    });
+
+    it("includes authors without books when Joist prunes the entire book filter", async () => {
+      // Given Alice has no books
+      await insertAuthor({ first_name: "Alice" });
+      const em = newEntityManager();
+      const [a, b] = tables(Author, Book);
+
+      // When we omit the exact title and ask Joist to prune both title conditions together
+      const names = await em.query({
+        from: a,
+        join: [a.books.inner(b)],
+        groupBy: [a.id],
+        having: { boolOr: { and: [b.title.like("D%"), b.title.eq(undefined)], pruneIfUndefined: "any" } },
+        select: a.firstName,
+      });
+
+      // Then the query includes Alice even though she has no books
+      expect(names).toEqual(["Alice"]);
+    });
+
+    it("returns undefined for both boolOr and boolAnd when all ages are unknown", async () => {
+      // Given the Lee family has an adult and a child
+      await insertAuthor({ first_name: "Alice", last_name: "Lee", age: 30 });
+      await insertAuthor({ first_name: "Ben", last_name: "Lee", age: 10 });
+      // And the Wu family's only member has an unknown age
+      await insertAuthor({ first_name: "Cara", last_name: "Wu" });
+      const em = newEntityManager();
+      const a = table(Author);
+
+      // When we ask whether each family has an adult and whether everyone in it is an adult
+      const adult = a.age.gte(18);
+      const rows = await em.query({
+        from: a,
+        groupBy: [a.lastName],
+        select: {
+          anyAdult: { boolOr: adult },
+          allAdults: { boolAnd: adult },
+          fallback: expr({ boolOr: adult }).coalesce(false),
+        },
+        orderBy: a.lastName.asc(),
+      });
+
+      // Then only one Lee is an adult. Both aggregates return undefined for the Wus unless we supply a fallback.
+      expect(rows).toEqual([
+        { anyAdult: true, allAdults: false, fallback: true },
+        { anyAdult: undefined, allAdults: undefined, fallback: false },
+      ]);
+      expectTypeOf(rows).toEqualTypeOf<
+        { anyAdult: boolean | undefined; allAdults: boolean | undefined; fallback: boolean }[]
+      >();
+    });
+
+    it("returns one undefined result when boolOr has no input rows", async () => {
+      // Given there are no authors
+      const em = newEntityManager();
+      const a = table(Author);
+      // When we ask whether any author is an adult
+      const rows = await em.query({ from: a, select: expr({ boolOr: a.age.gte(18) }) });
+      // Then Joist returns one row with undefined for SQL NULL
+      expect(rows).toEqual([undefined]);
+      expectTypeOf(rows).toEqualTypeOf<(boolean | undefined)[]>();
+    });
+
+    it("returns one row without joining books when the title filter in SELECT is undefined", async () => {
+      // Given Alice and Bob have no books
+      await insertAuthor({ first_name: "Alice" });
+      await insertAuthor({ first_name: "Bob" });
+      const em = newEntityManager();
+      const [a, b] = tables(Author, Book);
+      resetQueryCount();
+
+      // When we omit the title in the book search
+      const rows = await em.query({
+        from: a,
+        join: [a.books.inner(b)],
+        select: expr({ boolOr: b.title.eq(undefined) }),
+      });
+
+      // Then Joist selects bool_or(NULL) without joining books and returns one undefined result
+      expect(rows).toEqual([undefined]);
+      expect(queries).toMatchInlineSnapshot(`
+       [
+         "SELECT bool_or(NULL) AS value FROM authors AS a WHERE a.deleted_at IS NULL",
+       ]
+      `);
+    });
+
+    it("rejects a boolean aggregate in WHERE even when its filter is undefined", async () => {
+      // Given a report with an optional minimum age
+      const em = newEntityManager();
+      const a = table(Author);
+      const hasAdult = { boolOr: a.age.gte(undefined) };
+      // When the report tries to filter individual authors by a group result
+      // Then Joist rejects the aggregate even though the minimum age is missing
+      await expect(
+        // @ts-expect-error A boolean aggregate belongs in HAVING, even inside an OR group
+        em.query({ from: a, where: { or: [hasAdult, a.firstName.eq("Alice")] }, select: a.id }),
+      ).rejects.toThrow("Boolean aggregates can only be used as predicates in HAVING");
+    });
+
+    it("returns the COALESCE fallback when all authors have unknown ages", async () => {
+      // Given Alice has an unknown age
+      await insertAuthor({ first_name: "Alice" });
+      const em = newEntityManager();
+      const a = table(Author);
+
+      // When we ask whether all authors are adults and use false as the fallback
+      const rows = await em.query({
+        from: a,
+        select: { allAdults: { coalesce: [{ boolAnd: a.age.gte(18) }, false] } },
+      });
+
+      // Then the report returns false because Alice's age is unknown
+      expect(rows).toEqual([{ allAdults: false }]);
+      expectTypeOf(rows).toEqualTypeOf<{ allAdults: boolean }[]>();
+    });
+
+    it("rejects a boolean literal as the argument to boolOr inside COALESCE", async () => {
+      // Given a report on author ages
+      const em = newEntityManager();
+      const a = table(Author);
+      // When the report supplies true instead of testing each author's age
+      // Then the nested aggregate still requires a condition
+      await expect(
+        // @ts-expect-error boolOr needs a row condition
+        em.query({ from: a, select: expr({ coalesce: [{ boolOr: true }] }) }),
+      ).rejects.toThrow("Query predicate must be a condition or an and/or group");
+    });
+
+    it("rejects a HAVING object with both `boolOr` and `and` keys", async () => {
+      // Given a report that groups authors by last name
+      const em = newEntityManager();
+      const a = table(Author);
+      // When the report puts the adult check beside the `and` array instead of inside it
+      // Then Joist rejects the group rather than ignoring either restriction
+      await expect(
+        em.query({
+          from: a,
+          groupBy: [a.lastName],
+          // @ts-expect-error The `and` array must include both conditions
+          having: { boolOr: a.age.gte(18), and: [a.id.count().gt(1)] },
+          select: a.lastName,
+        }),
+      ).rejects.toThrow("Boolean aggregate does not support 'and'");
+    });
   });
 });

@@ -1,5 +1,6 @@
 import { BaseExpr } from "src/queries/sql/Expr.ts";
 import { parseArrayAggExpression } from "src/queries/sql/expressions/arrayAgg.ts";
+import { isBooleanAggregate, parseBooleanAggregate } from "src/queries/sql/expressions/booleanAggregate.ts";
 import { parseCaseExpression } from "src/queries/sql/expressions/case.ts";
 import { parseCoalesceExpression } from "src/queries/sql/expressions/coalesce.ts";
 import { parseGreatestExpression } from "src/queries/sql/expressions/greatest.ts";
@@ -8,13 +9,21 @@ import { parseNullIfExpression } from "src/queries/sql/expressions/nullIf.ts";
 import type { ExprName, ParsedExpression } from "src/queries/sql/expressions/types.ts";
 import { assertNever } from "src/utils.ts";
 
-// These expressions take operand arrays; CASE uses WHEN/THEN entries instead.
+// Only these expressions take operand arrays.
 const exprNames = ["coalesce", "nullIf", "greatest", "least"] as const satisfies readonly ExprName[];
 
 /** Requires an expression object at the root before parsing its nested operands. */
 export function parseExpressionInput(input: unknown): ParsedExpression {
-  if (!isObject(input) || (!("case" in input) && !("arrayAgg" in input) && !exprNames.some((name) => name in input))) {
-    throw new Error("expr expects an object with arrayAgg, case, coalesce, nullIf, greatest, or least");
+  if (
+    !isObject(input) ||
+    (!("case" in input) &&
+      !("arrayAgg" in input) &&
+      !isBooleanAggregate(input) &&
+      !exprNames.some((name) => name in input))
+  ) {
+    throw new Error(
+      "expr expects an object with arrayAgg, boolAnd, boolOr, case, coalesce, nullIf, greatest, or least",
+    );
   }
   return parseExpression(input);
 }
@@ -27,6 +36,10 @@ export function parseExpressionInput(input: unknown): ParsedExpression {
 export function parseExpression(input: unknown): ParsedExpression {
   if (input instanceof BaseExpr) return input;
   if (input === undefined) throw new Error("Use null for a SQL NULL value");
+  if (isBooleanAggregate(input)) {
+    checkKeys(input, ["boolOr" in input ? "boolOr" : "boolAnd"]);
+    return parseBooleanAggregate(input);
+  }
   const name = isObject(input) ? exprNames.find((name) => name in input) : undefined;
   if (name && isObject(input)) {
     checkKeys(input, [name]);

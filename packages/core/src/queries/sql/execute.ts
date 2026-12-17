@@ -344,7 +344,7 @@ export function parseStatement(arg: unknown): Plan<ParsedReadQuery | ParsedExecu
       });
     }
     const injected = meta
-      ? parseCondition({ and: injectedConditions({ meta, alias }, statement.softDeletes ?? "exclude") }, ctx, true)
+      ? parseCondition({ and: injectedConditions({ meta, alias }, statement.softDeletes ?? "exclude") }, ctx, "where")
       : undefined;
     query.conditions = [whereCondition, injected].filter((condition) => condition !== undefined);
   }
@@ -749,6 +749,6 @@ function assignmentToSql(target: MutationTarget, column: Column, value: unknown,
 /** Checks the user predicate independently so metadata filters cannot turn a pruned guard into consent. */
 function mutationCondition(value: unknown, ctx: Ctx): ParsedSql | undefined {
   if (isExpr(value)) return asNode(value).parseSql(ctx);
-  if (Array.isArray(value)) return parseCondition({ and: value }, ctx, true);
-  return parseCondition(value as SqlCondition | undefined, ctx, true);
+  if (Array.isArray(value)) return parseCondition({ and: value }, ctx, "where");
+  return parseCondition(value as SqlCondition | undefined, ctx, "where");
 }

@@ -4,6 +4,7 @@ import type {
   ArrayAggInput,
   ParsedArrayAggExpression,
 } from "src/queries/sql/expressions/arrayAgg.ts";
+import type { BoolAndInput, BoolOrInput, BooleanAggregateInput } from "src/queries/sql/expressions/booleanAggregate.ts";
 import type { CaseArmValue, CaseInput, CheckCase, ParsedCaseExpression } from "src/queries/sql/expressions/case.ts";
 import type { CoalesceInput, ParsedCoalesceExpression } from "src/queries/sql/expressions/coalesce.ts";
 import type { GreatestInput, ParsedGreatestExpression } from "src/queries/sql/expressions/greatest.ts";
@@ -15,14 +16,16 @@ import type { CompatibleValue, MaybeNull, QueryJoinList } from "src/queries/sql/
 interface ExprInputs {
   case: CaseInput;
   arrayAgg: ArrayAggInput;
+  boolOr: BoolOrInput;
+  boolAnd: BoolAndInput;
   coalesce: CoalesceInput;
   nullIf: NullIfInput;
   greatest: GreatestInput;
   least: LeastInput;
 }
 
-// These expressions take operand arrays; CASE uses WHEN/THEN entries instead.
-export type ExprName = Exclude<keyof ExprInputs, "case" | "arrayAgg">;
+// Only these expressions take operand arrays.
+export type ExprName = Exclude<keyof ExprInputs, "case" | "arrayAgg" | "boolOr" | "boolAnd">;
 type ExprArgsInput = { [K in ExprName]: { readonly [P in K]: readonly unknown[] } }[ExprName];
 type ExprArgs<V> = Extract<V[keyof V & ExprName], readonly unknown[]>;
 
@@ -61,7 +64,9 @@ export type ExpressionValue<V, J extends QueryJoinList> = unknown extends V
           : V extends { readonly case: infer A }
             ? | ExpressionValue<CaseArmValue<A>, J>
               | (A extends readonly [...unknown[], { readonly else: unknown }] ? never : null)
-            : WidenLiteral<V>;
+            : V extends BooleanAggregateInput
+              ? boolean | null
+              : WidenLiteral<V>;
 
 /** Turns literal types such as "Alice" and 18 into string and number, including array elements. */
 type WidenLiteral<V> = V extends string
@@ -95,7 +100,9 @@ type BranchResult<V> = unknown extends V
         ? BranchResult<V extends { readonly nullIf: readonly unknown[] } ? ExprArgs<V>[0] : ExprArgs<V>[number]>
         : V extends { readonly case: infer A }
           ? BranchResult<CaseArmValue<A>>
-          : never;
+          : V extends BooleanAggregateInput
+            ? boolean | null
+            : never;
 
 /** A fixed non-null candidate guarantees a result; a possibly empty candidate array does not. */
 type CoalesceValue<A extends readonly unknown[], J extends QueryJoinList> = A extends readonly [infer H, ...infer T]
@@ -155,15 +162,17 @@ export type CheckExpression<V, R> =
           ? { readonly case: CheckCase<A, R> } & CompatibleValues<CaseArmValue<A>> & {
                 readonly [K in Exclude<keyof V, "case">]: never;
               }
-          : V extends undefined
-            ? "Use null for a SQL NULL value"
-            : [R] extends [never]
-              ? unknown
-              : V extends null
+          : V extends { readonly boolOr: unknown } | { readonly boolAnd: unknown }
+            ? BooleanAggregateInput & { readonly [K in Exclude<keyof V, "boolOr" | "boolAnd">]: never }
+            : V extends undefined
+              ? "Use null for a SQL NULL value"
+              : [R] extends [never]
                 ? unknown
-                : V extends (R extends readonly unknown[] ? Readonly<R> : R)
+                : V extends null
                   ? unknown
-                  : "Literal values must match the expression";
+                  : V extends (R extends readonly unknown[] ? Readonly<R> : R)
+                    ? unknown
+                    : "Literal values must match the expression";
 
 /** Checks fixed argument counts and then each operand; dynamic array lengths are checked at runtime. */
 type CheckOperands<A extends readonly unknown[], Name extends ExprName, R> = (Name extends "nullIf"

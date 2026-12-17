@@ -1350,7 +1350,7 @@ describe("em.query / expressions", () => {
       // Then the entry point requires a supported expression object
       // @ts-expect-error The root must be an expression object
       expect(() => expr(42)).toThrow(
-        "expr expects an object with arrayAgg, case, coalesce, nullIf, greatest, or least",
+        "expr expects an object with arrayAgg, boolAnd, boolOr, case, coalesce, nullIf, greatest, or least",
       );
 
       // When describing ARRAY_AGG options without a value

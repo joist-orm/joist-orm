@@ -67,6 +67,30 @@ Column methods include `eq ne in nin gt gte lt lte like ilike between contains o
 aggregates (`count`, `countDistinct`, `sum`, `max`, ...) and `coalesce`. `orderBy` also accepts
 expressions: `orderBy: [b.id.count().desc()]`.
 
+## Filter groups without losing rows
+
+Use `having: { boolOr: condition }` to keep groups with any match. `where` would discard nonmatching
+rows before `arrayAgg` collects them. Use `boolAnd` to check whether all non-NULL inputs match.
+
+```ts
+import { tables } from "joist-orm";
+
+const [a, b] = tables(Author, Book);
+const matches = b.title.in(["Dawn", "Midnight"]);
+const rows = await em.query({
+  from: a,
+  join: [a.books.inner(b)],
+  groupBy: [a.id],
+  having: { boolOr: matches },
+  select: { id: a.id, titles: b.title.arrayAgg(), allMatch: { boolAnd: matches } },
+});
+```
+
+Use `having: { boolOr: { and: [p, q] } }` when at least one row must satisfy both tests.
+Use `having: { and: [{ boolOr: p }, { boolOr: q }] }` when different rows can satisfy `p` and `q`.
+For empty or all-NULL inputs, `boolOr` and `boolAnd` return SQL NULL (`undefined` in query results).
+Use `expr({ boolOr: matches }).coalesce(false)` for a fallback.
+
 ## Pruning: `undefined` drops conditions — and can widen results
 
 A condition whose value is `undefined` is removed, and joins left unused are dropped. Great for optional

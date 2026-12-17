@@ -131,11 +131,18 @@ export type ExistsQuery = QueryTable<unknown, string> | EntityQuery<Entity> | { 
  */
 export type QueryCondition = QueryConditionTree<never>;
 
-/** HAVING accepts boolean aggregates as predicates, even inside nested AND/OR groups. WHERE and ON do not. */
+/**
+ * HAVING filters groups, so it can test the group's aggregate results.
+ * PostgreSQL evaluates WHERE and JOIN ON before grouping, when those results aren't available yet.
+ */
 type HavingCondition = QueryConditionTree<
   BooleanAggregateInput & { and?: never; or?: never; exists?: never; notExists?: never }
 >;
 
+/**
+ * `Extra` lets a clause accept additional predicates at any depth in an AND/OR tree.
+ * `HavingCondition` adds boolean aggregates; `QueryCondition` uses `never` for the standard predicates alone.
+ */
 type QueryConditionTree<Extra> =
   | Extra
   | SqlPredicate
@@ -2305,7 +2312,7 @@ function checkCondition(value: unknown, inHaving = false): void {
     fail("Query predicate must be a condition or an and/or group");
   const condition = value as Record<string, unknown>;
   if (isBooleanAggregate(condition)) {
-    if (!inHaving) fail("Boolean aggregates can only be used as predicates in HAVING");
+    if (!inHaving) fail("Boolean aggregates like boolOr and boolAnd can only be used as predicates in HAVING");
     const key = "boolOr" in condition ? "boolOr" : "boolAnd";
     checkPojoKeys(condition, [key], "Boolean aggregate");
   } else if ("and" in condition || "or" in condition) {

@@ -4,17 +4,19 @@ import { type ParsedSql, joinSql } from "src/queries/sql/ParsedSqlExpression.ts"
 import type { QueryCondition } from "src/queries/sql/query.ts";
 import type { TypeInfo } from "src/serde/TypeInfo.ts";
 
-/** PostgreSQL BOOL_OR and BOOL_AND take a row condition and return NULL for empty or all-NULL inputs. */
+/** BOOL_OR tests whether at least one row satisfies the condition. */
 export interface BoolOrInput {
   readonly boolOr: QueryCondition | undefined;
   readonly boolAnd?: never;
 }
 
+/** BOOL_AND tests whether every non-NULL result of the condition is true. */
 export interface BoolAndInput {
   readonly boolAnd: QueryCondition | undefined;
   readonly boolOr?: never;
 }
 
+/** Both aggregates ignore NULL inputs and return NULL only for empty or all-NULL inputs. */
 export type BooleanAggregateInput = BoolOrInput | BoolAndInput;
 
 /** Check for the key, since an optional filter can leave its value undefined. */

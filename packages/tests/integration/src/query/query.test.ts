@@ -4083,6 +4083,7 @@ describe("em.query", () => {
         from: a,
         groupBy: [a.lastName],
         select: {
+          lastName: a.lastName,
           anyAdult: { boolOr: adult },
           allAdults: { boolAnd: adult },
           fallback: expr({ boolOr: adult }).coalesce(false),
@@ -4090,13 +4091,18 @@ describe("em.query", () => {
         orderBy: a.lastName.asc(),
       });
 
-      // Then only one Lee is an adult. Both aggregates return undefined for the Wus unless we supply a fallback.
+      // Then only one Lee is an adult. The Wu family has no known ages, so only the fallback gives a boolean.
       expect(rows).toEqual([
-        { anyAdult: true, allAdults: false, fallback: true },
-        { anyAdult: undefined, allAdults: undefined, fallback: false },
+        { lastName: "Lee", anyAdult: true, allAdults: false, fallback: true },
+        { lastName: "Wu", anyAdult: undefined, allAdults: undefined, fallback: false },
       ]);
       expectTypeOf(rows).toEqualTypeOf<
-        { anyAdult: boolean | undefined; allAdults: boolean | undefined; fallback: boolean }[]
+        {
+          lastName: string | undefined;
+          anyAdult: boolean | undefined;
+          allAdults: boolean | undefined;
+          fallback: boolean;
+        }[]
       >();
     });
 
@@ -4145,7 +4151,7 @@ describe("em.query", () => {
       await expect(
         // @ts-expect-error A boolean aggregate belongs in HAVING, even inside an OR group
         em.query({ from: a, where: { or: [hasAdult, a.firstName.eq("Alice")] }, select: a.id }),
-      ).rejects.toThrow("Boolean aggregates can only be used as predicates in HAVING");
+      ).rejects.toThrow("Boolean aggregates like boolOr and boolAnd can only be used as predicates in HAVING");
     });
 
     it("returns the COALESCE fallback when all authors have unknown ages", async () => {

@@ -169,7 +169,7 @@ describe("config", () => {
 
   it("rejects a legacy delimiter that would turn client IDs into database IDs", () => {
     // Given a project that lists the reserved client ID separator as a legacy delimiter
-    const input = { tagDelimiter: "", legacyTagDelimiters: ["#"] };
+    const input = { tagDelimiter: "", legacyTagDelimiter: "#" };
     // When codegen reads the requested formats
     const result = config.safeParse(input);
     // Then it rejects the reserved separator

@@ -195,7 +195,7 @@ export function maybeSetExitCode(): void {
 function validateTagDelimiter(config: Config, entities: EntityDbMetadata[]): void {
   const tagDelimiter = config.tagDelimiter ?? ":";
   // Both deployments must be able to distinguish the tag from the key, even before writers switch to slugs.
-  const needsSlugShape = tagDelimiter === "" || !!config.legacyTagDelimiters?.length;
+  const needsSlugShape = tagDelimiter === "" || config.legacyTagDelimiter !== undefined;
   for (const entity of entities) {
     if (tagDelimiter !== "" && `${entity.tagName}${tagDelimiter}`.indexOf(tagDelimiter) !== entity.tagName.length) {
       throw new Error(

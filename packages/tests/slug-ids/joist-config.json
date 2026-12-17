@@ -9,6 +9,6 @@
   },
   "entitiesDirectory": "./src/entities",
   "idType": "tagged-string",
-  "legacyTagDelimiters": [":"],
+  "legacyTagDelimiter": ":",
   "tagDelimiter": ""
 }

@@ -133,15 +133,14 @@ You can also choose a custom delimiter. For example, `"tagDelimiter": "_"` produ
 
 ### Migrating existing links to slugs
 
-`tagDelimiter` controls what Joist writes. `legacyTagDelimiters` lists additional formats Joist accepts as input.
-By default Joist accepts only the configured format and the usual untagged keys.
+`tagDelimiter` controls what Joist writes. Set `legacyTagDelimiter` to accept a second format on input.
 
 Roll out the change in two deployments. For each one, update `joist-config.json`, regenerate your entities, and deploy.
 
 1. **Update readers first.** Keep writing `a:1`, but accept `a1` too:
 
    ```json
-   { "tagDelimiter": ":", "legacyTagDelimiters": [""] }
+   { "tagDelimiter": ":", "legacyTagDelimiter": "" }
    ```
 
    Update workers and clients that parse IDs or compare strings. Wait until all readers accept both formats.
@@ -149,7 +148,7 @@ Roll out the change in two deployments. For each one, update `joist-config.json`
 2. **Switch writers to slugs.** Keep accepting `a:1` indefinitely for bookmarks, queued messages, and stored IDs:
 
    ```json
-   { "tagDelimiter": "", "legacyTagDelimiters": [":"] }
+   { "tagDelimiter": "", "legacyTagDelimiter": ":" }
    ```
 
    If you need to roll back, use the first configuration so links created after the switch still work.
@@ -160,14 +159,6 @@ author.id; // "a1"
 author === (await em.load(Author, "a1")); // true
 normalizeTaggedId("a:1"); // "a1"
 ```
-
-Joist keeps one entity per ID. Numeric primary and foreign keys need no backfill. Joist does not rewrite arbitrary
-strings in JSON, text columns, or caches. Use `normalizeTaggedId` on decoded IDs before comparing them in your app.
-For exact text lookups, query both spellings or backfill the stored keys. The helper preserves the digits and leaves
-unrecognized inputs unchanged. Use `isTaggedId(id)` to check the format or `isTaggedId(Author.metadata, id)` to check the author tag too.
-
-Both deployments require alphabetic tags and non-negative `int` or `bigint` keys. Whenever `legacyTagDelimiters` is nonempty, separators
-must be empty or contain no letters, digits, or `#`. Client IDs such as `a#1` keep their original format.
 
 ## Disabling Tagged Ids
 

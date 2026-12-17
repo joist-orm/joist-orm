@@ -11,7 +11,7 @@ import { Author, Book, Comment, newBook, newComment } from "src/entities";
 import { insertAuthor, insertBook } from "src/entities/inserts";
 import { newEntityManager } from "src/setupDbTests";
 
-describe("legacy tag delimiters", () => {
+describe("legacy tag delimiter", () => {
   it("loads an old link and a slug as the same author", async () => {
     // Given an author whose old links use a colon
     await insertAuthor({ first_name: "Ann" });
@@ -125,7 +125,7 @@ describe("legacy tag delimiters", () => {
 
   it("accepts slugs before switching writers", async () => {
     // Given the first deployment still writes colons
-    setTaggedIdDelimiter(":", [""]);
+    setTaggedIdDelimiter(":", "");
     try {
       // And an author has a slug link
       await insertAuthor({ first_name: "Ann" });
@@ -134,7 +134,7 @@ describe("legacy tag delimiters", () => {
       // Then the author still has a colon ID
       expect(author.id).toEqual("a:1");
     } finally {
-      setTaggedIdDelimiter(undefined, [":"]);
+      setTaggedIdDelimiter(undefined, ":");
     }
   });
 
@@ -220,14 +220,14 @@ describe("legacy tag delimiters", () => {
 
   it("does not recognize a client ID as a database ID before switching writers", () => {
     // Given the first deployment still writes colons
-    setTaggedIdDelimiter(":", [""]);
+    setTaggedIdDelimiter(":", "");
     try {
       // When a draft ID contains a colon
       const recognized = isTaggedId("a#draft:1");
       // Then Joist does not recognize the draft ID as a database ID
       expect(recognized).toBe(false);
     } finally {
-      setTaggedIdDelimiter(undefined, [":"]);
+      setTaggedIdDelimiter(undefined, ":");
     }
   });
 });

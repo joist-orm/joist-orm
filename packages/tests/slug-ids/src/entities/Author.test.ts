@@ -15,7 +15,7 @@ import { newEntityManager } from "src/setupDbTests";
 describe("slug ids", () => {
   // Exercise slug-only projects independently of the fixture's migration tests.
   beforeAll(() => setTaggedIdDelimiter(undefined));
-  afterAll(() => setTaggedIdDelimiter(undefined, [":"]));
+  afterAll(() => setTaggedIdDelimiter(undefined, ":"));
 
   it("hydrates integer database ids as slug ids", async () => {
     await insertAuthor({ first_name: "a1" });

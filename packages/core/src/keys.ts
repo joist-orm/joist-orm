@@ -7,14 +7,14 @@ import { type Reference } from "src/relations/index.ts";
 import { assertNever, fail } from "src/utils.ts";
 
 let tagDelimiter: string | undefined = ":";
-let migrationDelimiters: readonly string[] | undefined;
+let legacyTagDelimiter: string | undefined;
 
 /** Sets the process-wide tagged-id format during metadata boot. */
-export function setTaggedIdDelimiter(delimiter: string | undefined, legacy: readonly string[] = []): void {
-  if (delimiter?.includes(clientIdTag) || legacy.some((d) => d.includes(clientIdTag)))
+export function setTaggedIdDelimiter(delimiter: string | undefined, legacy?: string): void {
+  if (delimiter?.includes(clientIdTag) || legacy?.includes(clientIdTag))
     throw new Error(`${clientIdTag} is reserved for client IDs and cannot be a database ID delimiter`);
   tagDelimiter = delimiter;
-  migrationDelimiters = legacy.length ? [delimiter ?? "", ...legacy] : undefined;
+  legacyTagDelimiter = legacy;
 }
 
 /**
@@ -25,7 +25,7 @@ export function setTaggedIdDelimiter(delimiter: string | undefined, legacy: read
 export function normalizeTaggedId(id: string): string;
 export function normalizeTaggedId(id: IdType): IdType;
 export function normalizeTaggedId(id: IdType): IdType {
-  if (!migrationDelimiters || typeof id !== "string") return id;
+  if (legacyTagDelimiter === undefined || typeof id !== "string") return id;
   const match = matchMigrationId(id);
   return match ? formatMigrationId(match) : id;
 }
@@ -70,7 +70,7 @@ export function keyToNumber(meta: HasTagName, value: any): number | undefined {
   } else if (typeof value === "number") {
     return value;
   } else if (typeof value === "string") {
-    if (migrationDelimiters) {
+    if (legacyTagDelimiter !== undefined) {
       const match = matchMigrationId(value, meta);
       if (match) return maybeNumberUnlessUuid(meta, match[3]);
     }
@@ -121,7 +121,9 @@ export function taggedIdPrefix(meta: Pick<HasTagName, "tagName">): string {
 export function assertIdsAreTagged(keys: readonly string[]): void {
   for (const key of keys) {
     const isTagged =
-      migrationDelimiters || tagDelimiter === undefined ? isTaggedId(key) : key.indexOf(tagDelimiter) !== -1;
+      legacyTagDelimiter !== undefined || tagDelimiter === undefined
+        ? isTaggedId(key)
+        : key.indexOf(tagDelimiter) !== -1;
     if (!isTagged) throw new Error(`Key ${key} is missing a tag`);
   }
 }
@@ -139,11 +141,11 @@ export function isTaggedId(metaOrId: string | number | HasTagName, id?: string):
     return false;
   } else if (typeof metaOrId === "string") {
     // string overload
-    if (migrationDelimiters) return !!matchMigrationId(metaOrId);
+    if (legacyTagDelimiter !== undefined) return !!matchMigrationId(metaOrId);
     return tagDelimiter === undefined ? validSlugId.test(metaOrId) : hasTagDelimiter(metaOrId);
   } else {
     // meta + string overload
-    if (migrationDelimiters) return matchMigrationId(id!)?.[1] === metaOrId.tagName;
+    if (legacyTagDelimiter !== undefined) return matchMigrationId(id!)?.[1] === metaOrId.tagName;
     return isTaggedIdForMeta(metaOrId, id!);
   }
 }
@@ -186,7 +188,7 @@ export function tagId(
   if (id === null || id === undefined) {
     return undefined;
   }
-  if (migrationDelimiters) {
+  if (legacyTagDelimiter !== undefined) {
     const match = matchMigrationId(id, meta);
     if (match) return formatMigrationId(match);
   }
@@ -238,7 +240,7 @@ export function deTagIds(meta: HasTagName, keys: readonly string[]): readonly st
 export function unsafeDeTagIds(keys: readonly string[]): readonly string[] {
   const deTagged = Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
-    if (migrationDelimiters) {
+    if (legacyTagDelimiter !== undefined) {
       deTagged[i] = matchMigrationId(keys[i])?.[3];
     } else if (tagDelimiter === undefined) {
       deTagged[i] = validSlugId.exec(keys[i])?.[2];
@@ -255,7 +257,7 @@ export function tagFromId(id: string): string {
   // Client IDs use # regardless of the configured database-ID delimiter.
   const hash = id.indexOf(clientIdTag);
   if (hash !== -1) return id.slice(0, hash);
-  if (migrationDelimiters) {
+  if (legacyTagDelimiter !== undefined) {
     return matchMigrationId(id)?.[1] ?? fail(`Unknown tagged id format: "${id}"`);
   }
   if (tagDelimiter === undefined) {
@@ -280,7 +282,7 @@ function metadata(metaOrCstr: HasTagName | EntityConstructor<any>): HasTagName {
 function matchMigrationId(id: string, meta?: HasTagName): RegExpExecArray | undefined {
   // I.e. `book:001` gives ["book", ":", "001"] in groups 1–3. For `book001`, group 2 is "".
   const match = /^([a-z]+)([^a-z0-9#]*)(\d+)$/i.exec(id);
-  if (!match || !migrationDelimiters?.includes(match[2])) return undefined;
+  if (!match || (match[2] !== (tagDelimiter ?? "") && match[2] !== legacyTagDelimiter)) return undefined;
   if (meta && match[1] !== meta.tagName) {
     throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
   }

@@ -159,8 +159,8 @@ export const config = z
     idType: z.optional(z.union([z.literal("tagged-string"), z.literal("untagged-string"), z.literal("number")])),
     /** The separator between entity tags and ids; defaults to `:`, and `""` disables the separator. */
     tagDelimiter: z.optional(z.string()),
-    /** Additional separators accepted on input, including `""` for slug IDs. */
-    legacyTagDelimiters: z.optional(z.array(z.string())),
+    /** Accept a second separator on input. Use `""` to accept slug IDs. */
+    legacyTagDelimiter: z.optional(z.string()),
     /** How we should support non-deferred foreign keys. */
     nonDeferredForeignKeys: z.optional(z.union([z.literal("error"), z.literal("warn"), z.literal("ignore")])),
     /** Enables esm output. */
@@ -183,9 +183,7 @@ export const config = z
   })
   .strict()
   .refine(
-    (c) =>
-      !c.legacyTagDelimiters?.length ||
-      [c.tagDelimiter ?? ":", ...c.legacyTagDelimiters].every((d) => !/[a-z0-9#]/i.test(d)),
+    (c) => c.legacyTagDelimiter === undefined || !/[a-z0-9#]/i.test((c.tagDelimiter ?? ":") + c.legacyTagDelimiter),
     "ID delimiters cannot contain letters, digits or # during migration",
   );
 

@@ -22,11 +22,11 @@ import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReference, failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
 import { isReactiveReference } from "src/relations/ReactiveReference.ts";
 import { type Reference } from "src/relations/Reference.ts";
-import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
 
-const OneToOne = Symbol();
+declare const OneToOne: unique symbol;
 
 /** An alias for creating `OneToOneReference`s. */
 export function hasOneToOne<T extends Entity, U extends Entity>(): OneToOneReference<T, U> {
@@ -295,10 +295,10 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     return isCascadeDelete(this, this.fieldName);
   }
 
-  [RelationT] = null!;
-  [RelationU] = null!;
-  [ReferenceN] = null!;
-  [OneToOne] = null!;
+  declare [RelationT]: never;
+  declare [RelationU]: never;
+  declare [ReferenceN]: never;
+  declare [OneToOne]: never;
 }
 
 /** Applies policy to public reads of inverse references, including loaded ids. */

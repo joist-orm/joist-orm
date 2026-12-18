@@ -26,7 +26,7 @@ import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type ReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCycleError.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { filterVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
@@ -161,8 +161,8 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     ) as U[]);
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>

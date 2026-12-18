@@ -5,7 +5,7 @@ import { type EntityMetadata, getMetadataForField } from "src/EntityMetadata.ts"
 import { type ManyToManyCollection, ensureNotDeleted, getMetadata, normalizeTaggedId, toTaggedId } from "src/index.ts";
 import { lazyField, resolveOtherMeta } from "src/newEntity.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleMutation, filterVisible } from "src/relations/relationVisibility.ts";
 import { remove } from "src/utils.ts";
 
@@ -141,8 +141,8 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
   isLoaded = false;
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /** Intercepts explicit join edits and lookups, but not inverse percolation. */

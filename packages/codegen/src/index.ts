@@ -194,20 +194,21 @@ export function maybeSetExitCode(): void {
 /** Validates that tags can be parsed unambiguously with the configured delimiter. */
 function validateTagDelimiter(config: Config, entities: EntityDbMetadata[]): void {
   const tagDelimiter = config.tagDelimiter ?? ":";
+  // When migrating to or from slug IDs, both deployments must be able to distinguish the tag from the key,
+  // even when writers still use a delimiter.
+  const needsSlugShape = tagDelimiter === "" || config.legacyTagDelimiter !== undefined;
   for (const entity of entities) {
     if (tagDelimiter !== "" && `${entity.tagName}${tagDelimiter}`.indexOf(tagDelimiter) !== entity.tagName.length) {
       throw new Error(
         `Tagged id delimiter '${tagDelimiter}' cannot occur in or overlap tag '${entity.tagName}' for ${entity.name}`,
       );
-    } else if (tagDelimiter === "" && !/^[a-z]+$/i.test(entity.tagName)) {
-      throw new Error(`Delimiterless ids require an alphabetic tag, got '${entity.tagName}' for ${entity.name}`);
-    } else if (
-      tagDelimiter === "" &&
-      entity.primaryKey.columnType !== "int" &&
-      entity.primaryKey.columnType !== "bigint"
-    ) {
+    } else if (needsSlugShape && !/^[a-z]+$/i.test(entity.tagName)) {
       throw new Error(
-        `Delimiterless ids require an int or bigint primary key, got '${entity.primaryKey.columnType}' for ${entity.name}`,
+        `Slug IDs and delimiter migrations require an alphabetic tag, got '${entity.tagName}' for ${entity.name}`,
+      );
+    } else if (needsSlugShape && entity.primaryKey.columnType !== "int" && entity.primaryKey.columnType !== "bigint") {
+      throw new Error(
+        `Slug IDs and delimiter migrations require an int or bigint primary key, got '${entity.primaryKey.columnType}' for ${entity.name}`,
       );
     }
   }

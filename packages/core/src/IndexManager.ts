@@ -1,6 +1,7 @@
 import { fastWhereFilterHash } from "src/dataloaders/fastWhereFilterHash.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
+import { normalizeFieldId } from "src/fields.ts";
 import { type ManyToOneReference, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
 import { groupBy } from "src/utils.ts";
 
@@ -93,7 +94,10 @@ export class IndexManager {
     let candidates: Set<Entity> | undefined;
     for (const [fieldName, value] of Object.entries(where)) {
       this.indexUnindexedEntities(entities, fieldName);
-      const fieldCandidates = fieldIndexes.get(fieldName)?.index.get(value);
+      const entry = fieldIndexes.get(fieldName);
+      // filterEntities passes the caller's where clause directly to the index, bypassing entityMatches.
+      // Without normalization, { author: "a:1" } misses books indexed under `a1`.
+      const fieldCandidates = entry?.index.get(normalizeFieldId(entry.field, value));
       if (!candidates) {
         candidates = fieldCandidates ?? emptySet; // This is the 1st clause
       } else {

@@ -1,6 +1,6 @@
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
-import { type Collection, type LoadHint, ensureNotDeleted, fail } from "src/index.ts";
+import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTaggedId } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -142,6 +142,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   async find(id: IdOf<U>): Promise<U | undefined> {
+    id = normalizeTaggedId(id) as IdOf<U>;
     if (!this.isLoaded) {
       await this.load();
     }

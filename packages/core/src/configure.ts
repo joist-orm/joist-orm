@@ -223,7 +223,7 @@ export function maybeGetConstructorFromReference(
 function populateConstructorMaps(metas: EntityMetadata[]): void {
   const runtimeConfig = maybeGetRuntimeConfig();
   const tagDelimiter = runtimeConfig && Object.hasOwn(runtimeConfig, "tagDelimiter") ? runtimeConfig.tagDelimiter : ":";
-  setTaggedIdDelimiter(tagDelimiter);
+  setTaggedIdDelimiter(tagDelimiter, runtimeConfig?.legacyTagDelimiter);
 
   for (const meta of metas) {
     if (meta.tagName.includes(clientIdTag))

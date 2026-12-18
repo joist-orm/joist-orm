@@ -17,6 +17,8 @@ export function maybeGetRuntimeConfig(): RuntimeConfig | undefined {
 export type RuntimeConfig = {
   /** The process-wide tagged-id separator; explicit `undefined` means no separator, while omission defaults to `:`. */
   tagDelimiter?: string | undefined;
+  /** A second separator for incoming IDs. An empty string accepts slugs. */
+  legacyTagDelimiter?: string;
   temporal:
     | false
     | {

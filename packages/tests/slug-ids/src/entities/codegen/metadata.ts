@@ -5,7 +5,7 @@ import { Book } from "../Book";
 import { Comment } from "../Comment";
 import { authorConfig, bookConfig, commentConfig, newAuthor, newBook, newComment } from "../entities";
 
-setRuntimeConfig({ temporal: false, tagDelimiter: undefined });
+setRuntimeConfig({ temporal: false, tagDelimiter: undefined, legacyTagDelimiter: ":" });
 
 export class EntityManager extends EntityManager1<Context, Entity, unknown> {}
 

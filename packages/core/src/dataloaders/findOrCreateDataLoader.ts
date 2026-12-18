@@ -3,7 +3,7 @@ import { whereFilterHash } from "src/dataloaders/findDataLoader.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager, TooManyError, sameEntity } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
-import { equalArrays } from "src/fields.ts";
+import { equalArrays, normalizeFieldId } from "src/fields.ts";
 import { type ManyToOneReference, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
 import { newWhereEqual, resurrectIfSoftDeleted } from "src/resurrection.ts";
 import type { OptsOf } from "src/typeMap.ts";
@@ -23,11 +23,10 @@ export function findOrCreateDataLoader<T extends Entity>(
   const meta = getMetadata(type);
 
   // Do some extra logic to make unclean strings/citext not create duplicate entities
-  const hasAnyStrings = Object.values(meta.allFields).some((f) => f.kind === "primitive" && f.type === "string");
   const hasAnyCitext = Object.values(meta.allFields).some((f) => f.kind === "primitive" && f.citext);
 
   // The `where` here will be later used to `em.create`, so we only clean (not lower for citext)
-  where = hasAnyStrings ? maybeClean(meta, where) : where;
+  where = maybeClean(meta, where);
   // Use `whereFilterHash` to batch the same `findOrCreate` `where: { firstName: "a1" }` calls together to avoid duplicates
   const whereValue = whereFilterHash(
     // Only maybeLower for the purposes of batching, not the later em.create
@@ -122,6 +121,7 @@ export function entityMatches<T extends Entity>(entity: T, opts: Partial<OptsOf<
     const fn = fieldName as keyof T & keyof OptsOf<T>;
     switch (field.kind) {
       case "primaryKey":
+        return entity[fn] === normalizeFieldId(field, value);
       case "enum":
         return entity[fn] === value;
       case "primitive":
@@ -187,20 +187,19 @@ function maybeLower<T extends object | undefined>(meta: EntityMetadata, opts: T)
   return result ?? opts;
 }
 
-/** Returns a copy of `opts` with any string values trimmed/coalesced. */
+/** Cleans strings and normalizes primary and relation IDs so concurrent requests reuse the same entity. */
 function maybeClean<T extends object | undefined>(meta: EntityMetadata, opts: T): T {
   if (!opts) return opts;
   let result: T | undefined = undefined;
   for (const k in opts) {
     const v = (opts as any)[k];
     const field = meta.allFields[k];
-    const isString = field && field.kind === "primitive" && field.type === "string";
-    if (isString && field.sanitize !== false) {
-      const cleaned = cleanStringValue(v);
-      if (cleaned !== v) {
-        result ??= { ...opts }; // Only create copy on first change
-        (result as any)[k] = cleaned;
-      }
+    if (!field) continue;
+    const isString = field.kind === "primitive" && field.type === "string";
+    const cleaned = isString && field.sanitize !== false ? cleanStringValue(v) : normalizeFieldId(field, v);
+    if (cleaned !== v) {
+      result ??= { ...opts }; // Only create copy on first change
+      (result as any)[k] = cleaned;
     }
   }
   return result ?? opts;

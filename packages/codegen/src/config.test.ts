@@ -166,6 +166,17 @@ describe("config", () => {
     // Then codegen rejects the unsupported protection
     expect(validate).toThrow("assertUnchanged requires a non-derived, non-lazy, non-ignored field");
   });
+
+  it("rejects a legacy delimiter that would turn client IDs into database IDs", () => {
+    // Given a project that lists the reserved client ID separator as a legacy delimiter
+    const input = { tagDelimiter: "", legacyTagDelimiter: "#" };
+    // When codegen reads the requested formats
+    const result = config.safeParse(input);
+    // Then it rejects the reserved separator
+    expect(result.error?.issues[0].message).toEqual(
+      "ID delimiters cannot contain letters, digits or # during migration",
+    );
+  });
 });
 
 function newAuthorConfig(fields?: Record<string, FieldConfig>): Config {

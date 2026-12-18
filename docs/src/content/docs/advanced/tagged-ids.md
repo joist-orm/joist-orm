@@ -131,6 +131,36 @@ Slug ids retain the same entity-tag validation as regular tagged ids. Metadata-f
 
 You can also choose a custom delimiter. For example, `"tagDelimiter": "_"` produces ids such as `"a_1"`. Omitting `tagDelimiter` retains the default `:`. A custom delimiter cannot occur in or overlap the end of an entity tag, so every tagged id remains unambiguous.
 
+### Migrating existing links to slugs
+
+If your app uses a tag delimiter like `:`, you can use `legacyTagDelimiter` to migrate gradually to slug IDs.
+Joist accepts both formats while `tagDelimiter` controls which one it writes.
+
+You can roll out this change in two deployments. For each one, update `joist-config.json`, regenerate your entities, and deploy.
+
+1. **Update readers first.** Keep writing `a:1`, but accept `a1` too:
+
+   ```json
+   { "tagDelimiter": ":", "legacyTagDelimiter": "" }
+   ```
+
+   Update workers and clients that parse IDs or compare strings. Wait until all readers accept both formats.
+
+2. **Switch writers to slugs.** Keep accepting `a:1` indefinitely for bookmarks, queued messages, and stored IDs:
+
+   ```json
+   { "tagDelimiter": "", "legacyTagDelimiter": ":" }
+   ```
+
+   If you need to roll back, use the first configuration so links created after the switch still work.
+
+```ts
+const author = await em.load("a:1");
+author.id; // "a1"
+author === (await em.load(Author, "a1")); // true
+normalizeTaggedId("a:1"); // "a1"
+```
+
 ## Disabling Tagged Ids
 
 If you're migrating an existing system to Joist, or just don't want to use tagged ids (although you should try them and see!), you can disable them in the `joist-config.json` file by setting the `idType`:

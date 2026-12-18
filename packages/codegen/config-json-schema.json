@@ -129,6 +129,7 @@
       ]
     },
     "tagDelimiter": { "type": "string" },
+    "legacyTagDelimiter": { "type": "string" },
     "nonDeferredForeignKeys": {
       "anyOf": [
         { "type": "string", "const": "error" },

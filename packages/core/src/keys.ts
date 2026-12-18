@@ -7,12 +7,32 @@ import { type Reference } from "src/relations/index.ts";
 import { assertNever, fail } from "src/utils.ts";
 
 let tagDelimiter: string | undefined = ":";
+let legacyTagDelimiter: string | undefined;
 
 /** Sets the process-wide tagged-id format during metadata boot. */
-export function setTaggedIdDelimiter(delimiter: string | undefined): void {
-  if (delimiter?.includes(clientIdTag))
+export function setTaggedIdDelimiter(delimiter: string | undefined, legacy?: string): void {
+  if (delimiter?.includes(clientIdTag) || legacy?.includes(clientIdTag))
     throw new Error(`${clientIdTag} is reserved for client IDs and cannot be a database ID delimiter`);
   tagDelimiter = delimiter;
+  legacyTagDelimiter = legacy;
+}
+
+/** An empty legacy delimiter enables slug reads while writers still use a separator. */
+export function hasLegacyIds(): boolean {
+  return legacyTagDelimiter !== undefined;
+}
+
+/**
+ * Converts an accepted ID to the format Joist currently writes, without looking up its entity type.
+ *
+ * Only the delimiter changes. I.e. `book:001` becomes `book001`. Raw keys, client IDs and unknown formats pass through.
+ */
+export function normalizeTaggedId(id: string): string;
+export function normalizeTaggedId(id: IdType): IdType;
+export function normalizeTaggedId(id: IdType): IdType {
+  if (legacyTagDelimiter === undefined || typeof id !== "string") return id;
+  const match = parseNumericId(id);
+  return match ? formatNumericId(id, match) : id;
 }
 
 // I'm not entirely sure this is still necessary, but use a small subset of EntityMetadata so
@@ -55,6 +75,10 @@ export function keyToNumber(meta: HasTagName, value: any): number | undefined {
   } else if (typeof value === "number") {
     return value;
   } else if (typeof value === "string") {
+    if (legacyTagDelimiter !== undefined) {
+      const match = parseNumericId(value, meta);
+      if (match) return maybeNumberUnlessUuid(meta, value.slice(match.keyStart));
+    }
     if (tagDelimiter === undefined) {
       const id = value.startsWith(meta.tagName) ? value.slice(meta.tagName.length) : value;
       return maybeNumberUnlessUuid(meta, id);
@@ -101,12 +125,16 @@ export function taggedIdPrefix(meta: Pick<HasTagName, "tagName">): string {
 /** Fails if any keys are untagged; internal batch-loader keys must always be tagged. */
 export function assertIdsAreTagged(keys: readonly string[]): void {
   for (const key of keys) {
-    const isTagged = tagDelimiter === undefined ? validSlugId.test(key) : key.indexOf(tagDelimiter) !== -1;
+    const isTagged =
+      legacyTagDelimiter !== undefined || tagDelimiter === undefined
+        ? isTaggedId(key)
+        : key.indexOf(tagDelimiter) !== -1;
     if (!isTagged) throw new Error(`Key ${key} is missing a tag`);
   }
 }
 
-const validSlugId = /^([a-z]+)(\d+)$/i;
+// For a slug-only yes/no check, test is faster than extracting the tag and key.
+const validSlugId = /^[a-z]+\d+$/i;
 const uuidIshId = /[0-9a-z-]+/i;
 
 /** Returns whether `id` is tagged and a probably-correct value. */
@@ -119,6 +147,7 @@ export function isTaggedId(metaOrId: string | number | HasTagName, id?: string):
     return false;
   } else if (typeof metaOrId === "string") {
     // string overload
+    if (legacyTagDelimiter !== undefined) return !!parseNumericId(metaOrId);
     return tagDelimiter === undefined ? validSlugId.test(metaOrId) : hasTagDelimiter(metaOrId);
   } else {
     // meta + string overload
@@ -132,31 +161,12 @@ export function assertIdIsTagged(id: string): void {
   }
 }
 
-/** We accept an entity in case this is m2o storing a not-yet-saved entity. */
+/** Tags a relation ID, treating an empty string as an unset reference. */
 export function toTaggedId(meta: HasTagName, id: IdType): TaggedId;
 export function toTaggedId(meta: HasTagName, id: IdType | undefined): TaggedId | undefined;
 export function toTaggedId(meta: HasTagName, id: IdType | undefined): TaggedId | undefined {
-  if (typeof id === "number") {
-    return `${meta.tagName}${tagDelimiter ?? ""}${id}`;
-  } else if (typeof id === "string") {
-    // This seems odd, but is covered by a unit test, so I guess we need it?
-    if (id === "") return undefined;
-    if (tagDelimiter === undefined) {
-      const tag = validSlugId.exec(id)?.[1];
-      if (tag && tag !== meta.tagName) {
-        throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
-      }
-      return tag ? id : `${meta.tagName}${id}`;
-    } else {
-      const i = id.indexOf(tagDelimiter);
-      if (i === -1) return `${meta.tagName}${tagDelimiter}${id}`;
-      const tag = id.slice(0, i);
-      if (tag !== meta.tagName) {
-        throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
-      }
-    }
-  }
-  return id;
+  // This seems odd, but is covered by a unit test, so I guess we need it?
+  return id === "" ? undefined : tagId(meta, id);
 }
 
 /** Similar to `toTaggedId`, but we accept an entity for handling relations to not-yet-saved entities. */
@@ -184,13 +194,11 @@ export function tagId(
   if (id === null || id === undefined) {
     return undefined;
   }
-  if (tagDelimiter === undefined) {
-    const existingTag = validSlugId.exec(id)?.[1];
-    if (existingTag && existingTag !== tag) {
-      throw new Error(`Invalid tagged id, expected tag ${tag}, got ${id}`);
-    }
-    return existingTag ? id : `${tag}${id}`;
+  if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
+    const match = parseNumericId(id, meta);
+    if (match) return formatNumericId(id, match);
   }
+  if (tagDelimiter === undefined) return `${tag}${id}`;
   // Avoid using includes/split, for a faster indexOf + length + startsWith
   const delimiterIndex = id.indexOf(tagDelimiter);
   if (delimiterIndex !== -1) {
@@ -232,8 +240,9 @@ export function deTagIds(meta: HasTagName, keys: readonly string[]): readonly st
 export function unsafeDeTagIds(keys: readonly string[]): readonly string[] {
   const deTagged = Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
-    if (tagDelimiter === undefined) {
-      deTagged[i] = validSlugId.exec(keys[i])?.[2];
+    if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
+      const match = parseNumericId(keys[i]);
+      deTagged[i] = match ? keys[i].slice(match.keyStart) : undefined;
     } else {
       const delimiterIndex = keys[i].indexOf(tagDelimiter);
       deTagged[i] = delimiterIndex === -1 ? undefined : keys[i].slice(delimiterIndex + tagDelimiter.length);
@@ -247,8 +256,8 @@ export function tagFromId(id: string): string {
   // Client IDs use # regardless of the configured database-ID delimiter.
   const hash = id.indexOf(clientIdTag);
   if (hash !== -1) return id.slice(0, hash);
-  if (tagDelimiter === undefined) {
-    return validSlugId.exec(id)?.[1] ?? fail(`Unknown tagged id format: "${id}"`);
+  if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
+    return parseNumericId(id)?.tag ?? fail(`Unknown tagged id format: "${id}"`);
   }
   const delimiterIndex = id.indexOf(tagDelimiter);
   return delimiterIndex > 0 && delimiterIndex + tagDelimiter.length < id.length
@@ -261,10 +270,54 @@ function metadata(metaOrCstr: HasTagName | EntityConstructor<any>): HasTagName {
   return typeof metaOrCstr === "function" ? getMetadata(metaOrCstr) : metaOrCstr;
 }
 
+type NumericId = { tag: string; delimiter: string; keyStart: number };
+
+/**
+ * Parses slug IDs and IDs from either deployment during a migration.
+ *
+ * Returns undefined for raw keys and unknown formats. Throws if the tag belongs to a different entity than `meta` expects.
+ */
+function parseNumericId(id: string, meta?: HasTagName): NumericId | undefined {
+  // I.e. `book:001` and `book001` both have tagEnd = 4. Their keys start at 5 and 4, respectively.
+  // Count leading ASCII letters: A–Z (65–90) and a–z (97–122).
+  let tagEnd = 0;
+  while (tagEnd < id.length) {
+    const code = id.charCodeAt(tagEnd);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    if (!isLetter) break;
+    tagEnd++;
+  }
+  if (tagEnd === 0) return undefined;
+
+  // The key must contain at least one ASCII digit (48–57).
+  let keyStart = id.length;
+  while (keyStart > tagEnd) {
+    const code = id.charCodeAt(keyStart - 1);
+    if (code < 48 || code > 57) break;
+    keyStart--;
+  }
+  if (keyStart === id.length) return undefined;
+
+  // Scanning from both ends isolates the exact delimiter, even if one delimiter is a prefix of the other.
+  const delimiter = tagEnd === keyStart ? "" : id.slice(tagEnd, keyStart);
+  if (delimiter !== (tagDelimiter ?? "") && delimiter !== legacyTagDelimiter) return undefined;
+  const tag = id.slice(0, tagEnd);
+  if (meta && tag !== meta.tagName) {
+    throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
+  }
+  return { tag, delimiter, keyStart };
+}
+
+/** Reuses current IDs and copies legacy keys as text to preserve leading zeros and bigint precision. */
+function formatNumericId(id: string, match: NumericId): string {
+  const delimiter = tagDelimiter ?? "";
+  return match.delimiter === delimiter ? id : `${match.tag}${delimiter}${id.slice(match.keyStart)}`;
+}
+
 /** Returns whether `id` has the tag and database id shape required by `meta`. */
 function isTaggedIdForMeta(meta: HasTagName, id: string): boolean {
-  if (tagDelimiter === undefined) {
-    return validSlugId.exec(id)?.[1] === meta.tagName;
+  if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
+    return parseNumericId(id)?.tag === meta.tagName;
   }
   const delimiterIndex = id.indexOf(tagDelimiter);
   if (delimiterIndex === -1) return false;

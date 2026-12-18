@@ -15,6 +15,7 @@ import {
   getMetadata,
   getMetadataForField,
   maybeResolveReferenceToId,
+  normalizeTaggedId,
   sameEntity,
 } from "src/index.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
@@ -93,6 +94,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
+    id = normalizeTaggedId(id) as IdOf<U>;
     const inMemory = this.#state.find(id);
     if (inMemory) return inMemory;
     if (this.#state.isLoaded) return undefined;

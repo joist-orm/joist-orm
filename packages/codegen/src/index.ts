@@ -194,7 +194,8 @@ export function maybeSetExitCode(): void {
 /** Validates that tags can be parsed unambiguously with the configured delimiter. */
 function validateTagDelimiter(config: Config, entities: EntityDbMetadata[]): void {
   const tagDelimiter = config.tagDelimiter ?? ":";
-  // Both deployments must be able to distinguish the tag from the key, even before writers switch to slugs.
+  // When migrating to or from slug IDs, both deployments must be able to distinguish the tag from the key,
+  // even when writers still use a delimiter.
   const needsSlugShape = tagDelimiter === "" || config.legacyTagDelimiter !== undefined;
   for (const entity of entities) {
     if (tagDelimiter !== "" && `${entity.tagName}${tagDelimiter}`.indexOf(tagDelimiter) !== entity.tagName.length) {

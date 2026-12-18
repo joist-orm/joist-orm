@@ -230,4 +230,26 @@ describe("legacy tag delimiter", () => {
       setTaggedIdDelimiter(undefined, ":");
     }
   });
+
+  it("preserves mixed-case tags and all digits after a multi-character delimiter", () => {
+    // Given old links that separate the tag and key with two colons
+    setTaggedIdDelimiter(undefined, "::");
+    try {
+      // When a caller normalizes a link with a zero-padded key
+      const id = normalizeTaggedId("bookReview::001");
+      // Then only the two colons disappear
+      expect(id).toEqual("bookReview001");
+    } finally {
+      setTaggedIdDelimiter(undefined, ":");
+    }
+  });
+
+  it("accepts only valid author IDs in either supported format", () => {
+    // Given author links with missing tags, missing keys, repeated separators, or letters in the key
+    const ids = [":1", "a:", "a::1", "a:1b2", "a:1", "a1"];
+    // When a caller selects valid author links
+    const recognized = ids.filter((id) => isTaggedId(Author.metadata, id));
+    // Then Joist recognizes only `a:1` and `a1`
+    expect(recognized).toEqual(["a:1", "a1"]);
+  });
 });

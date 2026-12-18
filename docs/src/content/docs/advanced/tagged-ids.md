@@ -133,9 +133,10 @@ You can also choose a custom delimiter. For example, `"tagDelimiter": "_"` produ
 
 ### Migrating existing links to slugs
 
-`tagDelimiter` controls what Joist writes. Set `legacyTagDelimiter` to accept a second format on input.
+If your app uses a tag delimiter like `:`, you can use `legacyTagDelimiter` to migrate gradually to slug IDs.
+Joist accepts both formats while `tagDelimiter` controls which one it writes.
 
-Roll out the change in two deployments. For each one, update `joist-config.json`, regenerate your entities, and deploy.
+You can roll out this change in two deployments. For each one, update `joist-config.json`, regenerate your entities, and deploy.
 
 1. **Update readers first.** Keep writing `a:1`, but accept `a1` too:
 

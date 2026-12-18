@@ -15,6 +15,7 @@ import {
 } from "src/index.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
+import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { filterVisible } from "src/relations/relationVisibility.ts";
@@ -47,10 +48,9 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   // Loading state
   #loaded: U[] | undefined;
   #isLoaded: boolean = false;
-  #loadPromise: Promise<readonly U[]> | undefined;
-  // Cached result of applyPendingChanges (without deleted filtering)
-  #cached: U[] | undefined;
-  #isCached: boolean = false;
+  #loadPromise: Promise<void> | undefined;
+  #get: U[] | undefined;
+  #getWithDeleted: U[] | undefined;
 
   constructor(entity: T, field: ManyToManyField) {
     super(entity);
@@ -61,16 +61,14 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isLoaded || opts?.forceReload) {
-      this.#isCached = false;
-      return (this.#loadPromise ??= this.#loadFromJoinTable().then((loaded) => {
-        this.#loadPromise = undefined;
-        this.#loaded = loaded;
-        this.#isLoaded = true;
-        getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-        return this.#doGet(opts);
-      }));
+      await (this.#loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
+        .load(`${this.columnName}=${this.entity.id}`)
+        .then(() => this.preload())
+        .finally(() => {
+          this.#loadPromise = undefined;
+        }));
     }
-    return this.#doGet(opts);
+    return this.#doGet(opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
@@ -78,15 +76,16 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   resetIsLoaded(): void {
-    this.#isCached = false;
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
   }
 
   get get(): U[] {
-    return this.#doGet({ withDeleted: false });
+    return this.#doGet(false);
   }
 
   get getWithDeleted(): U[] {
-    return this.#doGet({ withDeleted: true });
+    return this.#doGet(true);
   }
 
   set(): void {
@@ -103,8 +102,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 
   async cleanupOnEntityDeleted(): Promise<void> {
     this.#loaded = [];
-    this.#cached = undefined;
-    this.#isCached = false;
+    this.resetIsLoaded();
     this.#isLoaded = false;
   }
 
@@ -148,17 +146,15 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   get isPreloaded(): boolean {
     // Only the controlling side derives membership; this inverse just reads its materialized rows.
     // Unlike ReactiveManyToMany, there is no derivation for populate's preload shortcut to skip.
-    return !!this.#getPreloaded();
+    return isPreloaded(this);
   }
 
   preload(): void {
-    const preloaded = this.#getPreloaded();
+    const preloaded = getPreloadedForLoad<U>(this);
     if (preloaded) {
       this.#loaded = preloaded;
       this.#isLoaded = true;
-      this.#cached = undefined;
-      this.#isCached = false;
-      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+      this.resetIsLoaded();
     }
   }
 
@@ -169,55 +165,39 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   ): void {
     this.#loaded = mapEntities(other.#loaded);
     this.#isLoaded = other.#isLoaded;
-    // Don't copy #cached/#isCached since it assumes we're registered in `isLoaded`, let #doGet do that
+    // The next read registers this collection with the receiving entity manager.
+    this.resetIsLoaded();
   }
 
   public toString(): string {
     return `ReactiveManyToManyOtherSide(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
   }
 
-  #doGet(opts?: { withDeleted?: boolean }): U[] {
+  #doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isLoaded) {
       throw new Error(`${this.entity}.${this.fieldName} has not been loaded yet`);
     }
-    if (!this.#isCached) {
-      this.#cached = this.#applyPendingChanges(this.#loaded ?? []);
-      this.#isCached = true;
+    if (!this.#getWithDeleted) {
+      this.#getWithDeleted = Object.freeze(this.#applyPendingChanges(this.#loaded ?? [])) as U[];
       getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
     }
-    return this.#filterDeleted(this.#cached!, opts);
+    if (withDeleted) return this.#getWithDeleted;
+    return (this.#get ??= Object.freeze(
+      this.#getWithDeleted.filter((e) => !e.isDeletedEntity && !isSoftDeleted(e)),
+    ) as U[]);
   }
 
-  async #loadFromJoinTable(): Promise<U[]> {
-    const { em } = this.entity;
-    const key = `${this.columnName}=${this.entity.id}`;
-    await manyToManyBatchLoader(em, this).load(key);
-    return getEmInternalApi(em).joinRows(this).getOthers(this.columnName, this.entity) as U[];
-  }
-
-  /** Apply pending changes from the controlling side. */
+  /** Merge the loaded or imported members with edits from the controlling side. */
   #applyPendingChanges(baseEntities: U[]): U[] {
     const result = new Set(baseEntities);
     const jr = getEmInternalApi(this.entity.em).joinRows(this);
-    const added = jr.addedFor(this, this.entity);
-    for (const other of added) result.add(other as U);
+    // After flush, addedFor forgets the new association. Read all rows so the review still lists its author.
+    for (const other of jr.getOthers(this.columnName, this.entity)) result.add(other as U);
+    // The original snapshot can still contain authors that no longer list this review.
     const removed = jr.removedFor(this, this.entity);
     for (const other of removed) result.delete(other as U);
     return [...result];
-  }
-
-  #filterDeleted(entities: U[], opts?: { withDeleted?: boolean }): U[] {
-    if (opts?.withDeleted === true) {
-      return entities;
-    }
-    return entities.filter((e) => !e.isDeletedEntity && !isSoftDeleted(e));
-  }
-
-  /** Finds stored membership published by a preloader or RunPlugin. */
-  #getPreloaded(): U[] | undefined {
-    if (this.entity.isNewEntity) return undefined;
-    return getEmInternalApi(this.entity.em).getPreloadedRelation<U>(this.entity.idTagged, this.fieldName);
   }
 
   [RelationT]: T = null!;

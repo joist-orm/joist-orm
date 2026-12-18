@@ -1,7 +1,8 @@
-import { insertAuthor, insertBook, insertImage, insertPublisher } from "src/entities/inserts";
+import { type Entity, Plugin } from "joist-orm";
+import { insertAuthor, insertBook, insertBookReview, insertImage, insertPublisher } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
-import { Book, Image, ImageType, Publisher } from "../entities";
+import { Author, Book, Image, ImageType, Publisher, newAuthor, newBookReview } from "../entities";
 
 describe("CustomCollection", () => {
   it("can load a collection", async () => {
@@ -31,7 +32,8 @@ describe("CustomCollection", () => {
     expect(publisher.allImages.get).toHaveLength(3);
   });
 
-  it("does not cache the collection value", async () => {
+  it("updates the publisher's cached images when a book gets an image", async () => {
+    // Given a publisher and an author with one image each
     await insertPublisher({ name: "p" });
     await insertAuthor({ first_name: "a1", publisher_id: 1 });
     await insertBook({ title: "b1", author_id: 1 });
@@ -42,8 +44,11 @@ describe("CustomCollection", () => {
     const book = await em.load(Book, "1", "image");
     const publisher = await em.load(Publisher, "1", "allImages");
 
+    // And the publisher's images have already been read
     expect(publisher.allImages.get).toHaveLength(2);
+    // When we add an image to the book
     em.create(Image, { book, type: ImageType.BookImage, fileName: "i3" });
+    // Then the publisher also sees the book's image
     expect(publisher.allImages.get).toHaveLength(3);
   });
 
@@ -104,5 +109,81 @@ describe("CustomCollection", () => {
     publisher.allImages.remove(i2);
     await em.flush();
     expect(publisher.allImages.get).toEqual([i3, i1]);
+  });
+
+  it.each(["get", "getWithDeleted"] as const)("reuses the frozen result of reviews.%s", (getter) => {
+    // Given an author with a book review
+    const author = newAuthor(newEntityManager(), { books: [{ reviews: [{}] }] });
+    // When we follow the books to their reviews
+    const reviews = author.reviews[getter];
+    // Then the next read returns the same immutable list
+    expect(author.reviews[getter]).toBe(reviews);
+    expect(Object.isFrozen(reviews)).toBe(true);
+  });
+
+  it("includes a book in reviewedBooks after its first review", () => {
+    // Given an author with no reviewed books
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{}] });
+    const [book] = author.books.get;
+    expect(author.reviewedBooks.get).toEqual([]);
+    // When the book receives its first review
+    newBookReview(em, { book });
+    // Then it appears in the author's reviewed books
+    expect(author.reviewedBooks.get).toMatchEntity([book]);
+  });
+
+  it("updates a cached through collection when a book reloads its reviews", async () => {
+    // Given an author whose book has no reviews
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const author = await newEntityManager().load(Author, "a:1", { books: "reviews", reviews: {} });
+    expect(author.reviews.get).toEqual([]);
+    // And another transaction adds a review
+    await insertBookReview({ book_id: 1, rating: 5 });
+    // When the book reloads its reviews
+    await author.books.get[0].populate({ hint: "reviews", forceReload: true });
+    // Then the author sees the new review through the book
+    expect(author.reviews.get).toMatchEntity(["br:1"]);
+  });
+
+  it("updates the publisher's images when a book reloads its cover", async () => {
+    // Given a publisher whose only book has no image
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const publisher = await em.load(Publisher, "p:1", "allImages");
+    const book = await em.load(Book, "b:1");
+    expect(publisher.allImages.get).toEqual([]);
+    // And another writer adds the cover
+    await insertImage({ file_name: "cover", type_id: 1, book_id: 1 });
+    // When the book reloads its image
+    await book.populate({ hint: "image", forceReload: true });
+    // Then the publisher sees the new cover
+    expect(publisher.allImages.get).toMatchEntity([{ fileName: "cover" }]);
+  });
+
+  it("checks visibility again when a caller loses access to a cached review", async () => {
+    // Given an author with one review
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    // And a reader who can initially see it
+    class ReviewPolicy extends Plugin {
+      showReviews = true;
+      canViewEntity(entity: Entity): boolean {
+        return this.showReviews || entity.id !== "br:1";
+      }
+    }
+    const em = newEntityManager();
+    const policy = new ReviewPolicy();
+    em.addPlugin(policy);
+    const author = await em.load(Author, "a:1", "reviews");
+    expect(author.reviews.get).toHaveLength(1);
+    // When the reader loses access without an ORM mutation
+    policy.showReviews = false;
+    // Then the cached review is hidden
+    expect(author.reviews.get).toEqual([]);
   });
 });

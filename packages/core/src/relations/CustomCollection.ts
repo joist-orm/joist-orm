@@ -8,9 +8,9 @@ import { filterVisible, replaceVisible } from "src/relations/relationVisibility.
 import { runInTrustedContext } from "src/trusted.ts";
 
 export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
-  // We purposefully don't capture the return value of `load` b/c we want `get` to re-calc from `entity`
-  // each time it's invoked so that it reflects any changed values.
+  // `load` fetches dependencies. Joist calls `get` to compute membership from the loaded entity.
   load: (entity: T, opts: { forceReload?: boolean }) => Promise<any>;
+  /** Joist reuses this result until an ORM mutation or a forced reload. */
   get: (entity: T) => readonly U[];
   set?: (entity: T, other: U[]) => void;
   find?: (entity: T, id: IdOf<U>) => U | undefined;
@@ -57,11 +57,11 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return new Relation<T, U>(entity, opts);
   }
 
-  // We keep both a promise+loaded flag and not an actual `this.loaded = await load` because
-  // the values can become stale; we want to each `.get` call to repeatedly evaluate the latest values.
-  private loadPromise: Promise<any> | undefined;
+  private loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
   #isLoaded: boolean | undefined = undefined;
+  #get: readonly U[] | undefined;
+  #getWithDeleted: readonly U[] | undefined;
   #loadHint: LoadHint<T> | undefined;
 
   constructor(
@@ -88,6 +88,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   resetIsLoaded(): void {
     this.#isLoaded = undefined;
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
   }
 
   get loadHint(): LoadHint<T> | undefined {
@@ -101,14 +103,17 @@ export class CustomCollection<T extends Entity, U extends Entity>
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
-      if (this.loadPromise === undefined) {
-        this.loadPromise = this.opts.load(this.entity, opts);
-        await this.loadPromise;
-        this.loadPromise = undefined;
-        this.#isLoaded = true;
-      } else {
-        await this.loadPromise;
-      }
+      await (this.loadPromise ??= this.opts
+        .load(this.entity, opts)
+        .then(() => {
+          // Other custom collections can read this one, including when its data comes from outside Joist.
+          if (opts.forceReload) getEmInternalApi(this.entity.em).isLoadedCache.resetNaive();
+          this.resetIsLoaded();
+          this.#isLoaded = true;
+        })
+        .finally(() => {
+          this.loadPromise = undefined;
+        }));
     }
     return this.doGet(opts.withDeleted === true);
   }
@@ -126,6 +131,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     const { set, add, remove } = this.opts;
     if (set !== undefined) {
       set(this.entity, values);
+      this.resetIsLoaded();
       this.#hasBeenSet = true;
     } else if (add !== undefined && remove !== undefined) {
       const current = this.get;
@@ -165,6 +171,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
       fail(`'add' not implemented on ${this}`);
     }
     add(this.entity, other);
+    this.resetIsLoaded();
   }
 
   remove(other: U): void {
@@ -174,6 +181,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
       fail(`'add' not implemented on ${this}`);
     }
     remove(this.entity, other);
+    this.resetIsLoaded();
   }
 
   // these callbacks should be no-ops as they ought to be handled by the underlying relations
@@ -196,19 +204,15 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   private doGet(withDeleted: boolean): readonly U[] {
     ensureNotDeleted(this.entity, "pending");
-    this.ensureNewOrLoaded();
-    return this.filterDeleted(this.opts.get(this.entity), withDeleted);
-  }
-
-  /**
-   * Removes pending-hard-delete entities, unless `withDeleted` is set.
-   *
-   * This takes a `withDeleted` boolean instead of an opts object, and keeps the `filter` callback
-   * from capturing it, because otherwise every `.get` allocates both the opts object and a closure.
-   */
-  private filterDeleted(entities: readonly U[], withDeleted: boolean): readonly U[] {
-    // Copy either way, so callers never get back the array that `opts.get` returned
-    return withDeleted ? [...entities] : entities.filter((entity) => !entity.isDeletedEntity);
+    if (!this.#getWithDeleted) {
+      this.ensureNewOrLoaded();
+      // The callback owns its array. Take one snapshot for both getters, even if it returns a mutable list.
+      this.#getWithDeleted = Object.freeze([...this.opts.get(this.entity)]);
+      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    }
+    if (withDeleted) return this.#getWithDeleted;
+    // Custom getters decide which soft-deleted entities belong in their result.
+    return (this.#get ??= Object.freeze(this.#getWithDeleted.filter((entity) => !entity.isDeletedEntity)));
   }
 
   private ensureNewOrLoaded() {

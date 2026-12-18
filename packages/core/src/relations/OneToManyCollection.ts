@@ -20,6 +20,7 @@ import {
 } from "src/index.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
+import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
@@ -73,9 +74,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#state.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
-      const maybePreloaded = this.getPreloaded();
-      if (maybePreloaded) {
-        this.#state = this.#state.applyLoad(maybePreloaded);
+      if (this.isPreloaded) {
+        this.preload();
       } else {
         await (this.#loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(this.entity.idTagged!))
           .then(() => this.preload())
@@ -86,8 +86,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
             this.#loadPromise = undefined;
           });
       }
-      this.#getSorted = undefined;
-      this.#allSorted = undefined;
     }
     return opts?.withDeleted ? this.getWithDeleted : this.get;
   }
@@ -120,15 +118,14 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   get isPreloaded(): boolean {
-    return !!this.getPreloaded();
+    return isPreloaded(this);
   }
 
   preload(): void {
-    const preloaded = this.getPreloaded();
+    const preloaded = getPreloadedForLoad<U>(this);
     if (preloaded) {
       this.#state = this.#state.applyLoad(preloaded);
-      this.#getSorted = undefined;
-      this.#allSorted = undefined;
+      this.resetIsLoaded();
     }
   }
 
@@ -308,11 +305,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   private get isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
-  }
-
-  private getPreloaded(): U[] | undefined {
-    if (this.entity.isNewEntity) return undefined;
-    return getEmInternalApi(this.entity.em).getPreloadedRelation<U>(this.entity.idTagged, this.fieldName);
   }
 
   // Exposed for changes

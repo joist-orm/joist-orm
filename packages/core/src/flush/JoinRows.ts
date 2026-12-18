@@ -173,13 +173,12 @@ export class JoinRows {
           ),
     ]);
 
-    // If we're doing a em.refresh/reload, we need to watch for rows that are no longer here. For an
-    // enum other-side, only persisted rows are delete-candidates (pending in-memory adds are kept,
-    // since `EnumCollection` relies on `JoinRows` to hold them rather than re-asserting on load).
+    // A reload can only tell us that a persisted row disappeared. Pending additions won't
+    // appear in the database until flush, and both entity and enum collections still need them.
     const existingRows = new Set<JoinRow>();
     for (const [columnName, id] of tuples) {
       const others = this.index.getOthers(columnName, api.getEntity(id)!);
-      for (const row of others) if (!otherEnum || row.persisted) existingRows.add(row);
+      for (const row of others) if (row.persisted) existingRows.add(row);
     }
 
     let i = 0;
@@ -203,22 +202,30 @@ export class JoinRows {
         // a subsequent load/query, update its id to be what is in the database and mark it persisted.
         row.id = dbRow.id;
         row.persisted = true;
+        // Another writer can reinsert a previously removed pair. Preserve any local delete awaiting flush.
+        if (row.op === JoinRowOperation.Completed) row.deleted = false;
         // Mark this row as still valid
         existingRows.delete(row);
       }
     }
 
     // Mark all no-longer-there rows as deleted
-    for (const row of existingRows) row.deleted = true;
+    for (const row of existingRows) {
+      if (!row.deleted) {
+        // A missing preloaded row is already gone from the database. We owe no DELETE for it.
+        row.deleted = true;
+        row.op = JoinRowOperation.Completed;
+      }
+    }
   }
 
-  getOthers(columnName: string, entity: Entity): JoinColumnValue[] {
+  getOthers(columnName: string, entity: Entity, persistedOnly = false): JoinColumnValue[] {
     const others = this.index.getOthers(columnName, entity);
     if (others.length === 0) return [];
     const [c1, c2] = Object.keys(others[0].columns);
     // Self-referencing rows can contain the same entity in both columns, so identity cannot tell the sides apart.
     const c = c1 === columnName ? c2 : c1;
-    return others.filter((o) => !o.deleted).map((row) => row.columns[c]);
+    return others.filter((o) => !o.deleted && (!persistedOnly || o.persisted)).map((row) => row.columns[c]);
   }
 
   /** Drops all in-memory rows where `entity` is on `columnName`, e.g. when it is being deleted. */
@@ -318,7 +325,7 @@ export interface JoinRow {
    *
    * - `pending` means we've not flushed it to the Database
    * - `flushed` means we've flushed but `em.flush` hasn't fully completed yet, likely due to AsyncReactiveField calcs
-   * - `completed` means we've been flushed and `em.flush` has completed
+   * - `completed` means Joist has no remaining database write for this row
    */
   op: JoinRowOperation;
   /** The surrogate key for id-ful join tables; always undefined for id-less tables. */

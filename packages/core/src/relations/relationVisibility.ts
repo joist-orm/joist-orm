@@ -35,7 +35,8 @@ export function visibleMembers<U extends Entity>(entity: Entity, values: readonl
       visible ??= values.slice(0, i);
     }
   }
-  return visible ?? (values as U[]);
+  // A caller-specific projection is still a read-only snapshot. Never cache it across callers.
+  return visible ? (Object.freeze(visible) as U[]) : (values as U[]);
 }
 
 /** Checks field access and target visibility before returning a referenced entity. */

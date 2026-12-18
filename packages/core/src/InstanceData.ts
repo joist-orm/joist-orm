@@ -219,6 +219,7 @@ export class InstanceData {
   markDeletedBecauseNotFound(): void {
     // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
     this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
+    getEmInternalApi(this.em).isLoadedCache.resetNaive();
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
@@ -246,6 +247,8 @@ export class InstanceData {
       }
       // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
       this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
+      // A custom collection can contain an entity with no outgoing references to invalidate above.
+      api.isLoadedCache.resetNaive();
       this.markMaybePending();
       return true;
     }

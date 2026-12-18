@@ -6,7 +6,7 @@ import { abbreviation, getOrSet } from "src/utils.ts";
 
 export const manyToManyLoadOperation = "m2m-load";
 
-/** Batches m2m.packages/core/src/relations/ReactiveManyToMany.tsload calls via BatchLoader. */
+/** Batches loads from either side of the same join table. */
 export function manyToManyBatchLoader(em: EntityManager, collection: ManyToManyLike): BatchLoader<string> {
   return em.getBatchLoader(manyToManyLoadOperation, collection.joinTableName, (keys) => loadBatch(collection, keys));
 }
@@ -67,9 +67,10 @@ async function loadBatch<U extends Entity>(collection: ManyToManyLike, keys: str
   for (const [column, id] of tuples) {
     const entity = api.getEntity(id);
     if (!entity) continue;
-    const others = joinRows.getOthers(column, entity) as U[];
     // Determine the field name from the column
     const fieldName = column === collection.columnName ? collection.fieldName : collection.otherFieldName!;
+    // Exclude pending additions so the collection can merge or cancel them when it loads.
+    const others = joinRows.getOthers(column, entity, true) as U[];
     api.setPreloadedRelation(entity.idTagged!, fieldName, others);
   }
 }

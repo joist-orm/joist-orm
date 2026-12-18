@@ -4,7 +4,7 @@ import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 /**
  * Interface for our relations that have dynamic & expensive `isLoaded` checks.
  *
- * ...and also `OneToManyCollection.get` calls.
+ * ...and also `OneToManyCollection.get` and `ManyToManyCollection.get` calls.
  *
  * The primary m2o/o2m/m2m relations all have trivial `isLoaded` checks--are they
  * loaded or not.
@@ -29,9 +29,9 @@ export class IsLoadedCache {
   // we can selectively invalidate by walking from the mutated field to any downstream
   // cacheables.
   #smartCache: Record<string, Record<string, Set<IsLoadedCachable>>> = {};
-  // A dumb cache for things that are hard selectively invalidate (o2m.get, recursive collections,
+  // A dumb cache for things that are hard to selectively invalidate (o2m.get, m2m.get, recursive collections,
   // and custom references/collections), so any mutation resets these.
-  #naiveCache = new Set<IsLoadedCachable>();
+  #naiveCache = new Set<Pick<IsLoadedCachable, "resetIsLoaded">>();
   // Counter to skip reactive hint walking when no smart cache sets are populated.
   #smartDirtySets = 0;
   // Counter to fast-path resetIsLoaded when the naive cache is empty.
@@ -47,7 +47,7 @@ export class IsLoadedCache {
     set.add(target);
   }
 
-  addNaive(target: IsLoadedCachable): void {
+  addNaive(target: Pick<IsLoadedCachable, "resetIsLoaded">): void {
     if (this.#naiveCache.size === 0) this.#naiveDirtySets++;
     this.#naiveCache.add(target);
   }
@@ -70,6 +70,11 @@ export class IsLoadedCache {
     //     set.clear();
     //   }
     // }
+    this.resetNaive();
+  }
+
+  /** Clears caches whose dependencies Joist cannot track individually. */
+  resetNaive(): void {
     if (this.#naiveCache.size > 0) {
       for (const target of this.#naiveCache.values()) target.resetIsLoaded();
       this.#naiveCache.clear();

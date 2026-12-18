@@ -143,6 +143,7 @@ import { AsyncPropertyImpl } from "src/relations/AsyncProperty.ts";
 import { type Collection } from "src/relations/Collection.ts";
 import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } from "src/relations/index.ts";
 import { LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
+import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCollection.ts";
 import { PojoRowData, type RowData } from "src/RowData.ts";
 import { type SimpleRule, TransitionGuardErrors } from "src/rules.ts";
@@ -2420,6 +2421,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
             if (Object.keys(entityTodos).length > 0 || Object.keys(joinRowTodos).length > 0) {
               await this.driver.flush(this, entityTodos, joinRowTodos);
+              // Hooks can read collections after the initial add/remove. Reset those snapshots
+              // before reactive queries replace this batch of join rows with the next one.
+              if (hasAnyKey(joinRowTodos)) this.#isLoadedCache.resetNaive();
               // Accumulate the commit-rule-relevant subset before the RQF loop clobbers/resets these
               collectCommitRuleTodos(entityTodos, joinRowTodos);
             }
@@ -2751,6 +2755,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   ): T[] {
     const maybeBaseMeta = getMetadata(type);
     const overwriteExisting = options?.overwriteExisting === true;
+    // Refresh can change a member's deletedAt without reloading the collections that contain it.
+    if (overwriteExisting) this.#isLoadedCache.resetNaive();
 
     const count = rowData.rowCount;
     const entities = new Array(count);
@@ -3355,6 +3361,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           (relationOrProp as any).loadHint ?? fail(`${source}.${fieldName} cannot be imported as it has no loadHint`);
         this.importEntity<T, H, L>(source, loadHint);
       } else if ("import" in relationOrProp) {
+        // Import can replace an existing relation underneath a custom or recursive collection.
+        this.#isLoadedCache.resetNaive();
         // Tell our version of the entity (result) to accept/copy the relation state of the source
         relationOrProp.import(
           (source as any)[fieldName],
@@ -4112,7 +4120,14 @@ function getCascadeDeleteRelations(entity: Entity): AbstractRelationImpl<any, an
 }
 
 function isCustomRelation(r: AbstractRelationImpl<any, any>): boolean {
-  return r instanceof CustomCollection || r instanceof CustomReference || r instanceof ReactiveReferenceImpl;
+  // Recursive collections also walk other relations. Refreshing them alongside an in-flight
+  // mentor reference can cache the old ancestor path even after the new mentors arrive.
+  return (
+    r instanceof CustomCollection ||
+    r instanceof CustomReference ||
+    r instanceof ReactiveReferenceImpl ||
+    isReadOnlyCollection(r)
+  );
 }
 
 function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, now: Date): void {

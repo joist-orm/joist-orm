@@ -21,8 +21,8 @@ import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
-import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
 import { maybeAdd, maybeRemove } from "src/utils.ts";
 
@@ -429,9 +429,9 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return this.lookup(this.current());
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
-  [ReferenceN]: N = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+  declare [ReferenceN]: N;
 }
 
 /**

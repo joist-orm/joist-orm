@@ -21,7 +21,7 @@ import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import {
   VisibleMembersCache,
   checkVisibleMutation,
@@ -294,8 +294,8 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return `OneToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /**

@@ -17,7 +17,7 @@ import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache } from "src/relations/relationVisibility.ts";
 
 /**
@@ -180,8 +180,8 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     ) as U[]);
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /** Projects the inverse of a derived collection without changing its canonical contents. */

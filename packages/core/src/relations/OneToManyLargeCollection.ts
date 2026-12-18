@@ -6,7 +6,7 @@ import { getStoredField } from "src/fields.ts";
 import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata, normalizeTaggedId } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { filterVisible } from "src/relations/relationVisibility.ts";
 import { remove } from "src/utils.ts";
 
@@ -115,8 +115,8 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 
   isLoaded = false;
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /** Applies visibility to member lookups without loading the collection. */

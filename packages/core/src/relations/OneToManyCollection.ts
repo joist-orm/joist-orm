@@ -24,7 +24,7 @@ import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelati
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { compareValues } from "src/utils.ts";
@@ -303,8 +303,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#state.removed();
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /**

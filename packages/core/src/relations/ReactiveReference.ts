@@ -29,8 +29,8 @@ import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
 import { type Reference } from "src/relations/Reference.ts";
-import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleTarget, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
 
@@ -485,9 +485,9 @@ export class ReactiveReferenceImpl<
       : (undefined as N);
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
-  [ReferenceN]: N = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+  declare [ReferenceN]: N;
 }
 
 /** Type guard utility for determining if an entity field is a ReactiveReference. */

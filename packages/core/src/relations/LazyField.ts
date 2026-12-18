@@ -10,7 +10,7 @@ import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { kqDot } from "src/queries/sql/keywords.ts";
 import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type LoadedProperty, type Property } from "src/relations/hasProperty.ts";
-import { PropertyT } from "src/relations/PropertySymbols.ts";
+import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { PojoRowData } from "src/RowData.ts";
 import { abbreviation } from "src/utils.ts";
 
@@ -149,7 +149,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
     return getField(this.entity, this.#fieldName) as V;
   }
 
-  [PropertyT] = undefined as any as T;
+  declare [PropertyT]: T;
 }
 
 /** Type guard utility for determining if an entity field is a LazyField. */

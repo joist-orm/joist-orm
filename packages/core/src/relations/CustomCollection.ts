@@ -3,7 +3,7 @@ import { type IdOf, getEmInternalApi, hasVisibilityHook } from "src/EntityManage
 import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTaggedId } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
@@ -231,8 +231,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
     fail(`${this.entity}.${this.fieldName} was not loaded`);
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /** Intercepts the custom relation result after its business callbacks have run. */

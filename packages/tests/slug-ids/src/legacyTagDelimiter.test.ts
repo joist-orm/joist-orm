@@ -252,4 +252,19 @@ describe("legacy tag delimiter", () => {
     // Then Joist recognizes only `a:1` and `a1`
     expect(recognized).toEqual(["a:1", "a1"]);
   });
+
+  it("matches an author to a slug while writers still use colons", () => {
+    // Given the first deployment accepts slugs as the alternate format
+    setTaggedIdDelimiter(":", "");
+    try {
+      // And an imported author has a colon ID
+      const author = newEntityManager().create(Author, { firstName: "Ann", id: "a:1" });
+      // When a caller compares the author to a slug
+      const same = sameEntity(author, "a1");
+      // Then both identify Ann
+      expect(same).toBe(true);
+    } finally {
+      setTaggedIdDelimiter(undefined, ":");
+    }
+  });
 });

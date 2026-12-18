@@ -78,6 +78,7 @@ import {
   getMetadata,
   getRelationEntries,
   getRelations,
+  hasLegacyIds,
   isLoadedReference,
   isTaggedId,
   keyToNumber,
@@ -3426,7 +3427,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const data = getInstanceData(entity);
     data.clientId = clientId;
 
-    // Check opts.id for an explicitly-set id
+    // #doRegister indexes explicit IDs before setOpts runs. Validate the tag and normalize `a:1`
+    // to `a1` so the duplicate check catches an author already registered under `a1`.
     if (meta.idType === "tagged-string" && typeof fields.id === "string" && isTaggedId(fields.id)) {
       const id = tagId(meta, fields.id);
       if (id !== fields.id) fields = { ...fields, id };
@@ -3619,16 +3621,20 @@ export function sameEntity(a: Entity | string | number | undefined, b: Entity | 
   if (a === undefined || b === undefined || a === null || b === null) {
     return (a === undefined || a === null) && (b === undefined || b === null);
   }
-  // If both are entities, return if they are the same reference
-  if (isEntity(a) && isEntity(b)) {
-    return a === b;
-  }
-  // Otherwise check by ID
-  const aId = isEntity(a) ? a.idTaggedMaybe : a;
-  const bId = isEntity(b) ? b.idTaggedMaybe : b;
+  // Distinct instances never match, even if both are new and have no ID.
+  const aIsEntity = isEntity(a);
+  const bIsEntity = isEntity(b);
+  if (aIsEntity && bIsEntity) return false;
+
+  // We already compared two raw IDs above. Only an entity can supply a new value to compare.
+  const aId = aIsEntity ? a.idTaggedMaybe : a;
+  const bId = bIsEntity ? b.idTaggedMaybe : b;
+  if ((aIsEntity || bIsEntity) && aId === bId) return true;
   return (
-    aId === bId ||
-    (typeof aId === "string" && typeof bId === "string" && normalizeTaggedId(aId) === normalizeTaggedId(bId))
+    hasLegacyIds() &&
+    typeof aId === "string" &&
+    typeof bId === "string" &&
+    normalizeTaggedId(aId) === normalizeTaggedId(bId)
   );
 }
 

@@ -8,6 +8,7 @@ import {
   ZodSerde,
   cleanStringValue,
   ensureNotDeleted,
+  hasLegacyIds,
   maybeResolveReferenceToId,
   normalizeTaggedId,
 } from "src/index.ts";
@@ -232,6 +233,7 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
 
 /** Normalize ID fields only. A book title like "a:1" must still match the literal text. */
 export function normalizeFieldId(field: Field, value: unknown): unknown {
+  if (!hasLegacyIds()) return value;
   if (typeof value === "string" && (field.kind === "m2o" || field.kind === "poly" || field.kind === "primaryKey")) {
     return normalizeTaggedId(value);
   }

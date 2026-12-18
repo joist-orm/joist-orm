@@ -17,6 +17,11 @@ export function setTaggedIdDelimiter(delimiter: string | undefined, legacy?: str
   legacyTagDelimiter = legacy;
 }
 
+/** An empty legacy delimiter enables slug reads while writers still use a separator. */
+export function hasLegacyIds(): boolean {
+  return legacyTagDelimiter !== undefined;
+}
+
 /**
  * Converts an accepted ID to the format Joist currently writes, without looking up its entity type.
  *

@@ -237,4 +237,19 @@ describe("ManyToOneReference", () => {
     // Then the comment is still cascade deleted
     expect(await select("comments")).toHaveLength(0);
   });
+
+  it("returns the replacement author when the author changes during a load", async () => {
+    // Given a book whose author is outside the identity map
+    await insertAuthor({ first_name: "Original" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // And a new author who will take over the book
+    const replacement = newAuthor(em);
+    // When we assign the replacement while the original author is loading
+    const pending = book.author.load();
+    book.author.set(replacement);
+    // Then the pending load returns the replacement
+    expect(await pending).toBe(replacement);
+  });
 });

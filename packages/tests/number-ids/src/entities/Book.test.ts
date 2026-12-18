@@ -1,4 +1,5 @@
 import { Book, newAuthor, newBook } from "src/entities";
+import { insertAuthor } from "src/entities/inserts";
 import { knex, newEntityManager, select } from "src/setupDbTests";
 
 describe("Book", () => {
@@ -26,6 +27,18 @@ describe("Book", () => {
     await em.flush();
 
     expect(await select("books")).toMatchObject([{ id: "1", author_id: 2 }]);
+  });
+
+  it("loads the target after assigning a numeric ID to a reference", async () => {
+    // Given Ann is in the database but the book's EntityManager hasn't loaded her
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const book = newBook(em);
+    // When we assign Ann's ID and load the book's author
+    book.author.id = 1;
+    const author = await book.author.load();
+    // Then the reference returns Ann
+    expect(author.firstName).toBe("Ann");
   });
 
   it("keeps bigint database keys as strings even with numeric entity IDs", async () => {

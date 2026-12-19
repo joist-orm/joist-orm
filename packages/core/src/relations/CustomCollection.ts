@@ -134,7 +134,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     const { set, add, remove } = this.opts;
     if (set !== undefined) {
       set(this.entity, values);
-      this.resetIsLoaded();
+      this.resetAfterMutation();
       this.#hasBeenSet = true;
     } else if (add !== undefined && remove !== undefined) {
       const current = this.get;
@@ -174,7 +174,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
       fail(`'add' not implemented on ${this}`);
     }
     add(this.entity, other);
-    this.resetIsLoaded();
+    this.resetAfterMutation();
   }
 
   remove(other: U): void {
@@ -184,7 +184,12 @@ export class CustomCollection<T extends Entity, U extends Entity>
       fail(`'add' not implemented on ${this}`);
     }
     remove(this.entity, other);
-    this.resetIsLoaded();
+    this.resetAfterMutation();
+  }
+
+  /** Like a reload, a callback can change data that other collections read without writing a Joist field. */
+  private resetAfterMutation(): void {
+    getEmInternalApi(this.entity.em).isLoadedCache.resetForReload();
   }
 
   // these callbacks should be no-ops as they ought to be handled by the underlying relations

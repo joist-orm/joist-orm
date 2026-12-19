@@ -1,4 +1,4 @@
-import { type Entity, Plugin } from "joist-orm";
+import { CustomCollection, type Entity, Plugin } from "joist-orm";
 import { insertAuthor, insertBook, insertBookReview, insertImage, insertPublisher } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
@@ -214,5 +214,28 @@ describe("CustomCollection", () => {
     await author.populate({ books: "reviews" });
     // Then the author can read the reviews without another load
     expect(author.reviews.isLoaded).toBe(true);
+  });
+
+  it("updates the remaining books when a custom collection adds a featured book", () => {
+    // Given an author who keeps a list of featured books outside the database
+    const author = newAuthor(newEntityManager(), { books: [{}] });
+    const featuredBooks: Book[] = [];
+    const featured = CustomCollection.create<Author, Book>(author, {
+      isLoaded: (a) => a.books.isLoaded,
+      load: (a) => a.books.load(),
+      get: () => featuredBooks,
+      add: (_, book) => featuredBooks.push(book),
+    });
+    // And another collection lists the books the author hasn't featured yet
+    const remaining = CustomCollection.create<Author, Book>(author, {
+      isLoaded: () => featured.isLoaded,
+      load: () => featured.load(),
+      get: () => author.books.get.filter((book) => !featured.get.includes(book)),
+    });
+    const [book] = remaining.get;
+    // When the author features their only book
+    featured.add(book);
+    // Then no books remain
+    expect(remaining.get).toHaveLength(0);
   });
 });

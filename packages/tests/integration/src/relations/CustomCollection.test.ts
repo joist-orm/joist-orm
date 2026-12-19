@@ -32,7 +32,7 @@ describe("CustomCollection", () => {
     expect(publisher.allImages.get).toHaveLength(3);
   });
 
-  it("updates the publisher's cached images when a book gets an image", async () => {
+  it("updates cached membership when a nested relation changes", async () => {
     // Given a publisher and an author with one image each
     await insertPublisher({ name: "p" });
     await insertAuthor({ first_name: "a1", publisher_id: 1 });
@@ -111,7 +111,7 @@ describe("CustomCollection", () => {
     expect(publisher.allImages.get).toEqual([i3, i1]);
   });
 
-  it.each(["get", "getWithDeleted"] as const)("reuses the frozen result of reviews.%s", (getter) => {
+  it.each(["get", "getWithDeleted"] as const)("reuses the frozen result of %s for hasManyThrough", (getter) => {
     // Given an author with a book review
     const author = newAuthor(newEntityManager(), { books: [{ reviews: [{}] }] });
     // When we follow the books to their reviews
@@ -121,7 +121,7 @@ describe("CustomCollection", () => {
     expect(Object.isFrozen(reviews)).toBe(true);
   });
 
-  it("includes a book in reviewedBooks after its first review", () => {
+  it("includes an entity in hasManyDerived when a nested change makes it match the filter", () => {
     // Given an author with no reviewed books
     const em = newEntityManager();
     const author = newAuthor(em, { books: [{}] });
@@ -133,7 +133,7 @@ describe("CustomCollection", () => {
     expect(author.reviewedBooks.get).toMatchEntity([book]);
   });
 
-  it("updates a cached through collection when a book reloads its reviews", async () => {
+  it("includes new members in hasManyThrough when we force a nested collection to reload", async () => {
     // Given an author whose book has no reviews
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -147,7 +147,7 @@ describe("CustomCollection", () => {
     expect(author.reviews.get).toMatchEntity(["br:1"]);
   });
 
-  it("updates the publisher's images when a book reloads its cover", async () => {
+  it("updates cached membership after a forced reload of a one-to-one reference", async () => {
     // Given a publisher whose only book has no image
     await insertPublisher({ name: "p1" });
     await insertAuthor({ first_name: "a1", publisher_id: 1 });
@@ -164,7 +164,7 @@ describe("CustomCollection", () => {
     expect(publisher.allImages.get).toMatchEntity([{ fileName: "cover" }]);
   });
 
-  it("checks visibility again when a caller loses access to a cached review", async () => {
+  it("hides a cached member when the caller loses access without an ORM mutation", async () => {
     // Given an author with one review
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -187,7 +187,7 @@ describe("CustomCollection", () => {
     expect(author.reviews.get).toEqual([]);
   });
 
-  it("reports an author's reviews as loaded after importing the books and their reviews", async () => {
+  it("reports hasManyThrough as loaded after importing its dependencies", async () => {
     // Given an author whose books have not been loaded
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -203,7 +203,7 @@ describe("CustomCollection", () => {
     expect(author.reviews.isLoaded).toBe(true);
   });
 
-  it("reports an author's reviews as loaded after loading them through the books", async () => {
+  it("reports hasManyThrough as loaded when we populate only its dependencies", async () => {
     // Given we checked the author's reviews before loading any books
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -216,7 +216,7 @@ describe("CustomCollection", () => {
     expect(author.reviews.isLoaded).toBe(true);
   });
 
-  it("updates the remaining books when a custom collection adds a featured book", () => {
+  it("updates dependent collections when a custom add callback changes external state", () => {
     // Given an author who keeps a list of featured books outside the database
     const author = newAuthor(newEntityManager(), { books: [{}] });
     const featuredBooks: Book[] = [];
@@ -239,7 +239,7 @@ describe("CustomCollection", () => {
     expect(remaining.get).toHaveLength(0);
   });
 
-  it("updates a custom collection when we import a book without a load hint", async () => {
+  it("updates cached membership after importing an entity without a load hint", async () => {
     // Given an author and a book loaded in different entity managers
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });

@@ -761,7 +761,7 @@ describe("RecursiveCollection", () => {
     expect(schedule.childrenRecursive.get).toMatchEntity(["authorSchedule:2", "authorSchedule:3"]);
   });
 
-  it("updates the cached mentor path when a mentor gains a mentor", () => {
+  it("extends the cached ancestor list when an ancestor gains a many-to-one reference", () => {
     // Given a writer with a mentor
     const em = newEntityManager();
     const mentor = newAuthor(em);
@@ -778,7 +778,7 @@ describe("RecursiveCollection", () => {
     expect(writer.mentorsRecursive.get).toMatchEntity([mentor, senior]);
   });
 
-  it("updates a cached descendant list when a mentee leaves", () => {
+  it("removes a descendant from getWithDeleted when we clear its parent reference", () => {
     // Given a mentor and a mentee
     const em = newEntityManager();
     const mentor = newAuthor(em);
@@ -793,7 +793,7 @@ describe("RecursiveCollection", () => {
     expect(mentor.menteesRecursive.getWithDeleted).toEqual([]);
   });
 
-  it("updates cached ancestors when a parent gains a parent", () => {
+  it("extends the cached ancestor list when an ancestor gains a many-to-many link", () => {
     // Given a child with one parent
     const em = newEntityManager();
     const parent = newUser(em);
@@ -809,7 +809,7 @@ describe("RecursiveCollection", () => {
     expect(child.parentsRecursive.get).toMatchEntity([parent, grandparent]);
   });
 
-  it("reports the mentor path as loaded after loading the last missing mentor", async () => {
+  it("reports the collection as loaded after loading the last missing reference separately", async () => {
     // Given an author with one unloaded mentor
     await insertAuthor({ first_name: "mentor" });
     await insertAuthor({ first_name: "writer", mentor_id: 1 });

@@ -530,7 +530,7 @@ describe("ReactiveManyToMany", () => {
     expect(a.bestReviews.get).toMatchEntity(["br:2"]);
   });
 
-  it.each(["get", "getWithDeleted"] as const)("reuses frozen bestReviews.%s until a rating changes", (getter) => {
+  it.each(["get", "getWithDeleted"] as const)("reuses the frozen result of %s until a dependency changes", (getter) => {
     // Given an author with one qualifying review
     const author = newAuthor(newEntityManager(), { books: [{ reviews: [{ rating: 5 }] }] });
     // When we read the author's best reviews twice
@@ -544,7 +544,7 @@ describe("ReactiveManyToMany", () => {
     expect(author.bestReviews[getter]).toEqual([]);
   });
 
-  it("updates the cached inverse when an author is soft-deleted and restored", async () => {
+  it("hides soft-deleted members from the inverse collection's get until we restore them", async () => {
     // Given a review that belongs to one author's best reviews
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -567,7 +567,7 @@ describe("ReactiveManyToMany", () => {
     expect(review.bestReviewAuthors.get).toMatchEntity(authors);
   });
 
-  it("includes the author in bestReviewAuthors after a review qualifies and Joist saves it", async () => {
+  it("includes new members in the loaded inverse collection after flush", async () => {
     // Given a review that does not qualify for the author's best reviews
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -582,7 +582,7 @@ describe("ReactiveManyToMany", () => {
     expect(review.bestReviewAuthors.get).toMatchEntity([{ firstName: "a1" }]);
   });
 
-  it("removes the author when a review stops qualifying before flush", async () => {
+  it("removes a pending inverse link when the related entity stops qualifying before flush", async () => {
     // Given a review that starts below the threshold
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -601,7 +601,7 @@ describe("ReactiveManyToMany", () => {
     expect(await review.bestReviewAuthors.load()).toEqual([]);
   });
 
-  it("drops an author who no longer lists the imported review among their best", async () => {
+  it("removes stale members when importing an updated inverse collection", async () => {
     // Given a review that appears in the author's best reviews
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -619,7 +619,7 @@ describe("ReactiveManyToMany", () => {
     expect(review.bestReviewAuthors.get).toHaveLength(0);
   });
 
-  it("preserves mentor order when we already know the second mentor's mentees", async () => {
+  it("preserves source order when we import an inverse collection with a later link already loaded", async () => {
     // Given a writer whose mentor also has a mentor
     await insertAuthor({ first_name: "grandmentor" });
     await insertAuthor({ first_name: "mentor", mentor_id: 1 });

@@ -1096,7 +1096,7 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toEqual([]);
     });
 
-    it("hides a deleted tag before flush", () => {
+    it("hides a deleted member before flush when its type lacks soft deletes", () => {
       // Given a book whose tags have already been read
       const em = newEntityManager();
       const book = newBook(em, { tags: [{}] });
@@ -1107,7 +1107,7 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toEqual([]);
     });
 
-    it("hides a deleted book before flush", () => {
+    it("hides a hard-deleted member before flush even when its type supports soft deletes", () => {
       // Given a tag whose books have already been read
       const em = newEntityManager();
       const tag = newTag(em, { books: [{}] });
@@ -1118,7 +1118,7 @@ describe("ManyToManyCollection", () => {
       expect(tag.books.get).toEqual([]);
     });
 
-    it("hides soft-deleted books from get and shows them again after restoration", () => {
+    it("keeps soft-deleted members in getWithDeleted and hides them from get until we restore them", () => {
       // Given a tag whose books have already been read
       const tag = newTag(newEntityManager(), { books: [{}] });
       const [book] = tag.books.get;
@@ -1133,7 +1133,7 @@ describe("ManyToManyCollection", () => {
       expect(tag.books.get).toMatchEntity([book]);
     });
 
-    it("hides a book when refreshing only the soft-deleted member", async () => {
+    it("hides a soft-deleted member after refreshing only that member", async () => {
       // Given a tag whose books have already been read
       const em = newEntityManager();
       const tag = newTag(em, { books: [{}] });
@@ -1147,7 +1147,7 @@ describe("ManyToManyCollection", () => {
       expect(tag.books.get).toEqual([]);
     });
 
-    it.each(["refresh", "forceReload"])("shows newly assigned tags after %s", async (reload) => {
+    it.each(["refresh", "forceReload"])("includes externally added members after %s", async (reload) => {
       // Given a book whose empty tag list has already been read
       await insertAuthor({ first_name: "a1" });
       await insertBook({ title: "b1", author_id: 1 });
@@ -1164,7 +1164,7 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
     });
 
-    it("replaces previously read tags when importing into an existing book", async () => {
+    it("includes imported members in an existing entity's cached collection", async () => {
       // Given a book with no tags in the receiving entity manager
       const target = newEntityManager();
       const book = newBook(target);
@@ -1180,7 +1180,7 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
     });
 
-    it("reads the fork's own copies of cached tags", async () => {
+    it("returns the fork's own instances of cached members", async () => {
       // Given a book with a cached tag
       const em = newEntityManager();
       const book = newBook(em, { tags: [{}] });
@@ -1193,7 +1193,7 @@ describe("ManyToManyCollection", () => {
       expect(copy.tags.get[0]).toBe(await fork.load(Tag, tag.id));
     });
 
-    it("clears getWithDeleted when all tags are removed", async () => {
+    it("returns an empty array from getWithDeleted after removeAll", async () => {
       // Given a book with one tag loaded with `withDeleted: true`
       const book = newBook(newEntityManager(), { tags: [{}] });
       const tags = await book.tags.load({ withDeleted: true });
@@ -1223,7 +1223,7 @@ describe("ManyToManyCollection", () => {
       expect(await select("books_to_tags")).toMatchObject([{ book_id: 1, tag_id: 1 }]);
     });
 
-    it("updates the book list when a plugin reads it before a soft delete or restore", () => {
+    it("reflects soft deletes and restores even when beforeSetField reads the collection", () => {
       // Given a book with a tag
       const em = newEntityManager();
       const tag = newTag(em, { books: [{}] });
@@ -1245,7 +1245,7 @@ describe("ManyToManyCollection", () => {
       expect(tag.books.get).toMatchEntity([book]);
     });
 
-    it("cancels a pending addition when a book replaces its unloaded tags", async () => {
+    it("cancels a pending addition when set replaces an unloaded collection", async () => {
       // Given a book whose tags have never been loaded
       await insertAuthor({ first_name: "a1" });
       await insertBook({ title: "b1", author_id: 1 });
@@ -1260,7 +1260,7 @@ describe("ManyToManyCollection", () => {
       expect(await select("books_to_tags")).toEqual([]);
     });
 
-    it("reloads a tag that another writer removed and added back", async () => {
+    it("shows the member on reload when another writer adds it back after we saw it missing", async () => {
       // Given a book that has already loaded its tag
       await insertAuthor({ first_name: "a1" });
       await insertBook({ title: "b1", author_id: 1 });
@@ -1279,7 +1279,7 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
     });
 
-    it("reuses the same tags array when flushing only a tag assignment", async () => {
+    it("reuses the cached array when we save a link between existing entities", async () => {
       // Given an existing author and tag
       await insertAuthor({ first_name: "a1" });
       await insertTag({ name: "t1" });
@@ -1295,7 +1295,7 @@ describe("ManyToManyCollection", () => {
       expect(author.tags.get).toBe(tags);
     });
 
-    it("reuses the same tags array when hydrating a new author", async () => {
+    it("reuses the cached array when we first hydrate another entity with overwriteExisting enabled", async () => {
       // Given we already read the author's tags
       await insertAuthor({ first_name: "a1" });
       const em = newEntityManager();
@@ -1307,7 +1307,7 @@ describe("ManyToManyCollection", () => {
       expect(author.tags.get).toBe(tags);
     });
 
-    it("reuses the same tags array when importing an author into its own entity manager", async () => {
+    it("reuses the cached array when importing an entity into its own entity manager", async () => {
       // Given an author whose tags we already read
       await insertAuthor({ first_name: "a1" });
       const em = newEntityManager();
@@ -1319,7 +1319,7 @@ describe("ManyToManyCollection", () => {
       expect(author.tags.get).toBe(tags);
     });
 
-    it("hides a deleted tag when Joist refreshes the tag alone", async () => {
+    it("hides a hard-deleted member after refreshing only that member", async () => {
       // Given we already read the book's tags
       const em = newEntityManager();
       const book = newBook(em, { tags: [{}] });
@@ -1334,7 +1334,7 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toEqual([]);
     });
 
-    it("saves a tag assignment again after a reload finds it missing", async () => {
+    it("saves the link when we add a member back after reloading the collection without it", async () => {
       // Given a book with one tag
       const em = newEntityManager();
       const book = newBook(em, { tags: [{}] });

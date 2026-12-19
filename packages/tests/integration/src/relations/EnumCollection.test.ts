@@ -485,7 +485,7 @@ describe("EnumCollection", () => {
     });
   });
 
-  it("reuses a frozen list of logo colors across unchanged reads", () => {
+  it("reuses the frozen array until set changes the collection", () => {
     // Given a publisher with a red logo
     const publisher = newSmallPublisher(newEntityManager(), { logoColors: [Color.Red] });
     // When we read its colors twice
@@ -499,7 +499,7 @@ describe("EnumCollection", () => {
     expect(publisher.logoColors.get).toEqual([Color.Green, Color.Blue]);
   });
 
-  it("reloads cached logo colors after another writer adds a color", async () => {
+  it("includes externally added values after a forced reload", async () => {
     // Given a publisher whose empty list of logo colors has been read
     await insertPublisher({ id: 1, name: "p1" });
     const publisher = await newEntityManager().load(SmallPublisher, "p:1", "logoColors");
@@ -512,7 +512,7 @@ describe("EnumCollection", () => {
     expect(publisher.logoColors.get).toEqual([Color.Red]);
   });
 
-  it("reloads a logo color that another writer removed and added back", async () => {
+  it("shows the value on reload when another writer adds it back after we saw it missing", async () => {
     // Given a publisher whose logo includes red
     await insertPublisher({ name: "p1" });
     await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
@@ -529,7 +529,7 @@ describe("EnumCollection", () => {
     expect(publisher.logoColors.get).toEqual([Color.Red]);
   });
 
-  it("saves a logo color again after a reload finds it missing", async () => {
+  it("saves the value when we add it back after reloading the collection without it", async () => {
     // Given a publisher whose logo includes red
     await insertPublisher({ name: "p1" });
     await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
@@ -546,7 +546,7 @@ describe("EnumCollection", () => {
     expect(saved.logoColors.get).toEqual([Color.Red]);
   });
 
-  it("keeps a pending logo color when importing a replacement palette", async () => {
+  it("preserves pending additions while importing removals", async () => {
     // Given a publisher whose logo includes red
     await insertPublisher({ name: "p1" });
     await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });

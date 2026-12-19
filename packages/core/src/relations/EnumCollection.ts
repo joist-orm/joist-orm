@@ -13,6 +13,7 @@ import {
   getMetadataForField,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
+import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { remove } from "src/utils.ts";
@@ -72,6 +73,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 {
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
+  #get: E[] | undefined;
   #loadPromise: any;
   #hasBeenSet = false;
   /** Holds a pending `set()` when called on an unloaded collection, resolved at load. */
@@ -86,13 +88,8 @@ export class EnumCollectionImpl<T extends Entity, E>
   async load(opts: { forceReload?: boolean } = {}): Promise<ReadonlyArray<E>> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#loaded || (opts.forceReload && !this.entity.isNewEntity)) {
-      if (this.#getPreloaded() !== undefined) {
-        this.#loaded = true;
-      } else {
+      if (!this.isPreloaded) {
         await (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this).load(this.entity.idTagged!))
-          .then(() => {
-            this.#loaded = true;
-          })
           .catch(function load(err: any) {
             throw appendStack(err, new Error());
           })
@@ -100,6 +97,7 @@ export class EnumCollectionImpl<T extends Entity, E>
             this.#loadPromise = undefined;
           });
       }
+      this.preload();
       if (this.#pendingSet) {
         const pending = this.#pendingSet;
         this.#pendingSet = undefined;
@@ -151,7 +149,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   removeAll(): void {
     ensureNotDeleted(this.entity);
     if (!this.#loaded) throw new Error("removeAll was called when not loaded");
-    for (const code of [...this.get]) this.remove(code);
+    for (const code of this.get) this.remove(code);
   }
 
   get get(): E[] {
@@ -159,7 +157,16 @@ export class EnumCollectionImpl<T extends Entity, E>
     if (!this.#loaded) {
       throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
     }
-    return this.#codesFor(this.entity);
+    if (!this.#get) {
+      this.#get = Object.freeze(this.#codesFor(this.entity)) as E[];
+      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    }
+    return this.#get;
+  }
+
+  /** Clear the cached, sorted codes without unloading the collection. */
+  resetIsLoaded(): void {
+    this.#get = undefined;
   }
 
   get isLoaded(): boolean {
@@ -167,15 +174,16 @@ export class EnumCollectionImpl<T extends Entity, E>
   }
 
   get isPreloaded(): boolean {
-    return this.#getPreloaded() !== undefined;
+    return isPreloaded(this);
   }
 
   preload(): void {
-    if (this.#getPreloaded() !== undefined) this.#loaded = true;
+    if (getPreloadedForLoad(this)) this.#loaded = true;
   }
 
   setFromOpts(codes: E[]): void {
     this.#loaded = true;
+    this.resetIsLoaded();
     for (const code of codes ?? []) this.add(code);
   }
 
@@ -185,12 +193,10 @@ export class EnumCollectionImpl<T extends Entity, E>
    * Enum codes have no entity identity to remap, and we copy them as already-persisted rows (not
    * pending adds) so the receiving em doesn't think it has spurious inserts to flush.
    */
-  import(other: EnumCollectionImpl<T, E>): void {
+  import(other: EnumCollectionImpl<T, E>, mapEntity: (entity: Entity) => Entity): void {
     if (!other.isLoaded) return;
     this.#loaded = true;
-    for (const code of other.get) {
-      this.#joinRows.addPreloadedRow(this, undefined, this.entity, this.#idOf(code));
-    }
+    this.#joinRows.importRows(this, other, mapEntity);
   }
 
   maybeCascadeDelete(): void {
@@ -200,6 +206,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   async cleanupOnEntityDeleted(): Promise<void> {
     // The db cascade-deletes our join rows, so just drop any pending in-memory changes for us.
     this.#joinRows.removeAllFor(this.columnName, this.entity);
+    this.resetIsLoaded();
   }
 
   get fieldName(): string {
@@ -229,11 +236,6 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   #idOf(code: E): number {
     return this.#field.enumDetailType.getByCode(code).id;
-  }
-
-  #getPreloaded(): E[] | undefined {
-    if (this.entity.isNewEntity) return undefined;
-    return getEmInternalApi(this.entity.em).getPreloadedRelation<E>(this.entity.idTagged, this.fieldName);
   }
 
   get #joinRows() {

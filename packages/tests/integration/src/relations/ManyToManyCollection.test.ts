@@ -1,5 +1,8 @@
+import { type Entity, Plugin } from "joist-orm";
 import {
   countOfBookToTags,
+  del,
+  deleteBookToTag,
   insertAuthor,
   insertAuthorToTag,
   insertBook,
@@ -7,6 +10,7 @@ import {
   insertPublisher,
   insertTag,
   select,
+  update,
 } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, queries, resetQueryCount } from "src/testEm";
 
@@ -1051,5 +1055,300 @@ describe("ManyToManyCollection", () => {
     await em.flush();
     // Then t1 was removed
     expect(await select("authors_to_tags")).toMatchObject([{ author_id: 1, tag_id: 2 }]);
+  });
+
+  describe("cached membership", () => {
+    it.each(["get", "getWithDeleted"] as const)("reuses the same array for %s", (getter) => {
+      // Given a book with one tag
+      const book = newBook(newEntityManager(), { tags: [{}] });
+      // When we read its tags twice without changing the book
+      const tags = book.tags[getter];
+      // Then both reads return the same array
+      expect(book.tags[getter]).toBe(tags);
+    });
+
+    it.each(["get", "getWithDeleted"] as const)("freezes the array returned by %s", (getter) => {
+      // Given a book with one tag
+      const book = newBook(newEntityManager(), { tags: [{}] });
+      // When we read its tags
+      const tags = book.tags[getter];
+      // Then callers cannot mutate the shared array
+      expect(Object.isFrozen(tags)).toBe(true);
+    });
+
+    it("reflects edits from either side of a loaded collection", () => {
+      // Given a book whose empty tag list has already been read
+      const em = newEntityManager();
+      const book = newBook(em);
+      const [first, second] = twoOf((i) => newTag(em, i + 1));
+      expect(book.tags.get).toEqual([]);
+      // When the first tag adds the book
+      first.books.add(book);
+      // Then the book lists the first tag
+      expect(book.tags.get).toMatchEntity([first]);
+      // When the book replaces its tags
+      book.tags.set([second]);
+      // Then only the replacement remains
+      expect(book.tags.get).toMatchEntity([second]);
+      // When the book removes the replacement
+      book.tags.remove(second);
+      // Then the book has no tags
+      expect(book.tags.get).toEqual([]);
+    });
+
+    it("hides a deleted tag before flush", () => {
+      // Given a book whose tags have already been read
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{}] });
+      const [tag] = book.tags.get;
+      // When the tag is deleted
+      em.delete(tag);
+      // Then the book immediately loses the tag
+      expect(book.tags.get).toEqual([]);
+    });
+
+    it("hides a deleted book before flush", () => {
+      // Given a tag whose books have already been read
+      const em = newEntityManager();
+      const tag = newTag(em, { books: [{}] });
+      const [book] = tag.books.get;
+      // When the book is deleted
+      em.delete(book);
+      // Then the tag immediately loses the book
+      expect(tag.books.get).toEqual([]);
+    });
+
+    it("hides soft-deleted books from get and shows them again after restoration", () => {
+      // Given a tag whose books have already been read
+      const tag = newTag(newEntityManager(), { books: [{}] });
+      const [book] = tag.books.get;
+      // When the book is soft-deleted
+      book.deletedAt = jan1;
+      // Then only getWithDeleted still lists it
+      expect(tag.books.get).toEqual([]);
+      expect(tag.books.getWithDeleted).toMatchEntity([book]);
+      // When the book is restored
+      book.deletedAt = undefined;
+      // Then it appears in the default list again
+      expect(tag.books.get).toMatchEntity([book]);
+    });
+
+    it("hides a book when refreshing only the soft-deleted member", async () => {
+      // Given a tag whose books have already been read
+      const em = newEntityManager();
+      const tag = newTag(em, { books: [{}] });
+      await em.flush();
+      const [book] = tag.books.get;
+      // And another writer soft-deletes the book
+      await update("books", { id: 1, deleted_at: jan1 });
+      // When we refresh just the book
+      await em.refresh(book);
+      // Then the tag no longer lists it
+      expect(tag.books.get).toEqual([]);
+    });
+
+    it.each(["refresh", "forceReload"])("shows newly assigned tags after %s", async (reload) => {
+      // Given a book whose empty tag list has already been read
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      expect(book.tags.get).toEqual([]);
+      // And another writer adds a tag
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      // When we reload the book or just its tags
+      if (reload === "refresh") await em.refresh(book);
+      else await book.populate({ hint: "tags", forceReload: true });
+      // Then the book lists the new tag
+      expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
+    });
+
+    it("replaces previously read tags when importing into an existing book", async () => {
+      // Given a book with no tags in the receiving entity manager
+      const target = newEntityManager();
+      const book = newBook(target);
+      await target.flush();
+      expect(book.tags.get).toEqual([]);
+      // And another entity manager loads the book after a tag was added
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const source = await newEntityManager().load(Book, book.id, "tags");
+      // When we import the newer tags
+      target.importEntity(source, "tags");
+      // Then the original book lists the imported tag
+      expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
+    });
+
+    it("reads the fork's own copies of cached tags", async () => {
+      // Given a book with a cached tag
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{}] });
+      await em.flush();
+      const [tag] = book.tags.get;
+      // When we fork the entity manager
+      const fork = em.fork();
+      const copy = await fork.load(Book, book.id, "tags");
+      // Then the forked book points to the forked tag
+      expect(copy.tags.get[0]).toBe(await fork.load(Tag, tag.id));
+    });
+
+    it("clears getWithDeleted when all tags are removed", async () => {
+      // Given a book with one tag loaded with `withDeleted: true`
+      const book = newBook(newEntityManager(), { tags: [{}] });
+      const tags = await book.tags.load({ withDeleted: true });
+      expect(book.tags.getWithDeleted).toBe(tags);
+      // When the book loses all its tags
+      book.tags.removeAll();
+      // Then even getWithDeleted has no members
+      expect(book.tags.getWithDeleted).toEqual([]);
+    });
+
+    it("preserves a pending join row across a forced reload", async () => {
+      // Given a persisted book whose tags have been loaded
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      // And a tag that has been added but not flushed
+      const tag = newTag(em, 1);
+      book.tags.add(tag);
+      // When we force the collection to reload
+      await book.populate({ hint: "tags", forceReload: true });
+      // Then the pending tag is still present
+      expect(book.tags.get).toMatchEntity([tag]);
+      // When we flush the change
+      await em.flush();
+      // Then Joist saves the join row
+      expect(await select("books_to_tags")).toMatchObject([{ book_id: 1, tag_id: 1 }]);
+    });
+
+    it("updates the book list when a plugin reads it before a soft delete or restore", () => {
+      // Given a book with a tag
+      const em = newEntityManager();
+      const tag = newTag(em, { books: [{}] });
+      const [book] = tag.books.get;
+      // And a plugin that reads the previous membership before each change
+      class ReadBooks extends Plugin {
+        beforeSetField(entity: Entity, field: string): void {
+          if (entity === book && field === "deletedAt") void tag.books.get;
+        }
+      }
+      em.addPlugin(new ReadBooks());
+      // When we soft-delete the book
+      book.deletedAt = jan1;
+      // Then the plugin's read does not keep it visible
+      expect(tag.books.get).toHaveLength(0);
+      // When we restore the book
+      book.deletedAt = undefined;
+      // Then the plugin's read does not keep it hidden
+      expect(tag.books.get).toMatchEntity([book]);
+    });
+
+    it("cancels a pending addition when a book replaces its unloaded tags", async () => {
+      // Given a book whose tags have never been loaded
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1");
+      // And a pending tag assignment
+      book.tags.add(newTag(em, 1));
+      // When the book replaces its tags before saving
+      book.tags.set([]);
+      await em.flush();
+      // Then Joist saves no tag assignments
+      expect(await select("books_to_tags")).toEqual([]);
+    });
+
+    it("reloads a tag that another writer removed and added back", async () => {
+      // Given a book that has already loaded its tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const book = await newEntityManager().load(Book, "b:1", "tags");
+      // When another writer removes the tag and the book reloads
+      await deleteBookToTag(1);
+      await book.populate({ hint: "tags", forceReload: true });
+      // Then the tag disappears
+      expect(book.tags.get).toEqual([]);
+      // When the writer adds the same tag back
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await book.populate({ hint: "tags", forceReload: true });
+      // Then the book sees the replacement assignment
+      expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
+    });
+
+    it("reuses the same tags array when flushing only a tag assignment", async () => {
+      // Given an existing author and tag
+      await insertAuthor({ first_name: "a1" });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "tags");
+      const tag = await em.load(Tag, "1");
+      // And we assign the tag and read the author's tags
+      author.tags.add(tag);
+      const tags = author.tags.get;
+      // When Joist saves the assignment
+      await em.flush();
+      // Then the author still has the same array of tags
+      expect(author.tags.get).toBe(tags);
+    });
+
+    it("reuses the same tags array when hydrating a new author", async () => {
+      // Given we already read the author's tags
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "tags");
+      const tags = author.tags.get;
+      // When hydration allows overwrites but only adds a different author
+      em.hydrate(Author, [{ id: 2, first_name: "a2" }], { overwriteExisting: true });
+      // Then the original author's tags still use the same array
+      expect(author.tags.get).toBe(tags);
+    });
+
+    it("reuses the same tags array when importing an author into its own entity manager", async () => {
+      // Given an author whose tags we already read
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "tags");
+      const tags = author.tags.get;
+      // When we import the author back into the same entity manager
+      em.importEntity(author, "tags");
+      // Then the author's tags still use the same array
+      expect(author.tags.get).toBe(tags);
+    });
+
+    it("hides a deleted tag when Joist refreshes the tag alone", async () => {
+      // Given we already read the book's tags
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{}] });
+      await em.flush();
+      const [tag] = book.tags.get;
+      // And another writer removes the assignment and deletes the tag
+      await deleteBookToTag(1);
+      await del("tags", 1);
+      // When Joist refreshes only the missing tag
+      await em.refresh(tag);
+      // Then the book no longer lists it
+      expect(book.tags.get).toEqual([]);
+    });
+
+    it("saves a tag assignment again after a reload finds it missing", async () => {
+      // Given a book with one tag
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{}] });
+      await em.flush();
+      const [tag] = book.tags.get;
+      // And we reload the tags after another writer removes the assignment
+      await deleteBookToTag(1);
+      await book.populate({ hint: "tags", forceReload: true });
+      // When we assign the same tag again
+      book.tags.add(tag);
+      await em.flush();
+      // Then another reader sees the new assignment
+      const saved = await newEntityManager().load(Book, book.id, "tags");
+      expect(saved.tags.get).toMatchEntity([tag.id]);
+    });
   });
 });

@@ -148,13 +148,6 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
   newValue = normalizeFieldId(field, newValue);
   const currentEqualsNew = fieldValueEquals(field, currentValue, newValue);
 
-  // Tell any `#isLoaded` or `#value` caches that they might be stale, but only
-  // after we've checked if the current value changed. Also we do it here,
-  // before the "reverting a dirty value to the original" check below,
-  // because caches might have already observed the dirty value, so would
-  // still need to refresh.
-  if (!currentEqualsNew) isLoadedCache.resetIsLoaded(entity, fieldName);
-
   // Check `config.setTransitions` tables while the change is still synchronous, before we change anything,
   // and record the transition for `em.flush` to run its (async) guards and reactions
   if (field.kind === "enum" && !currentEqualsNew) rm.queueTransition(entity, fieldName, currentValue, newValue);
@@ -190,6 +183,10 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
 
       pluginManager.beforeSetField(entity, fieldName, newValue);
       data[fieldName] = newValue;
+      // Wait until after we've assigned the new value to invalidate the cache. We used to
+      // invalidate it before calling beforeSetField, but then a hook could read the old value
+      // and put it right back in the cache.
+      isLoadedCache.resetIsLoaded(entity, fieldName);
       if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
         instanceData.flushHooksCurrent = false;
       instanceData.markFieldClean(fieldName);
@@ -225,6 +222,8 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
 
   pluginManager.beforeSetField(entity, fieldName, newValue);
   data[fieldName] = newValue;
+  // A beforeSetField hook can cache the old value, e.g. a tag's books before a soft delete.
+  isLoadedCache.resetIsLoaded(entity, fieldName);
   // Writing back a synchronous getter after hooks does not change what the hooks already saw.
   if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
     instanceData.flushHooksCurrent = false;

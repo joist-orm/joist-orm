@@ -1,5 +1,6 @@
 import { Author, Book, BookReview, Entity, EntityManager, newAuthor, newBook, newBookReview } from "src/entities";
 import {
+  del,
   insertAuthor,
   insertAuthorToBestReview,
   insertAuthorToMenteesClosure,
@@ -527,6 +528,112 @@ describe("ReactiveManyToMany", () => {
     const a = await em.load(Author, "a:1", "bestReviews");
     // Then it uses the stored best review, instead of loading the author's reviews to recalculate it
     expect(a.bestReviews.get).toMatchEntity(["br:2"]);
+  });
+
+  it.each(["get", "getWithDeleted"] as const)("reuses frozen bestReviews.%s until a rating changes", (getter) => {
+    // Given an author with one qualifying review
+    const author = newAuthor(newEntityManager(), { books: [{ reviews: [{ rating: 5 }] }] });
+    // When we read the author's best reviews twice
+    const reviews = author.bestReviews[getter];
+    // Then both reads return the same immutable list
+    expect(author.bestReviews[getter]).toBe(reviews);
+    expect(Object.isFrozen(reviews)).toBe(true);
+    // When the rating drops below the threshold
+    reviews[0].rating = 4;
+    // Then the review no longer qualifies
+    expect(author.bestReviews[getter]).toEqual([]);
+  });
+
+  it("updates the cached inverse when an author is soft-deleted and restored", async () => {
+    // Given a review that belongs to one author's best reviews
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const review = await newEntityManager().load(BookReview, "br:1", "bestReviewAuthors");
+    // When we read the authors twice
+    const authors = review.bestReviewAuthors.get;
+    // Then both reads share a frozen snapshot
+    expect(review.bestReviewAuthors.get).toBe(authors);
+    expect(Object.isFrozen(authors)).toBe(true);
+    // When the author is soft-deleted
+    authors[0].deletedAt = new Date();
+    // Then only getWithDeleted includes the author
+    expect(review.bestReviewAuthors.get).toEqual([]);
+    expect(review.bestReviewAuthors.getWithDeleted).toMatchEntity(authors);
+    // When the author is restored
+    authors[0].deletedAt = undefined;
+    // Then the author is visible again
+    expect(review.bestReviewAuthors.get).toMatchEntity(authors);
+  });
+
+  it("includes the author in bestReviewAuthors after a review qualifies and Joist saves it", async () => {
+    // Given a review that does not qualify for the author's best reviews
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 4 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "br:1", "bestReviewAuthors");
+    expect(review.bestReviewAuthors.get).toEqual([]);
+    // When the review qualifies and Joist saves the new membership
+    review.rating = 5;
+    await em.flush();
+    // Then the review lists the author
+    expect(review.bestReviewAuthors.get).toMatchEntity([{ firstName: "a1" }]);
+  });
+
+  it("removes the author when a review stops qualifying before flush", async () => {
+    // Given a review that starts below the threshold
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 4 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "bestReviews");
+    const review = await em.load(BookReview, "br:1");
+    // And the inverse first loads while the review qualifies
+    review.rating = 5;
+    await author.bestReviews.load();
+    expect(await review.bestReviewAuthors.load()).toMatchEntity([author]);
+    // When the author recalculates after the rating drops again
+    review.rating = 4;
+    await author.bestReviews.load();
+    // Then the inverse no longer includes the author
+    expect(await review.bestReviewAuthors.load()).toEqual([]);
+  });
+
+  it("drops an author who no longer lists the imported review among their best", async () => {
+    // Given a review that appears in the author's best reviews
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "br:1", "bestReviewAuthors");
+    expect(review.bestReviewAuthors.get).toMatchEntity([{ firstName: "a1" }]);
+    // And another writer removes the review from the author's list
+    await del("authors_to_best_reviews", 1);
+    const source = await newEntityManager().load(BookReview, "br:1", "bestReviewAuthors");
+    // When we import the updated list of authors
+    em.importEntity(source, "bestReviewAuthors");
+    // Then the review no longer lists the author
+    expect(review.bestReviewAuthors.get).toHaveLength(0);
+  });
+
+  it("preserves mentor order when we already know the second mentor's mentees", async () => {
+    // Given a writer whose mentor also has a mentor
+    await insertAuthor({ first_name: "grandmentor" });
+    await insertAuthor({ first_name: "mentor", mentor_id: 1 });
+    await insertAuthor({ first_name: "writer", mentor_id: 2 });
+    await insertAuthorToMenteesClosure({ mentor_id: 1, mentee_id: 3 });
+    await insertAuthorToMenteesClosure({ mentor_id: 2, mentee_id: 3 });
+    const source = await newEntityManager().load(Author, "a:3", "mentorsClosure");
+    // And we already loaded the writer through the second mentor
+    const em = newEntityManager();
+    await em.load(Author, "a:2", "menteesClosure");
+    // When we import the writer's mentors
+    const writer = em.importEntity(source, "mentorsClosure");
+    // Then the mentors appear in the same order as in the source
+    expect(writer.mentorsClosure.get).toMatchEntity([{ firstName: "grandmentor" }, { firstName: "mentor" }]);
   });
 });
 

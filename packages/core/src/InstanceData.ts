@@ -219,33 +219,16 @@ export class InstanceData {
   markDeletedBecauseNotFound(): void {
     // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
     this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
+    getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
   markDeleted(): boolean {
     // Inline checking the deleted bits are unset because v8 doesn't inline private accessors
     if ((this.#flags & 0b1100) === 0) {
-      // Let any OneToManyCollection/ReactiveField/ReactiveReference.get caches know that they should recalc
-      // (i.e. their filterDeleted logic) by asserting the `deleteBook.author` field is changing.
-      const api = getEmInternalApi(this.em);
-      for (const field of Object.values(this.metadata.allFields)) {
-        // We only do reference/collection fields and skip the primitives, b/c we assume something like
-        // `{ books: "title" }` doesn't need `resetIsLoaded(..., "title")` b/c the same hint will also
-        // be watching "did books change", and so get reset that way.
-        if (field.kind === "m2o" || field.kind === "poly" || field.kind === "m2m" || field.kind === "m2mEnum") {
-          api.isLoadedCache.resetIsLoaded(this.entity, field.fieldName);
-        } else if (field.kind === "primitive" || field.kind === "enum" || field.kind === "primaryKey") {
-          // Any reactable watching these fields will also be watching reference/collection
-        } else if (field.kind === "o2m" || field.kind === "o2o") {
-          // Any reactable watching these actually gets triggered by the primary m2o/poly side changing
-        } else if (field.kind === "lo2m") {
-          // Doesn't support reactivity
-        } else {
-          throw new Error(`Unhandled field kind ${field}`);
-        }
-      }
       // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
       this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
+      getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
       this.markMaybePending();
       return true;
     }

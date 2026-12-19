@@ -140,7 +140,10 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     return true;
   }
 
-  /** Clears the loaded flag and cached members because a new path can lead to unloaded relations. */
+  /**
+   * Clears the cached members and loaded flag because changing any ancestor or descendant
+   * can change both the collection's membership and which relations we need to load.
+   */
   resetIsLoaded(): void {
     this.loaded = false;
     this.#get = undefined;

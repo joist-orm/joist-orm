@@ -203,7 +203,9 @@ export class JoinRows {
         // a subsequent load/query, update its id to be what is in the database and mark it persisted.
         row.id = dbRow.id;
         row.persisted = true;
-        // Another writer can reinsert a previously removed pair. Preserve any local delete awaiting flush.
+        // If a previous reload marked this row deleted and another writer added it back,
+        // clear the flag. Only do this for Completed rows because the query can still
+        // return a row we've marked for deletion but haven't flushed yet.
         if (row.op === JoinRowOperation.Completed) row.deleted = false;
         // Mark this row as still valid
         existingRows.delete(row);

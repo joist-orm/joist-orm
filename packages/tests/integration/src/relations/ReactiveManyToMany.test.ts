@@ -635,6 +635,19 @@ describe("ReactiveManyToMany", () => {
     // Then the mentors appear in the same order as in the source
     expect(writer.mentorsClosure.get).toMatchEntity([{ firstName: "grandmentor" }, { firstName: "mentor" }]);
   });
+
+  it("appends deleted members in their previous order for getWithDeleted when the callback omits them", async () => {
+    // Given three reviews that all qualify as the author's best reviews
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{ reviews: [{ rating: 5 }, { rating: 5 }, { rating: 5 }] }] });
+    await em.flush();
+    const [first, middle, last] = author.bestReviews.get;
+    // When we delete the last review and then the first
+    em.delete(last);
+    em.delete(first);
+    // Then the remaining review comes first, and the deleted reviews follow in their original order
+    expect(author.bestReviews.getWithDeleted).toMatchEntity([middle, first, last]);
+  });
 });
 
 function entitiesSorted(em: EntityManager): Entity[] {

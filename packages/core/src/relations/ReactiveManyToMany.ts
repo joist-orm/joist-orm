@@ -191,7 +191,9 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isCached) this.#calculate();
-    // A new entity has no previous members to return while its dependencies are still loading.
+    // TODO #2239: Should `.get` throw when the hint is incomplete and we have no prior result?
+    // I.e. if we add an existing book to a new author without loading its reviews, `bestReviews.get`
+    // returns `[]` even if the book has a five-star review.
     return this.#views.read(this.entity, this.#loaded ?? [], withDeleted);
   }
 
@@ -205,16 +207,25 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     // Checking isLoaded also sets the mode when a mutation invalidates the hint.
     if (this.isLoaded && this.#loadedMode === "full") {
       const members = fn(this.entity as any) as unknown as U[];
+      // Use one set to check membership here and compare it with the join rows below.
+      // Scanning the array for each deleted member would make a bulk deletion quadratic.
+      const newSet = new Set(members);
       let newValue = members;
-      // The callback can return a frozen collection. Copy it only if we need to retain a deleted member for getWithDeleted.
+      // Append deleted members only when the callback omits them. Use their previous order for getWithDeleted.
+      // I.e. if we delete C and then A from [A, B, C], the callback returns [B] and getWithDeleted returns [B, A, C].
       for (const entity of this.#loaded ?? []) {
-        if (entity.isDeletedEntity && !newValue.includes(entity)) {
+        if (entity.isDeletedEntity && !newSet.has(entity)) {
+          // The callback can return a frozen collection. Copy it only when we need to append a member.
           if (newValue === members) newValue = [...members];
           newValue.push(entity);
+          // Add the member to newSet so we skip later copies and #syncJoinTableRows doesn't queue its removal.
+          newSet.add(entity);
         }
       }
+      // Validation rules can read this collection after Joist has decided which changes to flush.
+      // Skip join-row changes during validation because Joist can't flush them in this pass.
       if (!getEmInternalApi(this.entity.em).isValidating) {
-        this.#syncJoinTableRows(newValue);
+        this.#syncJoinTableRows(newSet);
       }
       this.#loaded = newValue;
     } else if (!this.#loadedMode) {
@@ -365,12 +376,11 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   // This is like calling `setField` but for a m2m relation...
-  #syncJoinTableRows(newValue: U[]): void {
+  #syncJoinTableRows(newSet: ReadonlySet<U>): void {
     const jr = getEmInternalApi(this.entity.em).joinRows(this);
-    const newSet = new Set(newValue);
     const oldSet = new Set(jr.getOthers(this.columnName, this.entity) as U[]);
     // Find entities to add (in new but not in old)
-    for (const entity of newValue) {
+    for (const entity of newSet) {
       if (!oldSet.has(entity)) {
         jr.addNew(this, this.entity, entity);
       }

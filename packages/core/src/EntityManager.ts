@@ -4116,12 +4116,12 @@ function getCascadeDeleteRelations(entity: Entity): AbstractRelationImpl<any, an
 }
 
 function isCustomRelation(r: AbstractRelationImpl<any, any>): boolean {
-  // Recursive collections also walk other relations. Refreshing them alongside an in-flight
-  // mentor reference can cache the old ancestor path even after the new mentors arrive.
   return (
     r instanceof CustomCollection ||
     r instanceof CustomReference ||
     r instanceof ReactiveReferenceImpl ||
+    // Recursive collections also walk other relations. Refreshing them alongside an in-flight
+    // mentor reference can cache the old ancestor path even after the new mentors arrive.
     isReadOnlyCollection(r)
   );
 }

@@ -809,8 +809,8 @@ describe("RecursiveCollection", () => {
     expect(child.parentsRecursive.get).toMatchEntity([parent, grandparent]);
   });
 
-  it("recognizes the full mentor path after we load the last missing mentor", async () => {
-    // Given an author whose only mentor we haven't loaded yet
+  it("reports the mentor path as loaded after loading the last missing mentor", async () => {
+    // Given an author with one unloaded mentor
     await insertAuthor({ first_name: "mentor" });
     await insertAuthor({ first_name: "writer", mentor_id: 1 });
     const writer = await newEntityManager().load(Author, "a:2");

@@ -130,7 +130,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
   protected abstract isGraphLoaded(): boolean;
 
-  /** Loading the last missing mentor can complete a path without a field change to invalidate a cached false. */
+  /** Only cache true. Loading the last missing mentor can complete the path without changing a field. */
   get isLoaded(): boolean {
     if (this.loaded) return true;
     if (!this.isGraphLoaded()) return false;

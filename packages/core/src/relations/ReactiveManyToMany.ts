@@ -148,6 +148,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       .finally(() => {
         this.#recalcPromise = undefined;
       }));
+    // Concurrent callers share the recalculation, but each can request a different `withDeleted` value.
     return this.#doGet(opts?.withDeleted === true);
   }
 
@@ -185,6 +186,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isCached) this.#calculate();
+    // A new entity has no previous members to return while its dependencies are still loading.
     return this.#views.read(this.entity, this.#loaded ?? [], withDeleted);
   }
 

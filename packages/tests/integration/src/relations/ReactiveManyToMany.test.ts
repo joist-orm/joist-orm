@@ -567,7 +567,7 @@ describe("ReactiveManyToMany", () => {
     expect(review.bestReviewAuthors.get).toMatchEntity(authors);
   });
 
-  it("keeps the author in bestReviewAuthors after a qualifying review is saved", async () => {
+  it("includes the author in bestReviewAuthors after a review qualifies and Joist saves it", async () => {
     // Given a review that does not qualify for the author's best reviews
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -578,7 +578,7 @@ describe("ReactiveManyToMany", () => {
     // When the review qualifies and Joist saves the new membership
     review.rating = 5;
     await em.flush();
-    // Then the inverse still includes the author after the pending insert becomes permanent
+    // Then the review lists the author
     expect(review.bestReviewAuthors.get).toMatchEntity([{ firstName: "a1" }]);
   });
 

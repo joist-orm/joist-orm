@@ -1147,7 +1147,7 @@ describe("ManyToManyCollection", () => {
       expect(tag.books.get).toEqual([]);
     });
 
-    it.each(["refresh", "forceReload"])("picks up new join rows on %s", async (reload) => {
+    it.each(["refresh", "forceReload"])("shows newly assigned tags after %s", async (reload) => {
       // Given a book whose empty tag list has already been read
       await insertAuthor({ first_name: "a1" });
       await insertBook({ title: "b1", author_id: 1 });

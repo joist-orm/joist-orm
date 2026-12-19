@@ -3,7 +3,7 @@ import { getEmInternalApi } from "src/EntityManager.ts";
 
 type Preloadable = { entity: Entity; fieldName: string; isLoaded: boolean };
 
-/** Only em.refresh clears prior batches before reloading. A standalone forceReload needs fresh rows. */
+/** `em.refresh` has already cleared earlier batches. A standalone `forceReload` needs fresh rows. */
 export function isPreloaded(relation: Preloadable): boolean {
   return (!relation.isLoaded || relation.entity.em.isRefreshing) && lookup(relation) !== undefined;
 }

@@ -5,9 +5,9 @@ type Preloadable = { entity: Entity; fieldName: string; isLoaded: boolean };
 
 /** Returns whether the relation can use preloaded data instead of querying the database. */
 export function isPreloaded(relation: Preloadable): boolean {
-  // If the relation is already loaded, `forceReload` must ignore rows left over from the first load.
-  // I.e. if `book.image` was empty, reusing that result would hide a cover another writer just added.
-  // `em.refresh()` clears the preload cache first, so we can reuse any rows it fetched with the entity.
+  // once a relation is loaded, ignore its preloaded data b/c it might be stale/missing post-preload
+  // mutations; unless this is em.refresh which clears the preload cache & so then it really does
+  // have the latest data
   return (!relation.isLoaded || relation.entity.em.isRefreshing) && lookup(relation) !== undefined;
 }
 

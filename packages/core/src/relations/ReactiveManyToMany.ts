@@ -211,7 +211,11 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       // Scanning the array for each deleted member would make a bulk deletion quadratic.
       const newSet = new Set(members);
       let newValue = members;
-      // Append deleted members only when the callback omits them. Use their previous order for getWithDeleted.
+      // Keep deleted members for `.getWithDeleted` because the callback may read `.get` on another
+      // collection that already hides them. I.e. after we delete a five-star review, `book.reviews.get`
+      // omits it, but `author.bestReviews.getWithDeleted` should still include it.
+      //
+      // Append only the missing deleted members, in their previous order.
       // I.e. if we delete C and then A from [A, B, C], the callback returns [B] and getWithDeleted returns [B, A, C].
       for (const entity of this.#loaded ?? []) {
         if (entity.isDeletedEntity && !newSet.has(entity)) {

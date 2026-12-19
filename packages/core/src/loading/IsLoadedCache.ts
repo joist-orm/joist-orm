@@ -67,7 +67,12 @@ export class IsLoadedCache {
     this.#resetNaive();
   }
 
-  /** Deleting a book changes Author.books even though nobody set Book.author. */
+  /**
+   * Invalidates cached collections and reactive values because deleting an entity can change
+   * collection membership without calling `setField`.
+   *
+   * I.e. deleting a book changes `Author.books` even though nobody set `Book.author`.
+   */
   resetForDelete(meta: EntityMetadata): void {
     if (this.#smartDirtySets > 0) {
       // A hint like { books: "title" } already watches Book.author. Joist tracks inverse

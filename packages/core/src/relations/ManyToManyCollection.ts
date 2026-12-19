@@ -194,8 +194,9 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return this.#get;
   }
 
-  /** Keep the filter's closure out of #doGet so V8 doesn't allocate a context on cache hits. */
+  /** Excludes deleted members according to the collection's soft-delete settings. */
   #filterDeleted(entities: U[]): U[] {
+    // Keep the filter's closure out of #doGet so V8 doesn't allocate a context on cache hits.
     // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
     const includeSoftDeleted = this.#field.softDeletes === "include";
     return entities.filter((e) => !e.isDeletedEntity && (includeSoftDeleted || !isSoftDeleted(e)));

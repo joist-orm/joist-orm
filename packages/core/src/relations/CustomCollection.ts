@@ -187,7 +187,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     this.resetAfterMutation();
   }
 
-  /** Like a reload, a callback can change data that other collections read without writing a Joist field. */
+  /** Invalidates dependent collections because callbacks can change membership without writing a Joist field. */
   private resetAfterMutation(): void {
     getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
   }

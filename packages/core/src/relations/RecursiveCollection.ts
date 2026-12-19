@@ -130,25 +130,27 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
   protected abstract isGraphLoaded(): boolean;
 
-  /** Only cache true. Loading the last missing mentor can complete the path without changing a field. */
+  /** Returns whether we can traverse the entire collection without loading more relations. */
   get isLoaded(): boolean {
     if (this.loaded) return true;
+    // Only cache true. Loading the last missing mentor can complete the path without changing a field.
     if (!this.isGraphLoaded()) return false;
     getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
     this.loaded = true;
     return true;
   }
 
-  /** A changed edge can affect both reachability and which parts of the graph are loaded. */
+  /** Clears the loaded flag and cached members because a new path can lead to unloaded relations. */
   resetIsLoaded(): void {
     this.loaded = false;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
 
-  /** Both getters share the traversal result. Plugins check visibility on each read. */
+  /** Returns the members of the recursive collection, optionally including deleted entities. */
   protected read(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
+    // Both getters share the traversal result. Plugins check visibility on each read.
     if (!this.#getWithDeleted) {
       this.#getWithDeleted = Object.freeze(this.doGet()) as U[];
       getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);

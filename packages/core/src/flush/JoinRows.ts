@@ -179,7 +179,9 @@ export class JoinRows {
       if (row.op !== JoinRowOperation.Completed) continue;
       const other = row.columns[otherColumnName];
       // Another writer may have restored the same pair with a new join ID.
-      if (row.deleted || !incoming.has(other) || row.id !== incoming.get(other)) {
+      // On tables without join IDs, the source can contain the pair again and both IDs will still be `undefined`.
+      // If a reload marked our row deleted, remove it first or `addPreloadedRow` will skip the restored pair.
+      if (!incoming.has(other) || row.id !== incoming.get(other) || row.deleted) {
         this.removePreloadedRow(m2m, entity, other);
       }
     }

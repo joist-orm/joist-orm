@@ -8,7 +8,7 @@ import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
-import { PropertyT } from "src/relations/PropertySymbols.ts";
+import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 import { hasReactiveReadHook } from "./relationVisibility.ts";
@@ -229,7 +229,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     this.#isCached = "factory-value";
   }
 
-  [PropertyT] = undefined as any as T;
+  declare [PropertyT]: T;
 
   /** Invokes `fn` against our loaded subgraph, and stores the latest value in the entity. */
   protected calculate(): V {

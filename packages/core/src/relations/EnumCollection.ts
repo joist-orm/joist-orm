@@ -15,7 +15,7 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { remove } from "src/utils.ts";
 
 /** A nominal brand so `EnumCollection` is not structurally confused with a regular `Collection`. */
@@ -278,6 +278,6 @@ export class EnumCollectionImpl<T extends Entity, E>
   }
 
   declare [enumCollectionTag]: true;
-  [RelationT]: T = null!;
-  [RelationU]: E = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: E;
 }

@@ -7,7 +7,7 @@ import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
-import { PropertyT } from "src/relations/PropertySymbols.ts";
+import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { mergeNormalizedHints } from "src/utils.ts";
 
@@ -162,7 +162,7 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
     setField(this.entity, this.fieldName, newValue);
   }
 
-  [PropertyT] = undefined as any as T;
+  declare [PropertyT]: T;
 }
 
 class PluginAsyncReactiveField<

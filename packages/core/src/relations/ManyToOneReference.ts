@@ -21,8 +21,8 @@ import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
-import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
 import { maybeAdd, maybeRemove } from "src/utils.ts";
 
@@ -62,6 +62,9 @@ export interface ManyToOneReference<T extends Entity, U extends Entity, N extend
   readonly isSet: boolean;
 }
 
+// An optional reference can be loaded and empty, so `undefined` cannot mean "still needs a lookup".
+const unloaded = Symbol("unloaded");
+
 /**
  * Manages a foreign key from one entity to another, i.e. `Book.author --> Author`.
  *
@@ -78,25 +81,22 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   implements ManyToOneReference<T, U, N>
 {
   readonly #field: ManyToOneField;
-  #state: M2OState<U, N>;
+  #value: U | undefined | typeof unloaded;
   #loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
 
   constructor(entity: T, field: ManyToOneField) {
     super(entity);
     this.#field = field;
-    this.#state = getInstanceData(entity).isOrWasNew
-      ? new M2OLoadedState<U, N>(this, undefined)
-      : new M2OUnloadedState<U, N>(this);
+    this.#value = getInstanceData(entity).isOrWasNew ? undefined : unloaded;
   }
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
-    this.#state = this.#state.maybeInstantLoad();
-    if (!this.#state.isLoaded || opts.forceReload) {
+    if (!this.isLoaded || opts.forceReload) {
       const current = this.current();
       if (isEntity(current) || current === undefined) {
-        this.#state = new M2OLoadedState<U, N>(this, current as U | N | undefined);
+        this.#value = current;
       } else {
         await (this.#loadPromise ??= getEmInternalApi(this.entity.em)
           .load(this.otherMeta.cstr, current)
@@ -105,12 +105,12 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
             // In extremely rare cases, someone might have called `set` while this promise was in-flight,
             // so make sure our current value is still the same as the fetched entity.
             if (sameEntity(entity, this.current())) {
-              this.#state = this.#state.applyLoad(entity);
+              this.#value = entity;
             }
           }));
       }
     }
-    return this.filterDeleted(this.#state.doGet() as U | N, opts);
+    return this.filterDeleted(this.loadedValue(), opts);
   }
 
   set(other: U | N): void {
@@ -122,13 +122,21 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   get isLoaded(): boolean {
-    // Even if `.load()` has not been called, `.get` will detect
-    //
-    // This reads the FK through `current()`, so `beforeGetField` runs for it, on purpose: Joist never skips
-    // read hooks only because a read is its own bookkeeping. I.e. a `ReactiveField` that checks its load hint
-    // must run that check in trusted context, and not read the stored FK to sidestep the hooks.
-    this.#state = this.#state.maybeInstantLoad();
-    return this.#state.isLoaded;
+    // Read the FK through current() so beforeGetField runs even for bookkeeping. A ReactiveField
+    // that checks its load hint must do so in trusted context to avoid exposing the FK.
+    if (this.#value === unloaded) this.#value = this.resolve(this.current());
+    return this.#value !== unloaded;
+  }
+
+  /** An empty FK is resolved. A missing target may enter the identity map later. */
+  private resolve(current: U | TaggedId | undefined): U | undefined | typeof unloaded {
+    if (current === undefined) return undefined;
+    return this.lookup(current) ?? unloaded;
+  }
+
+  /** A new target can be stored directly on the owner before it has an ID. */
+  private lookup(current: U | TaggedId | undefined): U | undefined {
+    return typeof current === "string" ? getEmInternalApi(this.entity.em).getEntity<U>(current) : current;
   }
 
   get isPreloaded(): boolean {
@@ -136,30 +144,32 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   preload(): void {
-    this.#state = new M2OLoadedState<U, N>(this, this.maybeFindEntity());
+    this.#value = this.maybeFindEntity();
   }
 
+  /** RunPlugin clears the old target before copying the foreign key from another EntityManager. */
   private unload(): void {
-    this.#state = new M2OUnloadedState<U, N>(this);
+    this.#value = unloaded;
     this.#loadPromise = undefined;
   }
 
   /** Copy another em's `source` relation into our state. */
   import(source: ManyToOneReferenceImpl<T, U, N>, findEntity: (e: U) => U): void {
-    this.#state = source.#state.import(this, findEntity);
+    const value = source.#value;
+    this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 
-  /**
-   * Returns the loaded entity, instant-loading it from the EM if it's already in memory.
-   *
-   * `.get` is often called in tight loops, so this avoids an opts object and only reassigns
-   * `#state` when it changes, i.e. on the unloaded -> loaded transition.
-   */
+  /** Reject a synchronous read if the target still needs a database load. */
+  private loadedValue(): U | N {
+    if (this.#value === unloaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this.#value as U | N;
+  }
+
+  /** Read the target without allocating an options object in tight loops. */
   private doGet(withDeleted: boolean): U | N {
     ensureNotDeleted(this.entity, "pending");
-    let state = this.#state;
-    if (!state.isLoaded) state = this.#state = state.maybeInstantLoad();
-    const value = state.doGet() as U | N;
+    if (this.#value === unloaded) this.#value = this.resolve(this.current());
+    const value = this.loadedValue();
     // Pending-hard-deletes read as unset, unless the caller asked for them; see `filterDeleted`
     return !withDeleted && value !== undefined && value.isDeletedEntity ? (undefined as N) : value;
   }
@@ -182,15 +192,16 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     ensureNotDeleted(this.entity, "pending");
     const newId = toTaggedId(this.otherMeta, id);
 
-    const previousId = this.idTaggedMaybe;
-    const previous = this.maybeFindEntity();
+    const current = this.current();
+    const previousId = maybeResolveReferenceToId(current);
+    const previous = this.lookup(current);
     const changed = setField(this.entity, this.fieldName, id);
     if (!changed) {
       return;
     }
 
-    const loaded = newId ? getEmInternalApi(this.entity.em).getEntity<U>(newId) : undefined;
-    this.#state = loaded ? new M2OLoadedState<U, N>(this, loaded) : new M2OUnloadedState<U, N>(this);
+    // Clearing by ID leaves the reference unloaded until .get or .isLoaded resolves the empty FK.
+    this.#value = this.lookup(newId) ?? unloaded;
     this.#loadPromise = undefined;
     this.#percolateRemove(previousId, previous);
     this.#percolateAdd();
@@ -237,27 +248,19 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     this.#hasBeenSet = true;
 
     // If the project is not using tagged ids, we still want it tagged internally
-    const other = ensureTagged(this.otherMeta, _other);
+    const other = ensureTagged<U>(this.otherMeta, _other);
     if (sameEntity(other, this.current({ withDeleted: true }))) {
       return;
     }
 
-    const previousId = this.idTaggedMaybe;
-    const previous = this.maybeFindEntity();
+    const current = this.current();
+    const previousId = maybeResolveReferenceToId(current);
+    const previous = this.lookup(current);
     // Prefer to keep the id in our data hash, but if this is a new entity w/o an id, use the entity itself
     setField(this.entity, this.fieldName, isEntity(other) ? (other?.idTaggedMaybe ?? other) : other);
 
     // Setting to an entity | undefined => loaded, setting to an id might reverse to unloaded
-    const maybeEntity = isEntity(other)
-      ? (other as U)
-      : other
-        ? getEmInternalApi(this.entity.em).getEntity(other)
-        : undefined;
-    if (maybeEntity || other === undefined) {
-      this.#state = new M2OLoadedState<U, N>(this, (maybeEntity ?? other) as U | N);
-    } else {
-      this.#state = new M2OUnloadedState<U, N>(this);
-    }
+    this.#value = this.resolve(other);
     this.#loadPromise = undefined;
     this.#percolateRemove(previousId, previous);
     this.#percolateAdd();
@@ -303,7 +306,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
       }
     }
     setField(this.entity, this.fieldName, undefined);
-    this.#state = new M2OLoadedState<U, N>(this, undefined as any);
+    this.#value = undefined;
   }
 
   // Called on `book.author.set(...)` with our previous value, to percolate a `author.books.remove`. */
@@ -337,7 +340,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   #percolateAdd() {
     const id = this.current();
-    const other = this.maybeFindEntity();
+    const other = this.lookup(id);
     if (other) {
       // Other is already loaded in memory, immediately hook it up
       const newRelation = this.getOtherRelation(other);
@@ -423,16 +426,12 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
    * our reference is not specifically loaded.
    */
   maybeFindEntity(): U | undefined {
-    // Check current() first b/c a new entity won't have an id yet
-    const current = this.current();
-    if (isEntity(current)) return current as U;
-    const { idTaggedMaybe } = this;
-    return idTaggedMaybe !== undefined ? getEmInternalApi(this.entity.em).getEntity<U>(idTaggedMaybe) : undefined;
+    return this.lookup(this.current());
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
-  [ReferenceN]: N = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+  declare [ReferenceN]: N;
 }
 
 /**
@@ -490,65 +489,5 @@ class PluginManyToOneReference<
   /** Checks the target rather than a derived id, so new entities are checked as well. */
   private check<V extends Entity | undefined>(value: V): V {
     return checkVisibleReference(this.entity, this.fieldName, value);
-  }
-}
-
-interface M2OState<U extends Entity, N extends never | undefined> {
-  readonly isLoaded: boolean;
-  maybeInstantLoad(): M2OState<U, N>;
-  applyLoad(loaded: U | N | undefined): M2OLoadedState<U, N>;
-  import(target: ManyToOneReferenceImpl<any, any, any>, findEntity: (e: U) => U): M2OState<U, N>;
-  doGet(): U | N | undefined;
-}
-
-class M2OUnloadedState<U extends Entity, N extends never | undefined> implements M2OState<U, N> {
-  readonly isLoaded = false;
-  #m2o: ManyToOneReferenceImpl<any, any, any>;
-  constructor(m2o: ManyToOneReferenceImpl<any, any, any>) {
-    this.#m2o = m2o;
-  }
-  applyLoad(loaded: U | N | undefined): M2OLoadedState<U, N> {
-    return new M2OLoadedState<U, N>(this.#m2o, loaded);
-  }
-  import(target: ManyToOneReferenceImpl<any, any, any>): M2OState<U, N> {
-    return new M2OUnloadedState<U, N>(target);
-  }
-  maybeInstantLoad(): M2OState<U, N> {
-    const current = this.#m2o.current();
-    if (current === undefined || isEntity(current)) {
-      return new M2OLoadedState<U, N>(this.#m2o, current as U | undefined);
-    } else {
-      const maybeFound = getEmInternalApi(this.#m2o.entity.em).getEntity(current);
-      if (maybeFound) {
-        return new M2OLoadedState<U, N>(this.#m2o, maybeFound as U);
-      }
-    }
-    return this;
-  }
-  doGet(): U | N | undefined {
-    throw new Error(`${this.#m2o.entity}.${this.#m2o.fieldName} was not loaded`);
-  }
-}
-
-/** The when loaded, with either the loaded entity or undefined. */
-class M2OLoadedState<U extends Entity, N extends never | undefined> implements M2OState<U, N> {
-  readonly isLoaded = true;
-  #m2o: ManyToOneReferenceImpl<any, any, any>;
-  #loaded: U | N | undefined;
-  constructor(m2o: ManyToOneReferenceImpl<any, any, any>, loaded: U | N | undefined) {
-    this.#loaded = loaded;
-    this.#m2o = m2o;
-  }
-  applyLoad(loaded: U | N | undefined): M2OLoadedState<U, N> {
-    return new M2OLoadedState<U, N>(this.#m2o, loaded);
-  }
-  import(target: ManyToOneReferenceImpl<any, any, any>, findEntity: (e: U) => U): M2OState<U, N> {
-    return new M2OLoadedState<U, N>(target, isEntity(this.#loaded) ? findEntity(this.#loaded) : undefined);
-  }
-  maybeInstantLoad(): M2OState<U, N> {
-    return this;
-  }
-  doGet(): U | N | undefined {
-    return this.#loaded;
   }
 }

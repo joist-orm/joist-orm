@@ -2,7 +2,7 @@ import { type Entity } from "src/Entity.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type LoadedProperty, type Property } from "src/relations/hasProperty.ts";
-import { PropertyT } from "src/relations/PropertySymbols.ts";
+import type { PropertyT } from "src/relations/PropertySymbols.ts";
 
 export interface AsyncProperty<T extends Entity, V> extends Property<T, V> {
   load(opts?: { forceReload?: boolean }): Promise<V>;
@@ -73,7 +73,7 @@ export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl
     this.#value = undefined;
   }
 
-  [PropertyT] = undefined as any as T;
+  declare [PropertyT]: T;
 }
 
 /** Type guard utility for determining if an entity field is an AsyncProperty. */

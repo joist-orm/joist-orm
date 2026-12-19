@@ -122,7 +122,7 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
     return !!this.#loaded;
   }
 
-  [PropertyT] = undefined as any as T;
+  declare [PropertyT]: T;
 }
 
 /** Type guard utility for determining if an entity field is a Property. */

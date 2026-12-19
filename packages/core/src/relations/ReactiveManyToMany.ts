@@ -23,7 +23,7 @@ import {
 } from "src/reactivity/reactiveHints.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
-import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { hasReactiveReadHook, visibleMembers } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
@@ -378,8 +378,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
   }
 
-  [RelationT]: T = null!;
-  [RelationU]: U = null!;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 }
 
 /** Invalidate deletion filtering on any mutation without rerunning an unrelated reactive calculation. */

@@ -1,7 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { lazyField } from "src/newEntity.ts";
 import type { Reacted, ShallowReactiveHint } from "src/reactivity/reactiveHints.ts";
-import { PropertyT } from "src/relations/PropertySymbols.ts";
+import type { PropertyT } from "src/relations/PropertySymbols.ts";
 
 /**
  * A `ReactiveGetter` is a getter that declares what primitive fields it depends on.
@@ -54,7 +54,7 @@ export class ReactiveGetterImpl<T extends Entity, const H extends ShallowReactiv
     return this.#hint;
   }
 
-  [PropertyT] = undefined as any as T;
+  declare [PropertyT]: T;
 }
 
 /** Type guard utility for determining if an entity field is a ReactiveGetter. */

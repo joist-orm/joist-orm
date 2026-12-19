@@ -83,7 +83,8 @@ export class IsLoadedCache {
         }
       }
     }
-    // Even an entity with only scalar fields can disappear from a custom collection.
+    // Even an entity with only scalar fields can disappear from a custom collection
+    // because custom collections have lambdas that can do arbitrary reads.
     this.#resetNaive();
   }
 
@@ -91,8 +92,11 @@ export class IsLoadedCache {
    * Resets caches when `relation.load({ forceReload: true })` replaces a relation's data
    * without triggering the usual cache invalidation in `setField` or `JoinRows`.
    *
-   * I.e. reloading `book.reviews` can change `author.reviews`. `em.refresh()` also forces
-   * a reload of relations that were already loaded.
+   * I.e. `author.reviews` uses `hasManyThrough` to collect reviews from all of the author's books.
+   * If another transaction adds a review, reloading `book.reviews` must invalidate `author.reviews`
+   * so the next read includes the new review.
+   *
+   * `em.refresh()` also forces a reload of relations that were already loaded.
    */
   resetOnForceReload(relation: { isLoaded: boolean; hasBeenSet?: boolean }): void {
     if (this.#naiveCache.size === 0) return;

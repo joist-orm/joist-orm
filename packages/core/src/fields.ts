@@ -184,7 +184,7 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
       pluginManager.beforeSetField(entity, fieldName, newValue);
       data[fieldName] = newValue;
       // Wait until after we've assigned the new value to invalidate the cache. We used to
-      // invalidate it before calling beforeSetField, so a hook could read the old value
+      // invalidate it before calling beforeSetField, but then a hook could read the old value
       // and put it right back in the cache.
       isLoadedCache.resetIsLoaded(entity, fieldName);
       if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))

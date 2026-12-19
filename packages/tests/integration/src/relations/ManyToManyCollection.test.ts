@@ -1346,9 +1346,8 @@ describe("ManyToManyCollection", () => {
       // When we assign the same tag again
       book.tags.add(tag);
       await em.flush();
-      // Then another reader sees the new assignment
-      const saved = await newEntityManager().load(Book, book.id, "tags");
-      expect(saved.tags.get).toMatchEntity([tag.id]);
+      // Then Joist saves exactly one assignment for the same book and tag
+      expect(await select("books_to_tags")).toMatchObject([{ book_id: 1, tag_id: 1 }]);
     });
   });
 });

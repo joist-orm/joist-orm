@@ -541,9 +541,8 @@ describe("EnumCollection", () => {
     // When we add red back
     publisher.logoColors.add(Color.Red);
     await em.flush();
-    // Then another reader sees red on the logo
-    const saved = await newEntityManager().load(SmallPublisher, "p:1", "logoColors");
-    expect(saved.logoColors.get).toEqual([Color.Red]);
+    // Then Joist saves red as the publisher's only logo color
+    expect(await select("publisher_logo_colors")).toMatchObject([{ publisher_id: 1, logo_color_id: 1 }]);
   });
 
   it("preserves pending additions while importing removals", async () => {

@@ -154,7 +154,14 @@ export class JoinRows {
   importRows(m2m: ManyToManyLike, source: ManyToManyLike, mapEntity: (entity: Entity) => Entity): void {
     const { entity, columnName, otherColumnName } = m2m;
     const sourceRows = getEmInternalApi(source.entity.em).joinRows(source);
-    // Copy the join IDs too. Otherwise a mentor we already loaded sorts ahead of earlier mentors we import.
+
+    // Map each member of the source collection to its join row ID, if any.
+    // Use the complete map to remove stored rows that no longer match the source, then add missing rows.
+    // addPreloadedRow skips existing rows, so importing a member can't undo a pending local delete.
+    //
+    // For tables with join IDs, getOthers sorts rows without IDs last.
+    // I.e. we already have the second mentor's join row with ID 2.
+    // Without ID 1, the imported first mentor would sort after the second.
     const incoming = new Map<JoinColumnValue, number | undefined>();
     for (const row of sourceRows.index.getOthers(columnName, source.entity)) {
       if (row.deleted) continue;

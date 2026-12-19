@@ -69,7 +69,7 @@ async function loadBatch<U extends Entity>(collection: ManyToManyLike, keys: str
     if (!entity) continue;
     // Determine the field name from the column
     const fieldName = column === collection.columnName ? collection.fieldName : collection.otherFieldName!;
-    // Exclude pending additions so the collection can merge or cancel them when it loads.
+    // Pass true to exclude pending additions so the collection can merge or cancel them when it loads.
     const others = joinRows.getOthers(column, entity, true) as U[];
     api.setPreloadedRelation(entity.idTagged!, fieldName, others);
   }

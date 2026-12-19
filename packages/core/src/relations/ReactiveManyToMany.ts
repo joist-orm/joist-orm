@@ -69,7 +69,12 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #isCached: boolean = false;
   #loadPromise: Promise<void> | undefined;
   #recalcPromise: Promise<void> | undefined;
-  // A member's deletedAt can change without affecting the derivation hint.
+  // We cache the frozen `.get` and `.getWithDeleted` arrays separately from the membership in `#loaded`.
+  // We register `this` with `isLoadedCache.add` so Joist invalidates the calculation when a reactive dependency changes.
+  // But `.get` must hide a soft-deleted member even if `reactiveHint` doesn't include `deletedAt`.
+  // So we register `#views` with `addNaive` to clear both arrays on any mutation.
+  // If we registered `this` instead, Joist would clear `#isCached` even after an unrelated edit.
+  // In full mode, Joist would then recalculate membership on the next read.
   readonly #views = new MembershipViews<U>();
 
   constructor(
@@ -382,7 +387,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   [RelationU]: U = null!;
 }
 
-/** Invalidate deletion filtering on any mutation without rerunning an unrelated reactive calculation. */
+/** Caches the frozen arrays for `.get` and `.getWithDeleted` so repeated reads can reuse them. */
 class MembershipViews<U extends Entity> {
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;

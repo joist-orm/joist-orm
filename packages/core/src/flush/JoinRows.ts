@@ -155,11 +155,15 @@ export class JoinRows {
     const { entity, columnName, otherColumnName } = m2m;
     const sourceRows = getEmInternalApi(source.entity.em).joinRows(source);
 
-    // Map each member of the source collection to its join row ID, if any.
+    // Map each member of the source collection to its join row ID or `undefined` if the row has no ID.
+    // Check `incoming.has(other)` for membership because `incoming.get(other)` also returns `undefined`
+    // when the source collection doesn't include that member.
+    //
     // Use the complete map to remove stored rows that no longer match the source, then add missing rows.
     // addPreloadedRow skips existing rows, so importing a member can't undo a pending local delete.
     //
-    // For tables with join IDs, getOthers sorts rows without IDs last.
+    // If the join table has no `id` column, `getOthers` sorts by the other entity's ID or the enum ID.
+    // Otherwise, `getOthers` sorts by join row ID and puts rows without IDs (like pending inserts) last.
     // I.e. we already have the second mentor's join row with ID 2.
     // Without ID 1, the imported first mentor would sort after the second.
     const incoming = new Map<JoinColumnValue, number | undefined>();

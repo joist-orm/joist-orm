@@ -27,7 +27,7 @@ import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type ReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCycleError.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible } from "src/relations/relationVisibility.ts";
+import { CollectionVisibility } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 export { RecursiveCycleError };
@@ -153,7 +153,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   /** Returns the members of the recursive collection, optionally including deleted entities. */
   protected read(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
-    // Both getters share the traversal result. Plugins check visibility on each read.
+    // Both getters share the complete traversal. Only the plugin subclass filters the result for visibility.
     if (!this.#getWithDeleted) {
       this.#getWithDeleted = Object.freeze(this.doGet()) as U[];
       getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
@@ -520,22 +520,22 @@ class PluginRecursiveParentsCollection<T extends Entity, U extends Entity> exten
   T,
   U
 > {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get get(): U[] {
     // Recursive getters traverse other public getters, so they need trusted context to pass through hidden entities.
-    return this.filter(runInTrustedContext(() => super.get));
+    const members = runInTrustedContext(() => super.get);
+    return this.#visibility.read(members, false, this.fieldName);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visibility.read(members, true, this.fieldName);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
-  }
-
-  /** Projects the complete path at the public boundary. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visibility.read(members, opts.withDeleted, this.fieldName);
   }
 }
 
@@ -544,41 +544,41 @@ class PluginRecursiveChildrenCollection<T extends Entity, U extends Entity> exte
   T,
   U
 > {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get get(): U[] {
-    return this.filter(runInTrustedContext(() => super.get));
+    const members = runInTrustedContext(() => super.get);
+    return this.#visibility.read(members, false, this.fieldName);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visibility.read(members, true, this.fieldName);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
-  }
-
-  /** Projects the complete path at the public boundary. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visibility.read(members, opts.withDeleted, this.fieldName);
   }
 }
 
 /** Filters only the result; traversal must still pass through hidden join members. */
 class PluginRecursiveM2mCollection<T extends Entity, U extends Entity> extends RecursiveM2mCollectionImpl<T, U> {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get get(): U[] {
-    return this.filter(runInTrustedContext(() => super.get));
+    const members = runInTrustedContext(() => super.get);
+    return this.#visibility.read(members, false, this.fieldName);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visibility.read(members, true, this.fieldName);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
-  }
-
-  /** Projects the complete path at the public boundary. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visibility.read(members, opts.withDeleted, this.fieldName);
   }
 }
 

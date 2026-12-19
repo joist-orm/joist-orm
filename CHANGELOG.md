@@ -4,6 +4,7 @@
 
 * Many-to-many, reactive many-to-many, recursive, custom, and enum collections now cache and freeze the arrays returned by `get`, `getWithDeleted` (where available), and `load()`, like one-to-many collections. Calls such as `book.tags.get.push(tag)` now throw. Use `book.tags.add(tag)` to change membership or `[...book.tags.get]` for a mutable copy.
 * Joist now reuses the result of custom collection getters, including `hasManyThrough` and `hasManyDerived`, between ORM mutations. If a getter depends on external state, repopulate it when that state changes, e.g. `await publisher.populate({ hint: "publicReviews", forceReload: true })`.
+* Collection reads now reuse `canViewEntity` decisions between ORM mutations. Use a separate `EntityManager` for each user. Load policy dependencies before the first read. Call `this.invalidateVisibility()` in your plugin before the next read if newly loaded data or external permissions change the decision. Otherwise, a collection can still show members after the user loses access.
 
 ## [2.0.3](https://github.com/joist-orm/joist-orm/compare/v2.0.2...v2.0.3) (2026-01-23)
 

@@ -194,5 +194,9 @@ function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldNam
         instanceData.data[fieldName] = value;
       }
     }
+    // A policy can depend on the lazy value or on whether the entity has unsaved changes.
+    // A reload can replace the value. If the database already holds the assigned value, Joist can clear the dirty flag.
+    // Both updates bypass setField, which normally resets collection caches.
+    if (api.pluginManager.hasHook("canViewEntity")) api.pluginManager.invalidateVisibility();
   });
 }

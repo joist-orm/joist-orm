@@ -24,7 +24,7 @@ import {
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { hasReactiveReadHook, visibleMembers } from "src/relations/relationVisibility.ts";
+import { CollectionVisibility, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 /**
@@ -428,31 +428,32 @@ class PluginReactiveManyToMany<
   U extends Entity,
   H extends ReactiveHint<T>,
 > extends ReactiveManyToManyImpl<T, U, H> {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
   /** Whether this collection's read hook is running, to stop a reentrant read from rerunning it. */
   #isCheckingRead = false;
 
   override get get(): U[] {
     this.#checkBeforeGet();
     const members = runInTrustedContext(() => super.get);
-    return visibleMembers(this.entity, members);
+    return this.#visibility.read(members);
   }
 
   override get getWithDeleted(): U[] {
     this.#checkBeforeGet();
     const members = runInTrustedContext(() => super.getWithDeleted);
-    return visibleMembers(this.entity, members);
+    return this.#visibility.read(members, true);
   }
 
   override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     this.#checkBeforeGet();
     const members = await runInTrustedContext(() => super.load(opts));
-    return visibleMembers(this.entity, members);
+    return this.#visibility.read(members, opts?.withDeleted);
   }
 
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     this.#checkBeforeGet();
     const members = await runInTrustedContext(() => super.recalc(opts));
-    return visibleMembers(this.entity, members);
+    return this.#visibility.read(members, opts?.withDeleted);
   }
 
   override get isLoaded(): boolean {

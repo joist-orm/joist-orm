@@ -25,7 +25,12 @@ import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import {
+  CollectionVisibility,
+  filterVisible,
+  invalidateVisibilityOnFirstSet,
+  replaceVisible,
+} from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { compareValues } from "src/utils.ts";
 
@@ -87,7 +92,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
           });
       }
     }
-    return opts?.withDeleted ? this.getWithDeleted : this.get;
+    // Return the complete array. The plugin subclass checks access once, after the load resolves.
+    return this.#doGet(opts.withDeleted === true);
   }
 
   async find(id: IdOf<U>): Promise<U | undefined> {
@@ -133,37 +139,49 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   // todo: this only be a readonly U[]
   get get(): U[] {
-    ensureNotDeleted(this.entity, "pending");
-    if (this.#getSorted !== undefined) return this.#getSorted;
-    this.#getSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: false })) as U[];
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.#getSorted;
+    return this.#doGet(false);
   }
 
   get getWithDeleted(): U[] {
+    return this.#doGet(true);
+  }
+
+  /** Shares each sorted snapshot between the getter and loads with the same deletion policy. */
+  #doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
-    if (this.#allSorted !== undefined) return this.#allSorted;
-    this.#allSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: true })) as U[];
+    const cached = withDeleted ? this.#allSorted : this.#getSorted;
+    if (cached) return cached;
+    const sorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted })) as U[];
     getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.#allSorted;
+    if (withDeleted) this.#allSorted = sorted;
+    else this.#getSorted = sorted;
+    return sorted;
   }
 
   set(values: readonly U[]): void {
     ensureNotDeleted(this.entity);
-    this.#state = this.#state.set(values);
+    // On a loaded collection, set() calls add/remove for membership changes.
+    // The first set() also changes hasBeenSet when the members stay the same.
+    if (this.#state.isLoaded) {
+      invalidateVisibilityOnFirstSet(this);
+      this.#state = this.#state.set(values);
+    } else {
+      // A pending assignment changes visible membership before Joist loads the database rows.
+      this.#applyEdit(this.#state.set(values));
+    }
     this.registerAsMutated();
   }
 
   add(other: U): void {
     ensureNotDeleted(this.entity);
-    this.#state = this.#state.add(other);
+    this.#applyEdit(this.#state.add(other));
     this.percolateAdd(other);
     this.registerAsMutated();
   }
 
   remove(other: U, opts: { requireLoaded: boolean } = { requireLoaded: true }) {
     ensureNotDeleted(this.entity, "pending");
-    this.#state = this.#state.remove(other, opts);
+    this.#applyEdit(this.#state.remove(other, opts));
     this.percolateRemove(other);
     this.registerAsMutated();
   }
@@ -188,9 +206,19 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.getOtherRelation(other).set(undefined);
   }
 
+  /**
+   * Clears snapshots as soon as the collection's members or pending edits change.
+   *
+   * A plugin can read the collection in `beforeSetField`, so clear stale snapshots before calling the inverse setter.
+   * `add` and `remove` register the collection for flush only if the setter accepts the edit.
+   */
+  #applyEdit(state: O2MState<T, U>): void {
+    this.#state = state;
+    getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
+  }
+
   /** @internal */
   registerAsMutated(): void {
-    this.resetIsLoaded();
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
@@ -200,7 +228,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   removeIfLoaded(other: U) {
-    this.#state = this.#state.removeIfLoaded(other);
+    this.#applyEdit(this.#state.removeIfLoaded(other));
     this.registerAsMutated();
   }
 
@@ -263,9 +291,10 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   private filterDeleted(entities: U[], opts?: { withDeleted?: boolean }): U[] {
     // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
     const includeSoftDeleted = this.#field.softDeletes === "include";
+    // Each state returns a fresh array, so sorting or freezing it cannot change the stored membership.
     const list =
       opts?.withDeleted === true
-        ? [...entities]
+        ? entities
         : entities.filter((e) => !e.isDeletedEntity && (includeSoftDeleted || !isSoftDeleted(e)));
     if (this.#field.orderBy) {
       const { field, direction } = this.#field.orderBy;
@@ -334,34 +363,30 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
  */
 /** Selected once, when a relation is first accessed; late plugins do not upgrade existing relations. */
 class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneToManyCollection<T, U> {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get get(): U[] {
-    return this.filter(super.get);
+    return this.#visibility.read(super.get, false, this.fieldName);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(super.getWithDeleted);
+    return this.#visibility.read(super.getWithDeleted, true, this.fieldName);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await super.load(opts));
+    return this.#visibility.read(await super.load(opts), opts.withDeleted, this.fieldName);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
-    const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return filterVisible(this.entity, this.fieldName, await super.find(id));
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return filterVisible(this.entity, this.fieldName, other) !== undefined && super.includes(other);
   }
 
   override set(values: readonly U[]): void {
     super.set(replaceVisible(this.entity, this.fieldName, values, () => super.getWithDeleted) as readonly U[]);
-  }
-
-  /** Projects public results without changing the collection's complete state. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
   }
 }
 
@@ -564,6 +589,8 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
 
   set(values: readonly U[]): O2MState<T, U> {
     this.#pendingValues = new Set(values);
+    // This state is already readable. The inverse setters can see the replacement before set() returns.
+    getEmInternalApi(this.#o2m.entity.em).isLoadedCache.resetOnUntrackedChange();
     this.#percolate();
     return this;
   }

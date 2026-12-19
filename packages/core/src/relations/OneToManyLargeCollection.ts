@@ -122,16 +122,10 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 /** Applies visibility to member lookups without loading the collection. */
 class PluginOneToManyLargeCollection<T extends Entity, U extends Entity> extends OneToManyLargeCollection<T, U> {
   override async find(id: IdOf<U>): Promise<U | undefined> {
-    const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return filterVisible(this.entity, this.fieldName, await super.find(id));
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
-  }
-
-  /** Projects lookup results without changing physical membership. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    return filterVisible(this.entity, this.fieldName, other) !== undefined && super.includes(other);
   }
 }

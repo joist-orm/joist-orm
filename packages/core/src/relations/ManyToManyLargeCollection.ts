@@ -117,6 +117,9 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
       this.locallyAdded.push(other);
     }
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
+    // When the caller edits the large collection, the inverse collection skips JoinRows.
+    // Reset the caches here because JoinRows normally resets them.
+    if (!percolated) getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
   }
 
   remove(other: U, percolated = false): void {
@@ -125,6 +128,7 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
       this.locallyRemoved.push(other);
     }
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).remove(this.entity, true);
+    if (!percolated) getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
   }
 
   get hasBeenSet() {
@@ -148,12 +152,11 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 /** Intercepts explicit join edits and lookups, but not inverse percolation. */
 class PluginManyToManyLargeCollection<T extends Entity, U extends Entity> extends ManyToManyLargeCollection<T, U> {
   override async find(id: IdOf<U>): Promise<U | undefined> {
-    const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return filterVisible(this.entity, this.fieldName, await super.find(id));
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return filterVisible(this.entity, this.fieldName, other) !== undefined && super.includes(other);
   }
 
   override add(other: U, percolated = false): void {
@@ -164,10 +167,5 @@ class PluginManyToManyLargeCollection<T extends Entity, U extends Entity> extend
   override remove(other: U, percolated = false): void {
     if (!percolated) checkVisibleMutation(this.entity, this.fieldName, other);
     super.remove(other, percolated);
-  }
-
-  /** Projects lookup results without changing physical membership. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
   }
 }

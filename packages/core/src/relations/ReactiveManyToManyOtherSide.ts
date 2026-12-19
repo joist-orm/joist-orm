@@ -18,7 +18,7 @@ import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible } from "src/relations/relationVisibility.ts";
+import { CollectionVisibility } from "src/relations/relationVisibility.ts";
 
 /**
  * A read-only collection representing the "other side" of a ReactiveManyToMany.
@@ -189,21 +189,18 @@ class PluginReactiveManyToManyOtherSide<T extends Entity, U extends Entity> exte
   T,
   U
 > {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get get(): U[] {
-    return this.filter(super.get);
+    return this.#visibility.read(super.get, false, this.fieldName);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(super.getWithDeleted);
+    return this.#visibility.read(super.getWithDeleted, true, this.fieldName);
   }
 
   override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
-    return this.filter(await super.load(opts));
-  }
-
-  /** Keeps inverse bookkeeping independent of caller visibility. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    return this.#visibility.read(await super.load(opts), opts?.withDeleted, this.fieldName);
   }
 }
 

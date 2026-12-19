@@ -560,4 +560,15 @@ describe("EnumCollection", () => {
     // Then only our pending blue remains
     expect(publisher.logoColors.get).toEqual([Color.Blue]);
   });
+
+  it("reuses the cached array after a repeated assignment of the same codes", () => {
+    // Given a publisher that has chosen red for its logo
+    const publisher = newSmallPublisher(newEntityManager());
+    publisher.logoColors.set([Color.Red]);
+    const colors = publisher.logoColors.get;
+    // When the publisher chooses red again
+    publisher.logoColors.set([Color.Red]);
+    // Then Joist reuses the original list of logo colors
+    expect(publisher.logoColors.get).toBe(colors);
+  });
 });

@@ -4,7 +4,7 @@ import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTagged
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import { CollectionVisibility, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
@@ -28,9 +28,7 @@ export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
 export function hasCustomCollection<T extends Entity, U extends Entity>(
   opts: CustomCollectionOpts<T, U>,
 ): CustomCollection<T, U> {
-  return lazyField((entity: T) => {
-    return CustomCollection.create<T, U>(entity, opts);
-  });
+  return lazyField((entity: T, fieldName) => CustomCollection.create<T, U>(entity, opts, fieldName));
 }
 
 /**
@@ -52,9 +50,10 @@ export class CustomCollection<T extends Entity, U extends Entity>
   static create<T extends Entity, U extends Entity>(
     entity: T,
     opts: CustomCollectionOpts<T, U>,
+    fieldName?: string,
   ): CustomCollection<T, U> {
     const Relation = hasVisibilityHook(entity) ? PluginCustomCollection : CustomCollection;
-    return new Relation<T, U>(entity, opts);
+    return new Relation<T, U>(entity, opts, fieldName);
   }
 
   private loadPromise: Promise<void> | undefined;
@@ -67,6 +66,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
   constructor(
     entity: T,
     private opts: CustomCollectionOpts<T, U>,
+    private readonly lazyFieldName?: string,
   ) {
     super(entity);
   }
@@ -134,16 +134,17 @@ export class CustomCollection<T extends Entity, U extends Entity>
     const { set, add, remove } = this.opts;
     if (set !== undefined) {
       set(this.entity, values);
-      this.resetAfterMutation();
-      this.#hasBeenSet = true;
     } else if (add !== undefined && remove !== undefined) {
       const current = this.get;
       current.filter((value) => !values.includes(value)).forEach((value) => this.remove(value));
       values.filter((value) => !current.includes(value)).forEach((value) => this.add(value));
-      this.#hasBeenSet = true;
     } else {
       fail(`'set' not implemented and not inferrable from 'add'/'remove' on ${this}`);
     }
+    // A custom setter can change other collections. An inferred setter already resets caches on add/remove.
+    // Its first call also changes hasBeenSet, even when membership stays the same.
+    if (set !== undefined || !this.#hasBeenSet) this.resetAfterMutation();
+    this.#hasBeenSet = true;
   }
 
   setFromOpts(values: U[]): void {
@@ -196,9 +197,12 @@ export class CustomCollection<T extends Entity, U extends Entity>
   async cleanupOnEntityDeleted(): Promise<void> {}
   maybeCascadeDelete(): void {}
 
-  /** Finds this CustomCollections field name by looking in the entity for the key that we're assigned to. */
+  /** Returns the collection's field name for permission checks and error messages. */
   get fieldName(): string {
-    // Something about running with the transformations breaks the `[0][0]` and it can NPE
+    // Joist stores lazy collections in the relation map and supplies their field names at creation.
+    if (this.lazyFieldName !== undefined) return this.lazyFieldName;
+    // Object.entries finds collections assigned directly to the entity.
+    // A standalone collection has no field name, so the lookup returns undefined.
     return Object.entries(this.entity).filter((e) => e[1] === this)[0]?.[0];
   }
 
@@ -237,35 +241,35 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
 /** Intercepts the custom relation result after its business callbacks have run. */
 class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomCollection<T, U> {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
   }
 
   override get get(): readonly U[] {
-    // Custom business logic needs complete dependencies; filter applies access checks back in the caller's context.
-    return this.filter(runInTrustedContext(() => super.get));
+    // Custom business logic needs complete dependencies. Check visibility back in the caller's context.
+    const members = runInTrustedContext(() => super.get);
+    return this.#visibility.read(members, false, this.fieldName);
   }
 
   override get getWithDeleted(): readonly U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visibility.read(members, true, this.fieldName);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visibility.read(members, opts.withDeleted, this.fieldName);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
     const value = await runInTrustedContext(() => super.find(id));
-    return this.filter(value ? [value] : [])[0];
+    return filterVisible(this.entity, this.fieldName, value);
   }
 
   override set(values: U[]): void {
     const complete = replaceVisible(this.entity, this.fieldName, values, () => runInTrustedContext(() => this.get));
     runInTrustedContext(() => super.set([...complete]));
-  }
-
-  /** Projects public results without changing the business getter's complete result. */
-  private filter(values: readonly U[]): readonly U[] {
-    return filterVisible(this.entity, this.fieldName, values);
   }
 }

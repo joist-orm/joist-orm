@@ -20,7 +20,7 @@ import { failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
 import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
 import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { checkVisibleReference } from "src/relations/relationVisibility.ts";
+import { checkVisibleReference, invalidateVisibilityOnFirstSet } from "src/relations/relationVisibility.ts";
 
 export function hasOnePolymorphic<
   T extends Entity,
@@ -248,6 +248,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
 
   // Internal method used by PolymorphicReference
   setImpl(other: U | N): void {
+    invalidateVisibilityOnFirstSet(this);
     this.#hasBeenSet = true;
 
     if (sameEntity(other, this.current({ withDeleted: true }))) {

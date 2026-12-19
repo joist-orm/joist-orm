@@ -24,7 +24,7 @@ import { isReactiveReference } from "src/relations/ReactiveReference.ts";
 import { type Reference } from "src/relations/Reference.ts";
 import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { checkVisibleReference } from "src/relations/relationVisibility.ts";
+import { checkVisibleReference, invalidateVisibilityOnFirstSet } from "src/relations/relationVisibility.ts";
 
 const OneToOne = Symbol();
 
@@ -187,6 +187,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
 
   set(other: U, opts: { percolating?: boolean } = {}): void {
     ensureNotDeleted(this.entity, "pending");
+    invalidateVisibilityOnFirstSet(this);
     this.#hasBeenSet = true;
     if (other === this.loaded) {
       this._isLoaded = true;
@@ -197,10 +198,12 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
         this.getOtherRelation(this.loaded).set(undefined);
       }
     }
-    const { fieldLogger } = getEmInternalApi(this.entity.em);
+    const { fieldLogger, isLoadedCache } = getEmInternalApi(this.entity.em);
     fieldLogger.logSet(this.entity, this.fieldName, other);
     this.loaded = other;
     this._isLoaded = true;
+    // The inverse setter's beforeSetField hook can read this new target or reject the foreign key change.
+    isLoadedCache.resetOnUntrackedChange();
     // This will no-op and mark other dirty if necessary
     if (other && !opts.percolating) {
       this.getOtherRelation(other).set(this.entity);

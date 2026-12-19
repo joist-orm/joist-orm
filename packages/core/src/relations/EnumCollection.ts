@@ -16,6 +16,7 @@ import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
+import { invalidateVisibilityOnFirstSet } from "src/relations/relationVisibility.ts";
 import { remove } from "src/utils.ts";
 
 /** A nominal brand so `EnumCollection` is not structurally confused with a regular `Collection`. */
@@ -128,6 +129,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   set(codes: readonly E[]): void {
     ensureNotDeleted(this.entity);
+    invalidateVisibilityOnFirstSet(this);
     this.#hasBeenSet = true;
     if (!this.#loaded) {
       this.#pendingSet = [...codes];

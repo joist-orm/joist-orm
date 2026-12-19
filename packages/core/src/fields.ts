@@ -207,7 +207,11 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
   if (currentEqualsNew) {
     // If we're doing `entity.field = undefined`, we'll be equal, but mark ourselves as "set"
     // so that defaults know to respect the intent of keeping this field undefined.
-    if (!(fieldName in data)) data[fieldName] = undefined;
+    if (!(fieldName in data)) {
+      data[fieldName] = undefined;
+      // A policy can distinguish an explicit undefined from an unset field via isFieldSet.
+      pluginManager.invalidateVisibility();
+    }
     return false;
   }
 

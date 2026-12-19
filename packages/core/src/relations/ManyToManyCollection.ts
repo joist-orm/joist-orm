@@ -22,7 +22,13 @@ import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelati
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { checkVisibleMutation, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import {
+  CollectionVisibility,
+  checkVisibleMutation,
+  filterVisible,
+  invalidateVisibilityOnFirstSet,
+  replaceVisible,
+} from "src/relations/relationVisibility.ts";
 import { maybeAdd, maybeRemove, remove } from "src/utils.ts";
 
 /** An alias for creating `ManyToManyCollections`s. */
@@ -204,8 +210,11 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   set(values: readonly U[]): void {
     ensureNotDeleted(this.entity);
+    // JoinRows resets caches when loaded membership changes. Readers can see a pending assignment
+    // before Joist compares it with the database.
+    if (this.#state.isLoaded) invalidateVisibilityOnFirstSet(this);
+    else getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
     this.#state = this.#state.set(values);
-    this.resetIsLoaded();
   }
 
   removeAll(): void {
@@ -315,25 +324,26 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
  */
 /** Intercepts public access while inverse percolation continues to use complete membership. */
 class PluginManyToManyCollection<T extends Entity, U extends Entity> extends ManyToManyCollection<T, U> {
+  readonly #visibility = new CollectionVisibility<U>(this.entity);
+
   override get get(): U[] {
-    return this.filter(super.get);
+    return this.#visibility.read(super.get, false, this.fieldName);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(super.getWithDeleted);
+    return this.#visibility.read(super.getWithDeleted, true, this.fieldName);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await super.load(opts));
+    return this.#visibility.read(await super.load(opts), opts.withDeleted, this.fieldName);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
-    const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return filterVisible(this.entity, this.fieldName, await super.find(id));
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return filterVisible(this.entity, this.fieldName, other) !== undefined && super.includes(other);
   }
 
   override set(values: readonly U[]): void {
@@ -348,11 +358,6 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
   override remove(other: U, percolated = false): void {
     if (!percolated) checkVisibleMutation(this.entity, this.fieldName, other);
     super.remove(other, percolated);
-  }
-
-  /** Projects public results without changing stored membership. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
   }
 }
 

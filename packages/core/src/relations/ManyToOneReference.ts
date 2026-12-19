@@ -23,7 +23,7 @@ import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
 import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { checkVisibleReference } from "src/relations/relationVisibility.ts";
+import { checkVisibleReference, invalidateVisibilityOnFirstSet } from "src/relations/relationVisibility.ts";
 import { maybeAdd, maybeRemove } from "src/utils.ts";
 
 /** An alias for creating `ManyToOneReference`s. */
@@ -234,6 +234,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   #setImpl(_other: U | IdOf<U> | N): void {
     ensureNotDeleted(this.entity, "pending");
+    invalidateVisibilityOnFirstSet(this);
     this.#hasBeenSet = true;
 
     // If the project is not using tagged ids, we still want it tagged internally

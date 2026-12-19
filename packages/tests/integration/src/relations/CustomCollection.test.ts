@@ -164,7 +164,7 @@ describe("CustomCollection", () => {
     expect(publisher.allImages.get).toMatchEntity([{ fileName: "cover" }]);
   });
 
-  it("hides a cached member when the caller loses access without an ORM mutation", async () => {
+  it("rechecks custom collection visibility when a plugin reports a permission change", async () => {
     // Given an author with one review
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -180,9 +180,12 @@ describe("CustomCollection", () => {
     const policy = new ReviewPolicy();
     em.addPlugin(policy);
     const author = await em.load(Author, "a:1", "reviews");
+    // When the reader first loads the author's reviews
+    // Then the review is visible
     expect(author.reviews.get).toHaveLength(1);
-    // When the reader loses access without an ORM mutation
+    // When the plugin reports that the reader lost access without an ORM mutation
     policy.showReviews = false;
+    policy.invalidateVisibility();
     // Then the cached review is hidden
     expect(author.reviews.get).toEqual([]);
   });
@@ -257,5 +260,43 @@ describe("CustomCollection", () => {
     const book = em.importEntity(source);
     // Then the author sees the book without loading the full collection
     expect(booksInMemory.get).toMatchEntity([book]);
+  });
+
+  it("keeps unrelated snapshots when an inferred setter repeats an empty assignment", async () => {
+    // Given a publisher that has explicitly cleared its images
+    await insertPublisher({ name: "p1" });
+    const em = newEntityManager();
+    const publisher = await em.load(Publisher, "p:1", "allImages");
+    publisher.allImages.set([]);
+    // And we have read an author's books
+    const author = newAuthor(em);
+    const books = author.books.get;
+    // When the publisher clears the empty list again
+    publisher.allImages.set([]);
+    // Then Joist reuses the author's list of books
+    expect(author.books.get).toBe(books);
+  });
+
+  it("rechecks visibility when an inferred setter first assigns an empty collection", async () => {
+    // Given a reader who can see books until the publisher chooses its images
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(
+      new (class extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          return !(entity instanceof Book) || !publisher.allImages.hasBeenSet;
+        }
+      })(),
+    );
+    // And the reader has seen Ann's book before the publisher makes a choice
+    const publisher = await em.load(Publisher, "p:1", "allImages");
+    const author = await em.load(Author, "a:1", "books");
+    expect(author.books.get).toHaveLength(1);
+    // When the publisher explicitly chooses no images
+    publisher.allImages.set([]);
+    // Then the reader loses access even though the image list was already empty
+    expect(author.books.get).toHaveLength(0);
   });
 });

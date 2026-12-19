@@ -1,5 +1,5 @@
 import { type Entity } from "src/Entity.ts";
-import { type EntityManager, type FindOperation, isDefined } from "src/EntityManager.ts";
+import { type EntityManager, type FindOperation, getEmInternalApi, isDefined } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
 import type { JoinRowTodo, Todo } from "src/flush/Todo.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
@@ -30,13 +30,15 @@ interface PluginMethods {
 
   /**
    * Checks read access to this field on this entity. Throw to deny access.
-   * Joist reuses an approval: once an untrusted read of a field succeeds, later reads of that field
-   * on that entity skip this hook. A plugin whose answer can change must tell us, by calling
-   * `getEmInternalApi(em).invalidateReadFields(entity)`, i.e. when an authorization plugin learns
-   * the entity moved to a different scope.
+   * For collections created with `canViewEntity`, Joist checks each public read, even when it reuses the visible members.
+   * For stored fields, once an untrusted read succeeds, later reads of that field on that entity
+   * skip this hook. If a plugin changes its decision, it must call `getEmInternalApi(em).invalidateReadFields(entity)`.
    *
-   * Approvals given before this plugin was added are kept, by design: Joist does not ask a late
-   * plugin about fields that are already warm. Install plugins before reading entities.
+   * I.e. an authorization plugin might learn that the entity moved to a different scope.
+   *
+   * Install plugins before reading entities. Joist clears stored-field approvals when you register
+   * the first `canViewEntity` hook. Otherwise, Joist can reuse earlier approvals and skip the new
+   * plugin's `beforeGetField` hook.
    *
    * Trusted reads can reuse an earlier successful check for the same field on the same entity, but an
    * untrusted read never reuses a trusted approval.
@@ -113,11 +115,16 @@ interface PluginMethods {
   afterWrite(entityTodos: Record<string, Todo>, joinRowTodos: Record<string, JoinRowTodo>): void;
 
   /**
-   * Decides whether a hydrated entity may be returned by public EM and relation reads, including cache hits.
+   * Decides whether public EM and relation reads may return an entity.
    *
-   * This hook is synchronous. Plugins should maintain any expensive visibility metadata during hydration or
-   * mutation and keep this lookup cheap. Joist skips this hook in trusted context. Relation factories select
-   * subclasses at construction, so install this hook before accessing relations.
+   * Use one user per EM. Collections reuse visibility decisions between ORM mutations. Load policy
+   * dependencies before the first read. If newly loaded data or external permissions change the answer,
+   * call `this.invalidateVisibility()` before the next read.
+   *
+   * Single-entity lookups check visibility on every read. Trusted reads bypass this hook.
+   *
+   * Keep this synchronous lookup cheap. Install the plugin before accessing relations because Joist selects
+   * the relation implementation at construction.
    */
   canViewEntity?(entity: Entity): boolean;
 }
@@ -164,6 +171,16 @@ export abstract class Plugin {
       .filter(isDefined)
       .toArray();
   }
+
+  /**
+   * Makes every EM using this plugin recheck collection members on the next public read.
+   *
+   * Call this before the next read if an external permission change or a newly loaded dependency
+   * changes the policy's answer. Field permissions have a separate cache; see `beforeGetField`.
+   */
+  invalidateVisibility(): void {
+    for (const em of this.ems) getEmInternalApi(em).pluginManager.invalidateVisibility();
+  }
 }
 
 export interface Plugin extends PluginMethods {}
@@ -178,6 +195,8 @@ export interface Plugin extends PluginMethods {}
 export class PluginManager implements Required<PluginMethods> {
   #plugins = new Set<Plugin>();
   readonly #pluginsByCallback: Partial<Record<keyof Plugin, Plugin[]>> = {};
+  #visibilityVersion = 0;
+  #activeWrites = 0;
   /**
    * Which hooks a cold field read must consider, as `hasBeforeGetField | hasCanViewEntity` bits.
    *
@@ -195,13 +214,38 @@ export class PluginManager implements Required<PluginMethods> {
     return this.#pluginsByCallback[method] !== undefined;
   }
 
+  /** Makes this EM's collections recheck visibility without clearing their underlying calculations. */
+  invalidateVisibility(): void {
+    this.#visibilityVersion++;
+  }
+
+  /**
+   * Identifies reusable visibility decisions.
+   *
+   * Returns `undefined` during writes so collections recheck visibility as the driver assigns IDs.
+   */
+  get visibilityVersion(): number | undefined {
+    return this.#activeWrites === 0 ? this.#visibilityVersion : undefined;
+  }
+
+  /** Suspend reuse until all writes finish. A flush hook can start an ID assignment before the flush ends. */
+  beginWrite(): void {
+    this.#activeWrites++;
+  }
+
+  /** Discard pre-write decisions even when a driver fails after assigning IDs. */
+  endWrite(): void {
+    this.#activeWrites--;
+    this.invalidateVisibility();
+  }
+
   /**
    * Registers a plugin with this EntityManager.
    *
    * Dynamically creates dispatcher methods for any plugin callbacks implemented by this plugin,
    * enabling lazy initialization of only the hooks that are actually used.
    *
-   * @throws Error if the plugin is already registered with another EntityManager
+   * A plugin instance can register with multiple entity managers.
    */
   addPlugin(plugin: Plugin) {
     if (this.#plugins.has(plugin)) return; // if we're already added, then we can just early exit
@@ -209,6 +253,8 @@ export class PluginManager implements Required<PluginMethods> {
     plugin[emsSymbol].push(new WeakRef(this.em));
     for (const method of syncPluginMethods) {
       if (method in plugin) {
+        // A new plugin can hide members even if all existing plugins approved them.
+        if (method === "canViewEntity") this.invalidateVisibility();
         (this.#pluginsByCallback[method] ??= []).push(plugin);
         // As a performance optimization, we only create the actual implementation for each method on the plugin manager
         // once we have at least one plugin using that method. This is to make it so any unused plugin methods are

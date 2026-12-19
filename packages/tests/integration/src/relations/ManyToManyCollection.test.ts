@@ -1349,5 +1349,19 @@ describe("ManyToManyCollection", () => {
       // Then Joist saves exactly one assignment for the same book and tag
       expect(await select("books_to_tags")).toMatchObject([{ book_id: 1, tag_id: 1 }]);
     });
+
+    it("keeps unrelated snapshots when setting the same members again", () => {
+      // Given a book with a tag
+      const em = newEntityManager();
+      const book = newBook(em);
+      const tag = newTag(em, 1);
+      book.tags.set([tag]);
+      // And we have already read its reviews
+      const reviews = book.reviews.get;
+      // When we assign the same tag again
+      book.tags.set([tag]);
+      // Then Joist reuses the book's list of reviews
+      expect(book.reviews.get).toBe(reviews);
+    });
   });
 });

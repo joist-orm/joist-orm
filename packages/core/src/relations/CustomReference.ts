@@ -157,6 +157,8 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     }
     set(this.entity, value);
     this.#hasBeenSet = true;
+    // The callback can change what collections see without writing a foreign key.
+    getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
   }
 
   setFromOpts(value: U): void {

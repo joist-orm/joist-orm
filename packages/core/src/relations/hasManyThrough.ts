@@ -1,15 +1,15 @@
 import {
   type Collection,
-  CustomCollection,
   type Entity,
   type Lens,
-  getLens,
+  getLensPath,
   getMetadata,
-  isLensLoaded,
-  lensToLoadHint,
-  loadLens,
+  hasCustomCollection,
+  isLensLoadedPath,
+  lensPathToLoadHint,
+  lensToPath,
+  loadLensPath,
 } from "src/index.ts";
-import { lazyField } from "src/newEntity.ts";
 
 /**
  * Creates a CustomCollection that will walk across references in the object graph.
@@ -21,13 +21,11 @@ import { lazyField } from "src/newEntity.ts";
 export function hasManyThrough<T extends Entity, U extends Entity>(
   lens: (lens: Lens<T>) => Lens<U, U[]>,
 ): Collection<T, U> {
-  return lazyField((entity: T) => {
-    const meta = getMetadata(entity);
-    return CustomCollection.create<T, U>(entity, {
-      load: (entity, opts) => loadLens(entity, lens, opts),
-      get: () => getLens(meta, entity, lens),
-      isLoaded: () => isLensLoaded(entity, lens),
-      loadHint: () => lensToLoadHint(lens),
-    });
+  const paths = lensToPath(lens);
+  return hasCustomCollection<T, U>({
+    load: (entity, opts) => loadLensPath(entity, paths, opts),
+    get: (entity) => getLensPath(getMetadata(entity), entity, paths),
+    isLoaded: (entity) => isLensLoadedPath(entity, paths),
+    loadHint: lensPathToLoadHint<T>(paths),
   });
 }

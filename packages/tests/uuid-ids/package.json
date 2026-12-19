@@ -20,7 +20,7 @@
     "@swc/core": "1.16.30",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "env-cmd": "^11.0.0",
     "jest": "30.4.2",
     "jest-junit": "^17.0.0",

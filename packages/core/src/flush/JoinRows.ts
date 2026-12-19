@@ -173,8 +173,9 @@ export class JoinRows {
           ),
     ]);
 
-    // A reload can only tell us that a persisted row disappeared. Pending additions won't
-    // appear in the database until flush, and both entity and enum collections still need them.
+    // If we're doing an em.refresh or reload, we need to watch for rows that are no longer here.
+    // For both entity and enum collections, only check persisted rows because pending additions
+    // won't show up in the database until we flush.
     const existingRows = new Set<JoinRow>();
     for (const [columnName, id] of tuples) {
       const others = this.index.getOthers(columnName, api.getEntity(id)!);

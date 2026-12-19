@@ -202,4 +202,17 @@ describe("CustomCollection", () => {
     // Then Joist reports the author's reviews as loaded
     expect(author.reviews.isLoaded).toBe(true);
   });
+
+  it("recognizes an author's reviews when we load them through the books", async () => {
+    // Given we checked the author's reviews before loading any books
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    const author = await newEntityManager().load(Author, "a:1");
+    expect(author.reviews.isLoaded).toBe(false);
+    // When we load the books and their reviews
+    await author.populate({ books: "reviews" });
+    // Then the author can read the reviews without another load
+    expect(author.reviews.isLoaded).toBe(true);
+  });
 });

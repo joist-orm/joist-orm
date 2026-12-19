@@ -59,7 +59,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   private loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
-  #isLoaded: boolean | undefined = undefined;
+  #isLoaded = false;
   #get: readonly U[] | undefined;
   #getWithDeleted: readonly U[] | undefined;
   #loadHint: LoadHint<T> | undefined;
@@ -80,14 +80,17 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get isLoaded(): boolean {
-    if (this.#isLoaded !== undefined) return this.#isLoaded;
+    if (this.#isLoaded) return true;
+    // Only cache true. Loading books and their reviews can make author.reviews available
+    // without anyone loading author.reviews directly or changing a field.
+    if (!this.opts.isLoaded(this.entity)) return false;
     getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    this.#isLoaded = this.opts.isLoaded(this.entity);
-    return this.#isLoaded;
+    this.#isLoaded = true;
+    return true;
   }
 
   resetIsLoaded(): void {
-    this.#isLoaded = undefined;
+    this.#isLoaded = false;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }

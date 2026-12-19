@@ -3347,7 +3347,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       const row = createRowFromEntityData(source);
       result = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]!;
     } else if (relations.length > 0) {
-      // An existing author can cache reviews.isLoaded as false before we import books and their reviews.
+      // Importing books can replace the ones we used to calculate this author's cached reviews.
       this.#isLoadedCache.resetForReload();
     }
 

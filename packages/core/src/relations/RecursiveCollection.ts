@@ -88,7 +88,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   U[]
 > {
   abstract fieldName: string;
-  protected loaded: boolean | undefined;
+  protected loaded = false;
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
 
@@ -128,9 +128,20 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
   abstract doGet(): U[];
 
+  protected abstract isGraphLoaded(): boolean;
+
+  /** Loading the last missing mentor can complete a path without a field change to invalidate a cached false. */
+  get isLoaded(): boolean {
+    if (this.loaded) return true;
+    if (!this.isGraphLoaded()) return false;
+    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    this.loaded = true;
+    return true;
+  }
+
   /** A changed edge can affect both reachability and which parts of the graph are loaded. */
   resetIsLoaded(): void {
-    this.loaded = undefined;
+    this.loaded = false;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -206,11 +217,8 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
     return this.read(opts.withDeleted === true);
   }
 
-  get isLoaded(): boolean {
-    if (this.loaded !== undefined) return this.loaded;
-    this.loaded = this.findUnloadedReference() === undefined;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.loaded;
+  protected isGraphLoaded(): boolean {
+    return this.findUnloadedReference() === undefined;
   }
 
   get fieldName(): string {
@@ -310,11 +318,8 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
     return this.read(opts.withDeleted === true);
   }
 
-  get isLoaded(): boolean {
-    if (this.loaded !== undefined) return this.loaded;
-    this.loaded = this.findUnloadedCollections().length === 0;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.loaded;
+  protected isGraphLoaded(): boolean {
+    return this.findUnloadedCollections().length === 0;
   }
 
   get fieldName(): string {
@@ -424,11 +429,8 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
     return this.read(opts.withDeleted === true);
   }
 
-  get isLoaded(): boolean {
-    if (this.loaded !== undefined) return this.loaded;
-    this.loaded = this.findUnloadedCollections().length === 0;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.loaded;
+  protected isGraphLoaded(): boolean {
+    return this.findUnloadedCollections().length === 0;
   }
 
   get fieldName(): string {

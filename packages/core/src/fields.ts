@@ -176,41 +176,55 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
     }
   }
 
-  const reverting = fieldName in originalData && fieldValueEquals(field, originalData[fieldName], newValue);
-  if (!reverting && currentEqualsNew) {
+  // "Un-dirty" our originalData if newValue is reverting to originalData
+  if (fieldName in originalData) {
+    if (fieldValueEquals(field, originalData[fieldName], newValue)) {
+      indexManager.maybeUpdateFieldIndex(entity, fieldName, currentValue, newValue);
+
+      pluginManager.beforeSetField(entity, fieldName, newValue);
+      data[fieldName] = newValue;
+      // Reverting a dirty field also invalidates any caches that observed the dirty value.
+      isLoadedCache.resetIsLoaded(entity, fieldName);
+      if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
+        instanceData.flushHooksCurrent = false;
+      instanceData.markFieldClean(fieldName);
+
+      fieldLogger.logSet(entity, fieldName, newValue);
+      if (isReference && instanceData.getReferenceHistory(fieldName).length > 0) {
+        rm.queueDownstreamReactables(entity, fieldName);
+      } else {
+        // For normal reverts, the field is clean again, so any pending downstream work can be removed.
+        rm.dequeueDownstreamReactables(entity, fieldName);
+      }
+
+      return true;
+    }
+  }
+
+  // Push this logic into a field serde type abstraction?
+  if (currentEqualsNew) {
     // If we're doing `entity.field = undefined`, we'll be equal, but mark ourselves as "set"
     // so that defaults know to respect the intent of keeping this field undefined.
     if (!(fieldName in data)) data[fieldName] = undefined;
     return false;
   }
 
-  if (!reverting) {
-    // Save the original value only on the first change to this field.
-    if (!(fieldName in originalData)) instanceData.markFieldDirty(fieldName, currentValue);
-    fieldLogger.logSet(entity, fieldName, newValue);
-    rm.queueDownstreamReactables(entity, fieldName);
+  // Only save the currentValue on the 1st change of this field
+  if (!(fieldName in originalData)) {
+    instanceData.markFieldDirty(fieldName, currentValue);
   }
+  fieldLogger.logSet(entity, fieldName, newValue);
+  rm.queueDownstreamReactables(entity, fieldName);
 
   indexManager.maybeUpdateFieldIndex(entity, fieldName, currentValue, newValue);
+
   pluginManager.beforeSetField(entity, fieldName, newValue);
   data[fieldName] = newValue;
-  // Even on a revert, a beforeSetField hook can cache the old value, e.g. a tag's books before a restore.
+  // A beforeSetField hook can cache the old value, e.g. a tag's books before a soft delete.
   isLoadedCache.resetIsLoaded(entity, fieldName);
   // Writing back a synchronous getter after hooks does not change what the hooks already saw.
   if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
     instanceData.flushHooksCurrent = false;
-
-  if (reverting) {
-    instanceData.markFieldClean(fieldName);
-    fieldLogger.logSet(entity, fieldName, newValue);
-    if (isReference && instanceData.getReferenceHistory(fieldName).length > 0) {
-      // Intermediate targets may still need to react even though the reference is back to its original value.
-      rm.queueDownstreamReactables(entity, fieldName);
-    } else {
-      // The field is clean again, so Joist can cancel its pending work.
-      rm.dequeueDownstreamReactables(entity, fieldName);
-    }
-  }
   return true;
 }
 

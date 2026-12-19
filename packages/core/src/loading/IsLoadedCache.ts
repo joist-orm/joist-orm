@@ -73,7 +73,7 @@ export class IsLoadedCache {
    *
    * I.e. deleting a book changes `Author.books` even though nobody set `Book.author`.
    */
-  resetForDelete(meta: EntityMetadata): void {
+  resetOnDelete(meta: EntityMetadata): void {
     if (this.#smartDirtySets > 0) {
       // A hint like { books: "title" } already watches Book.author. Joist tracks inverse
       // relations through their owning fields, so we can skip the inverse side.
@@ -88,15 +88,25 @@ export class IsLoadedCache {
   }
 
   /**
-   * Imports and reloads replace data without going through setField or JoinRows.
+   * Resets caches when `relation.load({ forceReload: true })` replaces a relation's data
+   * without triggering the usual cache invalidation in `setField` or `JoinRows`.
    *
-   * Replacing book.reviews can change author.reviews. Replacing a whole row can change
-   * Book.deletedAt without reloading any collection that contains the book.
+   * I.e. reloading `book.reviews` can change `author.reviews`. `em.refresh()` also forces
+   * a reload of relations that were already loaded.
    */
-  resetForReload(relation?: { isLoaded: boolean; hasBeenSet?: boolean }): void {
+  resetOnForceReload(relation: { isLoaded: boolean; hasBeenSet?: boolean }): void {
     if (this.#naiveCache.size === 0) return;
     // A pending set() makes .get readable even before the collection loads its database rows.
-    if (relation && !relation.isLoaded && !relation.hasBeenSet) return;
+    if (!relation.isLoaded && !relation.hasBeenSet) return;
+    this.#resetNaive();
+  }
+
+  /**
+   * Resets caches when imports, row replacements or custom callbacks change data outside `setField` and `JoinRows`.
+   *
+   * I.e. refreshing a book can change `Book.deletedAt` without reloading any collection that contains the book.
+   */
+  resetOnUntrackedChange(): void {
     this.#resetNaive();
   }
 

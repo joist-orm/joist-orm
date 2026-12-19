@@ -219,7 +219,7 @@ export class InstanceData {
   markDeletedBecauseNotFound(): void {
     // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
     this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
-    getEmInternalApi(this.em).isLoadedCache.resetForDelete(this.metadata);
+    getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
@@ -228,7 +228,7 @@ export class InstanceData {
     if ((this.#flags & 0b1100) === 0) {
       // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
       this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
-      getEmInternalApi(this.em).isLoadedCache.resetForDelete(this.metadata);
+      getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
       this.markMaybePending();
       return true;
     }

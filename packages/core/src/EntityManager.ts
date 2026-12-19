@@ -2778,7 +2778,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
         // First swap out the old row with the new row
         const instanceData = getInstanceData(entity);
-        this.#isLoadedCache.resetForReload();
+        this.#isLoadedCache.resetOnUntrackedChange();
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
@@ -3373,7 +3373,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     // Even without a load hint, importing a book changes what a custom collection can find in em.entities.
-    this.#isLoadedCache.resetForReload();
+    this.#isLoadedCache.resetOnUntrackedChange();
     return result as any;
   }
 

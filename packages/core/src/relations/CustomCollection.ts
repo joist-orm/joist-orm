@@ -110,7 +110,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
         .load(this.entity, opts)
         .then(() => {
           // Other custom collections can read this one, including when its data comes from outside Joist.
-          if (opts.forceReload) getEmInternalApi(this.entity.em).isLoadedCache.resetForReload(this);
+          if (opts.forceReload) getEmInternalApi(this.entity.em).isLoadedCache.resetOnForceReload(this);
           this.resetIsLoaded();
           this.#isLoaded = true;
         })
@@ -189,7 +189,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   /** Like a reload, a callback can change data that other collections read without writing a Joist field. */
   private resetAfterMutation(): void {
-    getEmInternalApi(this.entity.em).isLoadedCache.resetForReload();
+    getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
   }
 
   // these callbacks should be no-ops as they ought to be handled by the underlying relations

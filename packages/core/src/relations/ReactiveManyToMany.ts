@@ -66,14 +66,16 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   // #isLoaded doesn't necessary care if we're ref-mode or full-mode, it's just
   // whether a caller can call `.get` and not have it blow up.
   #isLoaded: boolean | undefined = undefined;
+  // Can we reuse the stored or calculated members in `#loaded`?
+  // Joist clears `#isCached` when a reactive dependency changes.
   #isCached: boolean = false;
   #loadPromise: Promise<void> | undefined;
   #recalcPromise: Promise<void> | undefined;
-  // We cache the frozen `.get` and `.getWithDeleted` arrays separately from the membership in `#loaded`.
-  // We register `this` with `isLoadedCache.add` so Joist invalidates the calculation when a reactive dependency changes.
-  // But `.get` must hide a soft-deleted member even if `reactiveHint` doesn't include `deletedAt`.
-  // So we register `#views` with `addNaive` to clear both arrays on any mutation.
-  // If we registered `this` instead, Joist would clear `#isCached` even after an unrelated edit.
+  // Can we reuse the frozen `.get` and `.getWithDeleted` arrays? Joist clears `#views` on any mutation in this EM.
+  //
+  // `.get` must hide a soft-deleted member even if `reactiveHint` doesn't include `deletedAt`.
+  // So we register `this` with `isLoadedCache.add` and `#views` with `addNaive`.
+  // If we passed `this` to `addNaive`, Joist would clear `#isCached` even after an unrelated edit.
   // In full mode, Joist would then recalculate membership on the next read.
   readonly #views = new MembershipViews<U>();
 

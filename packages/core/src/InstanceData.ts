@@ -217,22 +217,22 @@ export class InstanceData {
 
   /** Called when an `em.load` tries to find the entity and it's just gone from the db. */
   markDeletedBecauseNotFound(): void {
-    this.#setDeleted(Operation.Complete);
+    // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
+    this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
+    getEmInternalApi(this.em).isLoadedCache.resetForDelete(this.metadata);
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
   markDeleted(): boolean {
-    if (this.isDeletedEntity) return false;
-    this.#setDeleted(Operation.Pending);
-    this.markMaybePending();
-    return true;
-  }
-
-  /** Exclude the entity from collection reads when em.delete runs or a refresh finds its row missing. */
-  #setDeleted(operation: Operation.Pending | Operation.Complete): void {
-    // Keep the flags inline because V8 doesn't inline private accessors. Bits 2 and 3 track deletion.
-    this.#flags = (this.#flags & ~0b1100) | (operation << 2);
-    getEmInternalApi(this.em).isLoadedCache.resetForDelete(this.metadata);
+    // Inline checking the deleted bits are unset because v8 doesn't inline private accessors
+    if ((this.#flags & 0b1100) === 0) {
+      // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
+      this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
+      getEmInternalApi(this.em).isLoadedCache.resetForDelete(this.metadata);
+      this.markMaybePending();
+      return true;
+    }
+    return false;
   }
 
   fixupCreatedThenDeleted(): void {

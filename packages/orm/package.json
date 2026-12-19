@@ -9,7 +9,7 @@
     "directory": "packages/orm"
   },
   "engines": {
-    "node": "^12.17.0 || ^13.10.0 || ^14 || >= 16.0.0 < 16.2.0 || >= 16.3.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "main": "build/index.cjs",
   "module": "build/index.js",

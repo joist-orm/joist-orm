@@ -107,7 +107,7 @@ console.log(a2.books.get[0].title);
 
 :::tip[Info]
 
-Collection reads return frozen snapshots. Joist can reuse the same array until the data changes, so read `a2.books.get` again after an edit. To change membership, use `a2.books.add(book)` or `a2.books.remove(book)`. To sort a local copy, use `[...a2.books.get].sort(...)`.
+Collection reads return frozen arrays so Joist can avoid allocating extra copies on each `.get` call, particularly in tight loops. To change collection membership, use `a2.books.add(book)` or `a2.books.remove(book)`.
 
 By default, `Collection`s filter out [soft-deleted](../advanced/soft-deletes.md) entities, so `a2.books.get` (and `await a2.books.load()`) will not include any soft-deleted books; use `a2.books.getWithDeleted` to include them.
 
@@ -318,7 +318,7 @@ console.log(`p2 reviews:` + p2.reviews.get);
 
 `hasOneDerived` and `hasManyDerived` are very similar to `hasOneThrough` and `hasManyThrough`, but allow a lambda to filter the results.
 
-Joist caches the members of `hasManyDerived`, `hasManyThrough`, and `hasCustomCollection` until the entity manager sees a mutation. Keep custom getters free of side effects. If membership depends on external state like the current time, use `await publisher.populate({ hint: "publicReviews", forceReload: true })` to recompute it.
+Joist caches the return values of `hasManyDerived`, `hasManyThrough`, and `hasCustomCollection` until the `EntityManager` sees a mutation, so custom getters should be free of side effects.
 
 For example, a `Publisher.publicReviews` collection could include only the public reviews:
 

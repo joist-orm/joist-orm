@@ -4,7 +4,11 @@ import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 /**
  * Interface for our relations that have dynamic & expensive `isLoaded` checks.
  *
- * ...and also `OneToManyCollection.get` and `ManyToManyCollection.get` calls.
+ * We also cache `OneToManyCollection.get` and `ManyToManyCollection.get`. Watching only
+ * foreign keys and join rows would miss changes to the returned array. I.e. if `author.books`
+ * uses `orderBy: "order"`, changing `book.order` can reorder the books without changing `book.author`.
+ * Similarly, setting `book.deletedAt` can hide it from `tag.books` without removing the join row.
+ * That's why we use `#naiveCache` for both and invalidate them on any mutation.
  *
  * The primary m2o/o2m/m2m relations all have trivial `isLoaded` checks--are they
  * loaded or not.

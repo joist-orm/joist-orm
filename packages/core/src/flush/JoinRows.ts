@@ -135,7 +135,7 @@ export class JoinRows {
       // Treat any existing WIP change as source-of-truth, so leave it alone
     } else {
       const row = {
-        op: JoinRowOperation.Pending,
+        op: JoinRowOperation.Completed,
         id,
         persisted: true,
         columns: { [m2m.columnName]: e1, [m2m.otherColumnName]: e2 },
@@ -143,6 +143,36 @@ export class JoinRows {
       this.rows.push(row);
       this.index.add(m2m, e1, e2, row);
     }
+  }
+
+  /**
+   * Replace the stored members when importing a collection, keeping any edits in this EntityManager.
+   *
+   * I.e. if another writer removed red and we just added blue, importing their empty list
+   * drops red but leaves our pending insert for blue.
+   */
+  importRows(m2m: ManyToManyLike, source: ManyToManyLike, mapEntity: (entity: Entity) => Entity): void {
+    const { entity, columnName, otherColumnName } = m2m;
+    const sourceRows = getEmInternalApi(source.entity.em).joinRows(source);
+    // Copy the join IDs too. Otherwise a mentor we already loaded sorts ahead of earlier mentors we import.
+    const incoming = new Map<JoinColumnValue, number | undefined>();
+    for (const row of sourceRows.index.getOthers(columnName, source.entity)) {
+      if (row.deleted) continue;
+      const other = row.columns[otherColumnName];
+      // Enum IDs are the same in both managers. Entities need their local counterparts.
+      incoming.set(typeof other === "number" ? other : mapEntity(other), row.id);
+    }
+
+    for (const row of this.index.getOthers(columnName, entity)) {
+      // Leave local inserts and deletes alone, even if the imported list disagrees.
+      if (row.op !== JoinRowOperation.Completed) continue;
+      const other = row.columns[otherColumnName];
+      // Another writer may have restored the same pair with a new join ID.
+      if (row.deleted || !incoming.has(other) || row.id !== incoming.get(other)) {
+        this.removePreloadedRow(m2m, entity, other);
+      }
+    }
+    for (const [other, id] of incoming) this.addPreloadedRow(m2m, id, entity, other);
   }
 
   /** Look up/create our internal JoinRow psuedo-entities for the db rows. */
@@ -218,6 +248,9 @@ export class JoinRows {
         // A missing preloaded row is already gone from the database. We owe no DELETE for it.
         row.deleted = true;
         row.op = JoinRowOperation.Completed;
+        // If we add the same pair again, Joist must insert a new row.
+        row.persisted = false;
+        row.id = undefined;
       }
     }
   }

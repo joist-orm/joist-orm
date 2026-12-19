@@ -193,12 +193,10 @@ export class EnumCollectionImpl<T extends Entity, E>
    * Enum codes have no entity identity to remap, and we copy them as already-persisted rows (not
    * pending adds) so the receiving em doesn't think it has spurious inserts to flush.
    */
-  import(other: EnumCollectionImpl<T, E>): void {
+  import(other: EnumCollectionImpl<T, E>, mapEntity: (entity: Entity) => Entity): void {
     if (!other.isLoaded) return;
     this.#loaded = true;
-    for (const code of other.get) {
-      this.#joinRows.addPreloadedRow(this, undefined, this.entity, this.#idOf(code));
-    }
+    this.#joinRows.importRows(this, other, mapEntity);
   }
 
   maybeCascadeDelete(): void {

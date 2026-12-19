@@ -46,7 +46,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 {
   #field: ManyToManyField;
   // Loading state
-  #loaded: U[] | undefined;
   #isLoaded: boolean = false;
   #loadPromise: Promise<void> | undefined;
   #get: U[] | undefined;
@@ -101,7 +100,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
-    this.#loaded = [];
     this.resetIsLoaded();
     this.#isLoaded = false;
   }
@@ -150,20 +148,14 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   preload(): void {
-    const preloaded = getPreloadedForLoad<U>(this);
-    if (preloaded) {
-      this.#loaded = preloaded;
-      this.#isLoaded = true;
-    }
+    if (getPreloadedForLoad(this)) this.#isLoaded = true;
   }
 
-  import(
-    other: ReactiveManyToManyOtherSideImpl<T, U>,
-    _: unknown,
-    mapEntities: (e: U[] | undefined) => U[] | undefined,
-  ): void {
-    this.#loaded = mapEntities(other.#loaded);
-    this.#isLoaded = other.#isLoaded;
+  import(other: ReactiveManyToManyOtherSideImpl<T, U>, mapEntity: (entity: Entity) => Entity): void {
+    if (!other.#isLoaded) return;
+    // Copy the complete membership, including authors the current caller can't see.
+    getEmInternalApi(this.entity.em).joinRows(this).importRows(this, other, mapEntity);
+    this.#isLoaded = true;
   }
 
   public toString(): string {
@@ -176,25 +168,16 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
       throw new Error(`${this.entity}.${this.fieldName} has not been loaded yet`);
     }
     if (!this.#getWithDeleted) {
-      this.#getWithDeleted = Object.freeze(this.#applyPendingChanges(this.#loaded ?? [])) as U[];
-      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+      // The controlling side updates JoinRows as reviews qualify or drop out, even before flush.
+      const api = getEmInternalApi(this.entity.em);
+      const members = api.joinRows(this).getOthers(this.columnName, this.entity);
+      this.#getWithDeleted = Object.freeze(members) as U[];
+      api.isLoadedCache.addNaive(this);
     }
     if (withDeleted) return this.#getWithDeleted;
     return (this.#get ??= Object.freeze(
       this.#getWithDeleted.filter((e) => !e.isDeletedEntity && !isSoftDeleted(e)),
     ) as U[]);
-  }
-
-  /** Merge the loaded or imported members with edits from the controlling side. */
-  #applyPendingChanges(baseEntities: U[]): U[] {
-    const result = new Set(baseEntities);
-    const jr = getEmInternalApi(this.entity.em).joinRows(this);
-    // After flush, addedFor forgets the new association. Read all rows so the review still lists its author.
-    for (const other of jr.getOthers(this.columnName, this.entity)) result.add(other as U);
-    // The original snapshot can still contain authors that no longer list this review.
-    const removed = jr.removedFor(this, this.entity);
-    for (const other of removed) result.delete(other as U);
-    return [...result];
   }
 
   [RelationT]: T = null!;

@@ -528,4 +528,37 @@ describe("EnumCollection", () => {
     // Then the publisher sees red again
     expect(publisher.logoColors.get).toEqual([Color.Red]);
   });
+
+  it("saves a logo color again after a reload finds it missing", async () => {
+    // Given a publisher whose logo includes red
+    await insertPublisher({ name: "p1" });
+    await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
+    const em = newEntityManager();
+    const publisher = await em.load(SmallPublisher, "p:1", "logoColors");
+    // And we reload the colors after another writer removes red
+    await del("publisher_logo_colors", 1);
+    await publisher.logoColors.load({ forceReload: true });
+    // When we add red back
+    publisher.logoColors.add(Color.Red);
+    await em.flush();
+    // Then another reader sees red on the logo
+    const saved = await newEntityManager().load(SmallPublisher, "p:1", "logoColors");
+    expect(saved.logoColors.get).toEqual([Color.Red]);
+  });
+
+  it("keeps a pending logo color when importing a replacement palette", async () => {
+    // Given a publisher whose logo includes red
+    await insertPublisher({ name: "p1" });
+    await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
+    const em = newEntityManager();
+    const publisher = await em.load(SmallPublisher, "p:1", "logoColors");
+    // And we add blue locally while another writer removes red
+    publisher.logoColors.add(Color.Blue);
+    await del("publisher_logo_colors", 1);
+    const source = await newEntityManager().load(SmallPublisher, "p:1", "logoColors");
+    // When we import the updated colors
+    em.importEntity(source, "logoColors");
+    // Then only our pending blue remains
+    expect(publisher.logoColors.get).toEqual([Color.Blue]);
+  });
 });

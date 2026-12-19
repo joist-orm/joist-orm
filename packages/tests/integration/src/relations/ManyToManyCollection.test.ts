@@ -1336,5 +1336,22 @@ describe("ManyToManyCollection", () => {
       // Then the book no longer lists it
       expect(book.tags.get).toEqual([]);
     });
+
+    it("saves a tag assignment again after a reload finds it missing", async () => {
+      // Given a book with one tag
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{}] });
+      await em.flush();
+      const [tag] = book.tags.get;
+      // And we reload the tags after another writer removes the assignment
+      await deleteBookToTag(1);
+      await book.populate({ hint: "tags", forceReload: true });
+      // When we assign the same tag again
+      book.tags.add(tag);
+      await em.flush();
+      // Then another reader sees the new assignment
+      const saved = await newEntityManager().load(Book, book.id, "tags");
+      expect(saved.tags.get).toMatchEntity([tag.id]);
+    });
   });
 });

@@ -247,7 +247,8 @@ export class InstanceData {
       }
       // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
       this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
-      // A custom collection can contain an entity with no outgoing references to invalidate above.
+      // If this entity has only scalar fields, the loop never calls resetIsLoaded.
+      // Clear cached collections anyway so their next .get excludes the deleted entity.
       api.isLoadedCache.resetNaive();
       this.markMaybePending();
       return true;

@@ -10,7 +10,7 @@ import { runInTrustedContext } from "src/trusted.ts";
 export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
   // `load` fetches dependencies. Joist calls `get` to compute membership from the loaded entity.
   load: (entity: T, opts: { forceReload?: boolean }) => Promise<any>;
-  /** Joist reuses this result until an ORM mutation or a forced reload. */
+  /** Returns the value of the custom collection; Joist caches this result until an ORM mutation or forced reload. */
   get: (entity: T) => readonly U[];
   set?: (entity: T, other: U[]) => void;
   find?: (entity: T, id: IdOf<U>) => U | undefined;

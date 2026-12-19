@@ -154,7 +154,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     if (preloaded) {
       this.#loaded = preloaded;
       this.#isLoaded = true;
-      this.resetIsLoaded();
     }
   }
 
@@ -165,8 +164,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   ): void {
     this.#loaded = mapEntities(other.#loaded);
     this.#isLoaded = other.#isLoaded;
-    // The next read registers this collection with the receiving entity manager.
-    this.resetIsLoaded();
   }
 
   public toString(): string {

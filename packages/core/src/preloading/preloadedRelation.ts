@@ -11,7 +11,7 @@ export function isPreloaded(relation: Preloadable): boolean {
 /** Replacing a loaded relation can change the members of a cached custom or recursive collection. */
 export function getPreloadedForLoad<U>(relation: Preloadable): U[] | undefined {
   const values = lookup<U>(relation);
-  if (values && relation.isLoaded) getEmInternalApi(relation.entity.em).isLoadedCache.resetNaive();
+  if (values) getEmInternalApi(relation.entity.em).isLoadedCache.resetForReload(relation);
   return values;
 }
 

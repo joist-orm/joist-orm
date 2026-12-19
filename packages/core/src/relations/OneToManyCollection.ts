@@ -123,17 +123,12 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   preload(): void {
     const preloaded = getPreloadedForLoad<U>(this);
-    if (preloaded) {
-      this.#state = this.#state.applyLoad(preloaded);
-      this.resetIsLoaded();
-    }
+    if (preloaded) this.#state = this.#state.applyLoad(preloaded);
   }
 
   /** Copy another em's `source` collection into our state. */
   import(source: OneToManyCollection<T, U>, findEntity: (e: U) => U): void {
     this.#state = source.#state.import(this, findEntity);
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   // todo: this only be a readonly U[]
@@ -157,8 +152,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity);
     this.#state = this.#state.set(values);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   add(other: U): void {
@@ -166,8 +159,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#state = this.#state.add(other);
     this.percolateAdd(other);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   remove(other: U, opts: { requireLoaded: boolean } = { requireLoaded: true }) {
@@ -175,8 +166,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#state = this.#state.remove(other, opts);
     this.percolateRemove(other);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   removeAll(): void {
@@ -201,6 +190,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** @internal */
   registerAsMutated(): void {
+    this.resetIsLoaded();
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
@@ -212,8 +202,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   removeIfLoaded(other: U) {
     this.#state = this.#state.removeIfLoaded(other);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   maybeCascadeDelete(): void {
@@ -234,8 +222,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       }
     });
     this.#state = new O2MLoadedState<T, U>(this, [], false);
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
+    this.resetIsLoaded();
   }
 
   // These are public to our internal implementation but not exposed in the Collection API

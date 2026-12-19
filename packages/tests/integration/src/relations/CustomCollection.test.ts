@@ -186,4 +186,20 @@ describe("CustomCollection", () => {
     // Then the cached review is hidden
     expect(author.reviews.get).toEqual([]);
   });
+
+  it("reports an author's reviews as loaded after importing the books and their reviews", async () => {
+    // Given an author whose books have not been loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    expect(author.reviews.isLoaded).toBe(false);
+    // And another entity manager has loaded the book and its reviews
+    const source = await newEntityManager().load(Author, "a:1", { books: "reviews" });
+    // When we import those relations into the original author
+    em.importEntity(source, { books: "reviews" });
+    // Then Joist reports the author's reviews as loaded
+    expect(author.reviews.isLoaded).toBe(true);
+  });
 });

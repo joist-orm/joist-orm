@@ -2421,9 +2421,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
             if (Object.keys(entityTodos).length > 0 || Object.keys(joinRowTodos).length > 0) {
               await this.driver.flush(this, entityTodos, joinRowTodos);
-              // Hooks can read collections after the initial add/remove. Reset those snapshots
-              // before reactive queries replace this batch of join rows with the next one.
-              if (hasAnyKey(joinRowTodos)) this.#isLoadedCache.resetNaive();
               // Accumulate the commit-rule-relevant subset before the RQF loop clobbers/resets these
               collectCommitRuleTodos(entityTodos, joinRowTodos);
             }
@@ -2755,8 +2752,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   ): T[] {
     const maybeBaseMeta = getMetadata(type);
     const overwriteExisting = options?.overwriteExisting === true;
-    // Refresh can change a member's deletedAt without reloading the collections that contain it.
-    if (overwriteExisting) this.#isLoadedCache.resetNaive();
 
     const count = rowData.rowCount;
     const entities = new Array(count);
@@ -2783,6 +2778,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
         // First swap out the old row with the new row
         const instanceData = getInstanceData(entity);
+        this.#isLoadedCache.resetForReload();
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
@@ -3344,16 +3340,18 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (source.em === this) return source as any;
 
     const meta = getMetadata(source);
-
+    const relations = Object.entries(normalizedHint);
     let result = this.#entitiesById.get(source.idTagged) as T | undefined;
 
     if (!result) {
-      const meta = getMetadata(source);
       const row = createRowFromEntityData(source);
       result = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]!;
+    } else if (relations.length > 0) {
+      // An existing author can cache reviews.isLoaded as false before we import books and their reviews.
+      this.#isLoadedCache.resetForReload();
     }
 
-    for (const [fieldName, subHint] of Object.entries(normalizedHint)) {
+    for (const [fieldName, subHint] of relations) {
       const field = meta.allFields[fieldName];
       const relationOrProp = (result as any)[fieldName];
       if (!field) {
@@ -3361,8 +3359,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           (relationOrProp as any).loadHint ?? fail(`${source}.${fieldName} cannot be imported as it has no loadHint`);
         this.importEntity<T, H, L>(source, loadHint);
       } else if ("import" in relationOrProp) {
-        // Import can replace an existing relation underneath a custom or recursive collection.
-        this.#isLoadedCache.resetNaive();
         // Tell our version of the entity (result) to accept/copy the relation state of the source
         relationOrProp.import(
           (source as any)[fieldName],

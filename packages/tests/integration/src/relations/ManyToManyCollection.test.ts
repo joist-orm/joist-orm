@@ -1,6 +1,7 @@
 import { type Entity, Plugin } from "joist-orm";
 import {
   countOfBookToTags,
+  del,
   deleteBookToTag,
   insertAuthor,
   insertAuthorToTag,
@@ -1276,6 +1277,64 @@ describe("ManyToManyCollection", () => {
       await book.populate({ hint: "tags", forceReload: true });
       // Then the book sees the replacement assignment
       expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
+    });
+
+    it("reuses the same tags array when flushing only a tag assignment", async () => {
+      // Given an existing author and tag
+      await insertAuthor({ first_name: "a1" });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "tags");
+      const tag = await em.load(Tag, "1");
+      // And we assign the tag and read the author's tags
+      author.tags.add(tag);
+      const tags = author.tags.get;
+      // When Joist saves the assignment
+      await em.flush();
+      // Then the author still has the same array of tags
+      expect(author.tags.get).toBe(tags);
+    });
+
+    it("reuses the same tags array when hydrating a new author", async () => {
+      // Given we already read the author's tags
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "tags");
+      const tags = author.tags.get;
+      // When hydration allows overwrites but only adds a different author
+      em.hydrate(Author, [{ id: 2, first_name: "a2" }], { overwriteExisting: true });
+      // Then the original author's tags still use the same array
+      expect(author.tags.get).toBe(tags);
+    });
+
+    it("reuses the same tags array when importing a new author with tags", async () => {
+      // Given two authors in different entity managers
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "tags");
+      const other = await newEntityManager().load(Author, "a:2", "tags");
+      // And we read the first author's tags
+      const tags = author.tags.get;
+      // When we import the second author with their tags
+      em.importEntity(other, "tags");
+      // Then the first author's tags still use the same array
+      expect(author.tags.get).toBe(tags);
+    });
+
+    it("hides a deleted tag when Joist refreshes the tag alone", async () => {
+      // Given we already read the book's tags
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{}] });
+      await em.flush();
+      const [tag] = book.tags.get;
+      // And another writer removes the assignment and deletes the tag
+      await deleteBookToTag(1);
+      await del("tags", 1);
+      // When Joist refreshes only the missing tag
+      await em.refresh(tag);
+      // Then the book no longer lists it
+      expect(book.tags.get).toEqual([]);
     });
   });
 });

@@ -162,13 +162,11 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
         for (const added of rows.addedFor(this, this.entity)) maybeAdd(preloaded, added as U);
       }
       this.#state = this.#state.applyLoad(preloaded);
-      this.resetIsLoaded();
     }
   }
 
   import(other: ManyToManyCollection<T, U>, _: unknown, mapEntities: (e: U[] | undefined) => U[] | undefined): void {
     this.#state = other.#state.import(this, mapEntities);
-    this.resetIsLoaded();
   }
 
   get get(): U[] {

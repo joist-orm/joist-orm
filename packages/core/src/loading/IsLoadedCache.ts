@@ -59,27 +59,44 @@ export class IsLoadedCache {
     if (this.#smartDirtySets > 0) {
       this.#resetDownstreamReactables(getMetadata(entity), fieldName);
     }
-    // We could use this to invalidate m2o.get, but it doesn't work for collections
-    // with an orderBy, when the orderBy changes, so for now we use the blunt naiveCache.
-    // const field = meta.allFields[fieldName];
-    // if (field.kind === "m2o") {
-    //   const otherMeta = field.otherMetadata();
-    //   const set = this.smartCache[otherMeta.tagName]?.[field.otherFieldName];
-    //   if (set) {
-    //     for (const target of set) target.resetIsLoaded();
-    //     set.clear();
-    //   }
-    // }
-    this.resetNaive();
+    // A collection can also depend on a scalar field, e.g. books ordered by title.
+    this.#resetNaive();
+  }
+
+  /** Deleting a book changes Author.books even though nobody set Book.author. */
+  resetForDelete(meta: EntityMetadata): void {
+    if (this.#smartDirtySets > 0) {
+      // A hint like { books: "title" } already watches Book.author. Joist tracks inverse
+      // relations through their owning fields, so we can skip the inverse side.
+      for (const field of Object.values(meta.allFields)) {
+        if (field.kind === "m2o" || field.kind === "poly" || field.kind === "m2m" || field.kind === "m2mEnum") {
+          this.#resetDownstreamReactables(meta, field.fieldName);
+        }
+      }
+    }
+    // Even an entity with only scalar fields can disappear from a custom collection.
+    this.#resetNaive();
+  }
+
+  /**
+   * Imports and reloads replace data without going through setField or JoinRows.
+   *
+   * Replacing book.reviews can change author.reviews. Replacing a whole row can change
+   * Book.deletedAt without reloading any collection that contains the book.
+   */
+  resetForReload(relation?: { isLoaded: boolean; hasBeenSet?: boolean }): void {
+    if (this.#naiveCache.size === 0) return;
+    // A pending set() makes .get readable even before the collection loads its database rows.
+    if (relation && !relation.isLoaded && !relation.hasBeenSet) return;
+    this.#resetNaive();
   }
 
   /** Clears caches whose dependencies Joist cannot track individually. */
-  resetNaive(): void {
-    if (this.#naiveCache.size > 0) {
-      for (const target of this.#naiveCache.values()) target.resetIsLoaded();
-      this.#naiveCache.clear();
-      this.#naiveDirtySets--;
-    }
+  #resetNaive(): void {
+    if (this.#naiveCache.size === 0) return;
+    for (const target of this.#naiveCache) target.resetIsLoaded();
+    this.#naiveCache.clear();
+    this.#naiveDirtySets--;
   }
 
   /**

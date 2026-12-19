@@ -178,10 +178,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   }
 
   preload(): void {
-    if (getPreloadedForLoad(this)) {
-      this.#loaded = true;
-      this.resetIsLoaded();
-    }
+    if (getPreloadedForLoad(this)) this.#loaded = true;
   }
 
   setFromOpts(codes: E[]): void {
@@ -199,7 +196,6 @@ export class EnumCollectionImpl<T extends Entity, E>
   import(other: EnumCollectionImpl<T, E>): void {
     if (!other.isLoaded) return;
     this.#loaded = true;
-    this.resetIsLoaded();
     for (const code of other.get) {
       this.#joinRows.addPreloadedRow(this, undefined, this.entity, this.#idOf(code));
     }

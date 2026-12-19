@@ -107,7 +107,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
         .load(this.entity, opts)
         .then(() => {
           // Other custom collections can read this one, including when its data comes from outside Joist.
-          if (opts.forceReload) getEmInternalApi(this.entity.em).isLoadedCache.resetNaive();
+          if (opts.forceReload) getEmInternalApi(this.entity.em).isLoadedCache.resetForReload(this);
           this.resetIsLoaded();
           this.#isLoaded = true;
         })

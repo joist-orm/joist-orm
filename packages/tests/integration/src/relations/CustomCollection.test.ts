@@ -238,4 +238,24 @@ describe("CustomCollection", () => {
     // Then no books remain
     expect(remaining.get).toHaveLength(0);
   });
+
+  it("updates a custom collection when we import a book without a load hint", async () => {
+    // Given an author and a book loaded in different entity managers
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    const source = await newEntityManager().load(Book, "b:1");
+    // And a custom collection lists only the author's books already in memory
+    const booksInMemory = CustomCollection.create<Author, Book>(author, {
+      isLoaded: () => true,
+      load: (a) => a.books.load(),
+      get: (a) => em.entities.filter((e): e is Book => e instanceof Book && e.author.id === a.id),
+    });
+    expect(booksInMemory.get).toEqual([]);
+    // When we import just the book from another entity manager
+    const book = em.importEntity(source);
+    // Then the author sees the book without loading the full collection
+    expect(booksInMemory.get).toMatchEntity([book]);
+  });
 });

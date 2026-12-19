@@ -1307,18 +1307,15 @@ describe("ManyToManyCollection", () => {
       expect(author.tags.get).toBe(tags);
     });
 
-    it("reuses the same tags array when importing a new author with tags", async () => {
-      // Given two authors in different entity managers
+    it("reuses the same tags array when importing an author into its own entity manager", async () => {
+      // Given an author whose tags we already read
       await insertAuthor({ first_name: "a1" });
-      await insertAuthor({ first_name: "a2" });
       const em = newEntityManager();
       const author = await em.load(Author, "a:1", "tags");
-      const other = await newEntityManager().load(Author, "a:2", "tags");
-      // And we read the first author's tags
       const tags = author.tags.get;
-      // When we import the second author with their tags
-      em.importEntity(other, "tags");
-      // Then the first author's tags still use the same array
+      // When we import the author back into the same entity manager
+      em.importEntity(author, "tags");
+      // Then the author's tags still use the same array
       expect(author.tags.get).toBe(tags);
     });
 

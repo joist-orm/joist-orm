@@ -3340,18 +3340,15 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (source.em === this) return source as any;
 
     const meta = getMetadata(source);
-    const relations = Object.entries(normalizedHint);
+
     let result = this.#entitiesById.get(source.idTagged) as T | undefined;
 
     if (!result) {
       const row = createRowFromEntityData(source);
       result = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]!;
-    } else if (relations.length > 0) {
-      // Importing books can replace the ones we used to calculate this author's cached reviews.
-      this.#isLoadedCache.resetForReload();
     }
 
-    for (const [fieldName, subHint] of relations) {
+    for (const [fieldName, subHint] of Object.entries(normalizedHint)) {
       const field = meta.allFields[fieldName];
       const relationOrProp = (result as any)[fieldName];
       if (!field) {
@@ -3375,6 +3372,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
     }
 
+    // Even without a load hint, importing a book changes what a custom collection can find in em.entities.
+    this.#isLoadedCache.resetForReload();
     return result as any;
   }
 

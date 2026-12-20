@@ -46,7 +46,7 @@ export class MyPlugin extends Plugin {
 
 ## Registering Plugins
 
-Register plugins with `em.addPlugin` before accessing relations:
+Register plugins with `em.addPlugin` before accessing any data you want the plugin to check or control:
 
 ```typescript
 const em = new EntityManager(...);
@@ -61,31 +61,17 @@ Once registered, the plugin will automatically receive callbacks for any impleme
 ### canViewEntity
 
 Use `canViewEntity` to hide entities from public reads. Install the plugin before creating or accessing
-relations. Joist chooses how to check visibility when it creates each relation. An existing relation
-applies a later plugin only if it already supports visibility checks. For example, suppose you register
-`beforeGetField` before Joist creates a `ReactiveManyToMany` collection. If you add `canViewEntity`
-later, that collection can filter its members. The inverse `ReactiveManyToManyOtherSide` collection
-needs `canViewEntity` at creation time.
+any relations you want the plugin's hook to check.
 
-Use a separate `EntityManager` for each user. Joist caches the visible members of entity collections
-without recording which user requested them. If two users share an `EntityManager`, the second user
-could see the first user's results.
-
-Repeated calls to `get`, `getWithDeleted`, and `load()` can skip individual visibility checks. ORM mutations
-invalidate these results automatically. On collections created with `canViewEntity`, Joist still calls
+Collections will cache their visibility results for `get`, `getWithDeleted`, and `load()` until the next
+entity mutation. On collections created with `canViewEntity`, Joist still calls
 `beforeGetField` on each public read. Registering `beforeGetField` alone does not enable collection filtering.
 Trusted reads bypass `canViewEntity` and follow the usual rules for deleted members.
 During `flush()` or `assignNewIds()`, public reads check each member because Joist can assign IDs
 before the driver returns. Joist discards earlier decisions when either operation ends, even if it fails.
 
-Load the policy's dependencies before the first read. Joist cannot tell when loading another relation
-changes your plugin's decision. For example, if access to a book depends on its tags, load the tags before reading `author.books`.
-If loading another relation changes the decision, call `this.invalidateVisibility()` before the next read.
-Do the same when permissions change outside Joist.
-Otherwise a user who loses access could still see a member in a cached collection.
-This call clears cached visibility decisions in every `EntityManager` that uses this plugin instance.
-
-For example, a reader might lose access to reviews without any changes to the reviews themselves:
+In this example, `revokeReviewAccess()` calls `this.invalidateVisibility()` because the reader loses
+access to reviews without an entity mutation:
 
 ```typescript
 import { type Entity, Plugin } from "joist-orm";

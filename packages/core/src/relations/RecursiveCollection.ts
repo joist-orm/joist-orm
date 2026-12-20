@@ -27,7 +27,7 @@ import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type ReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCycleError.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible } from "src/relations/relationVisibility.ts";
+import { VisibleMembersCache } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 export { RecursiveCycleError };
@@ -520,22 +520,22 @@ class PluginRecursiveParentsCollection<T extends Entity, U extends Entity> exten
   T,
   U
 > {
+  readonly #visible = new VisibleMembersCache<U>(this);
+
   override get get(): U[] {
     // Recursive getters traverse other public getters, so they need trusted context to pass through hidden entities.
-    return this.filter(runInTrustedContext(() => super.get));
+    const members = runInTrustedContext(() => super.get);
+    return this.#visible.read(members, false);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visible.read(members, true);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
-  }
-
-  /** Projects the complete path at the public boundary. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
   }
 }
 
@@ -544,41 +544,41 @@ class PluginRecursiveChildrenCollection<T extends Entity, U extends Entity> exte
   T,
   U
 > {
+  readonly #visible = new VisibleMembersCache<U>(this);
+
   override get get(): U[] {
-    return this.filter(runInTrustedContext(() => super.get));
+    const members = runInTrustedContext(() => super.get);
+    return this.#visible.read(members, false);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visible.read(members, true);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
-  }
-
-  /** Projects the complete path at the public boundary. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
   }
 }
 
 /** Filters only the result; traversal must still pass through hidden join members. */
 class PluginRecursiveM2mCollection<T extends Entity, U extends Entity> extends RecursiveM2mCollectionImpl<T, U> {
+  readonly #visible = new VisibleMembersCache<U>(this);
+
   override get get(): U[] {
-    return this.filter(runInTrustedContext(() => super.get));
+    const members = runInTrustedContext(() => super.get);
+    return this.#visible.read(members, false);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visible.read(members, true);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
-  }
-
-  /** Projects the complete path at the public boundary. */
-  private filter(values: readonly U[]): U[] {
-    return filterVisible(this.entity, this.fieldName, values);
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
   }
 }
 

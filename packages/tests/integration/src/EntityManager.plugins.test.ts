@@ -769,19 +769,18 @@ describe("EntityManager.plugins", () => {
     );
     // And a later plugin initially permits filename reads
     let allowUserReads = true;
-    ctx.em.addPlugin(
-      new (class extends Plugin {
-        /** Denies reads when the user's access is revoked. */
-        beforeGetField(entity: Entity, field: string): void {
-          if (entity !== image || field !== "fileName") return;
-          if (!allowUserReads) throw new Error("Filename access revoked");
-        }
-      })(),
-    );
+    const laterPlugin = new (class extends Plugin {
+      /** Denies reads when the user's access is revoked. */
+      beforeGetField(entity: Entity, field: string): void {
+        if (entity !== image || field !== "fileName") return;
+        if (!allowUserReads) throw new Error("Filename access revoked");
+      }
+    })();
+    ctx.em.addPlugin(laterPlugin);
     // When the filename is read and the later plugin subsequently revokes the user's access
     void image.fileName;
     allowUserReads = false;
-    getEmInternalApi(ctx.em).invalidateReadFields(image);
+    laterPlugin.invalidatePermissions();
     // Then the later plugin can deny access despite the first plugin's approval
     expect(() => image.fileName).toThrow("Filename access revoked");
   });

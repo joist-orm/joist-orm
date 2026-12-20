@@ -24,7 +24,7 @@ import {
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { hasReactiveReadHook, visibleMembers } from "src/relations/relationVisibility.ts";
+import { VisibleMembersCache, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 /**
@@ -428,51 +428,30 @@ class PluginReactiveManyToMany<
   U extends Entity,
   H extends ReactiveHint<T>,
 > extends ReactiveManyToManyImpl<T, U, H> {
-  /** Whether this collection's read hook is running, to stop a reentrant read from rerunning it. */
-  #isCheckingRead = false;
+  readonly #visible = new VisibleMembersCache<U>(this);
 
   override get get(): U[] {
-    this.#checkBeforeGet();
     const members = runInTrustedContext(() => super.get);
-    return visibleMembers(this.entity, members);
+    return this.#visible.read(members, false);
   }
 
   override get getWithDeleted(): U[] {
-    this.#checkBeforeGet();
     const members = runInTrustedContext(() => super.getWithDeleted);
-    return visibleMembers(this.entity, members);
+    return this.#visible.read(members, true);
   }
 
   override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
-    this.#checkBeforeGet();
     const members = await runInTrustedContext(() => super.load(opts));
-    return visibleMembers(this.entity, members);
+    return this.#visible.read(members, opts?.withDeleted);
   }
 
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
-    this.#checkBeforeGet();
     const members = await runInTrustedContext(() => super.recalc(opts));
-    return visibleMembers(this.entity, members);
+    return this.#visible.read(members, opts?.withDeleted);
   }
 
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
-  }
-
-  /**
-   * Checks the caller's access to this collection before trusted code calculates its membership.
-   *
-   * A collection has no column, and so no field read index for `checkBeforeGetField` to track
-   * reentrancy by. This relation is already one object per entity and field, so it holds the flag.
-   */
-  #checkBeforeGet(): void {
-    if (this.#isCheckingRead) return;
-    this.#isCheckingRead = true;
-    try {
-      getEmInternalApi(this.entity.em).pluginManager.beforeGetField(this.entity, this.fieldName);
-    } finally {
-      this.#isCheckingRead = false;
-    }
   }
 }
 

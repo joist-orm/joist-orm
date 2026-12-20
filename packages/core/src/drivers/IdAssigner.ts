@@ -1,11 +1,13 @@
 import * as crypto from "crypto";
 
 import { getInstanceData } from "src/BaseEntity.ts";
+import type { Entity } from "src/Entity.ts";
+import { getEmInternalApi } from "src/EntityManager.ts";
 import type { Todo } from "src/flush/Todo.ts";
 import { keyToTaggedId } from "src/keys.ts";
 
 export interface IdAssigner {
-  /** Assigns IDs only to inserts that have none; a previously assigned identity must never change. */
+  /** Use {@link assignId} for inserts without IDs. A previously assigned identity must never change. */
   assignNewIds(todos: Record<string, Todo>): Promise<void>;
 }
 
@@ -43,8 +45,7 @@ export class SequenceIdAssigner implements IdAssigner {
       let i = 0;
       Object.values(todos).forEach((todo) => {
         for (const insert of todo.inserts.filter((e) => e.idMaybe === undefined)) {
-          // Use todo.metadata so that all subtypes get their base type's tag
-          getInstanceData(insert).data["id"] = keyToTaggedId(todo.metadata, result[i++]["nextval"]);
+          assignId(todo, insert, result[i++]["nextval"]);
         }
       });
     }
@@ -61,7 +62,7 @@ export class RandomUuidAssigner implements IdAssigner {
     Object.values(todos).forEach((todo) => {
       for (const insert of todo.inserts) {
         if (insert.idTaggedMaybe !== undefined) continue;
-        getInstanceData(insert).data["id"] = keyToTaggedId(todo.metadata, crypto.randomUUID());
+        assignId(todo, insert, crypto.randomUUID());
       }
     });
   }
@@ -95,7 +96,7 @@ export class TestUuidAssigner implements IdAssigner {
           if (insert.idTaggedMaybe !== undefined) continue;
           const id = String(this.nextId[tag]++);
           const uuid = `00000000-0000-0000-${tag}-${id.padStart(12, "0")}`;
-          getInstanceData(insert).data["id"] = keyToTaggedId(todo.metadata, uuid);
+          assignId(todo, insert, uuid);
         }
       }
     });
@@ -104,4 +105,17 @@ export class TestUuidAssigner implements IdAssigner {
   reset() {
     this.nextId = {};
   }
+}
+
+/**
+ * Assign a database ID to a new entity in `todo.inserts` and clear cached visibility decisions.
+ *
+ * Custom ID assigners must use this helper before reading collections that depend on the new ID.
+ * Skip entities that already have an ID.
+ */
+export function assignId(todo: Todo, entity: Entity, id: string | number): void {
+  // Use todo.metadata so that all subtypes get their base type's tag.
+  getInstanceData(entity).data["id"] = keyToTaggedId(todo.metadata, id);
+  // This write bypasses setField, but a plugin can use idMaybe to decide who can see this entity.
+  getEmInternalApi(entity.em).pluginManager.invalidateVisibility();
 }

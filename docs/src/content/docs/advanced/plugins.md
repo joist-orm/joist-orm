@@ -67,8 +67,6 @@ Collections will cache their visibility results for `get`, `getWithDeleted`, and
 entity mutation. On collections created with `canViewEntity`, Joist still calls
 `beforeGetField` on each public read. Registering `beforeGetField` alone does not enable collection filtering.
 Trusted reads bypass `canViewEntity` and follow the usual rules for deleted members.
-During `flush()` or `assignNewIds()`, public reads check each member because Joist can assign IDs
-before the driver returns. Joist discards earlier decisions when either operation ends, even if it fails.
 
 In this example, `revokeReviewAccess()` calls `this.invalidateVisibility()` because the reader loses
 access to reviews without an entity mutation:

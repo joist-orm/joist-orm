@@ -419,6 +419,10 @@ When creating the `PostgresDriver`, you can pass an `IdAssigner` instance, which
 - `RandomUuidAssigner` assigns random UUIDs if you're using UUID columns
 - `TestUuidAssigner` assigns deterministic UUIDs for unit testing
 
+In a custom `IdAssigner`, use `assignId(todo, entity, id)` from `joist-orm` for each insert without an ID.
+This lets `canViewEntity` see the new ID on the next collection read, even before `assignNewIds` returns.
+Writing the ID directly can leave cached visibility decisions stale until the operation finishes.
+
 ### EntityManager
 
 With the global connection pool and `Driver` instance, you can create per-request `EntityManager` instances:

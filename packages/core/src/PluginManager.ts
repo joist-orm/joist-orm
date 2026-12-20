@@ -195,8 +195,6 @@ export interface Plugin extends PluginMethods {}
 export class PluginManager implements Required<PluginMethods> {
   #plugins = new Set<Plugin>();
   readonly #pluginsByCallback: Partial<Record<keyof Plugin, Plugin[]>> = {};
-  #visibilityVersion = 0;
-  #activeWrites = 0;
   /**
    * Which hooks a cold field read must consider, as `hasBeforeGetField | hasCanViewEntity` bits.
    *
@@ -214,29 +212,9 @@ export class PluginManager implements Required<PluginMethods> {
     return this.#pluginsByCallback[method] !== undefined;
   }
 
-  /** Makes this EM's collections recheck visibility without clearing their underlying calculations. */
+  /** Clear collection snapshots when a visibility decision can change without a normal field write. */
   invalidateVisibility(): void {
-    this.#visibilityVersion++;
-  }
-
-  /**
-   * Identifies reusable visibility decisions.
-   *
-   * Returns `undefined` during writes so collections recheck visibility as the driver assigns IDs.
-   */
-  get visibilityVersion(): number | undefined {
-    return this.#activeWrites === 0 ? this.#visibilityVersion : undefined;
-  }
-
-  /** Suspend reuse until all writes finish. A flush hook can start an ID assignment before the flush ends. */
-  beginWrite(): void {
-    this.#activeWrites++;
-  }
-
-  /** Discard pre-write decisions even when a driver fails after assigning IDs. */
-  endWrite(): void {
-    this.#activeWrites--;
-    this.invalidateVisibility();
+    if (this.hasHook("canViewEntity")) getEmInternalApi(this.em).isLoadedCache.resetOnUntrackedChange();
   }
 
   /**
@@ -253,8 +231,7 @@ export class PluginManager implements Required<PluginMethods> {
     plugin[emsSymbol].push(new WeakRef(this.em));
     for (const method of syncPluginMethods) {
       if (method in plugin) {
-        // A new plugin can hide members even if all existing plugins approved them.
-        if (method === "canViewEntity") this.invalidateVisibility();
+        if (method === "canViewEntity") this.onVisibilityHook();
         (this.#pluginsByCallback[method] ??= []).push(plugin);
         // As a performance optimization, we only create the actual implementation for each method on the plugin manager
         // once we have at least one plugin using that method. This is to make it so any unused plugin methods are
@@ -267,7 +244,6 @@ export class PluginManager implements Required<PluginMethods> {
               }
               return true;
             };
-            this.onVisibilityHook();
           } else if (method === "canReadField") {
             // Like `canViewEntity`, every plugin must grant the read
             this.canReadField = function (entity, field) {

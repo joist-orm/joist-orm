@@ -22,7 +22,7 @@ export function filterVisible<U extends Entity>(entity: Entity, field: string, v
   return plugins && value && !plugins.canViewEntity(value) ? undefined : value;
 }
 
-type VisibleSnapshot<U> = { source: readonly U[]; version: number; visible: U[] };
+type VisibleSnapshot<U> = { source: readonly U[]; visible: U[] };
 
 /** Shares visible members between loads and getters with the same deletion policy. */
 export class CollectionVisibility<U extends Entity> {
@@ -41,20 +41,15 @@ export class CollectionVisibility<U extends Entity> {
     // Trusted callers and EMs without canViewEntity can use the complete source.
     // A reactive collection may have only a beforeGetField hook.
     if (!plugins) return source as U[];
-    const version = plugins.visibilityVersion;
-    // During flush or standalone ID assignment, a decision can change while the driver is still writing.
-    if (version === undefined) return filterMembers(plugins, source);
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
-    // A reload can replace the source array without changing permissions. A plugin can revoke access
-    // without replacing the array. I.e. if version changes from 3 to 4, recheck the same books.
-    if (cached?.source === source && cached.version === version) return cached.visible;
+    // A reload can replace the source array without changing permissions.
+    if (cached?.source === source) return cached.visible;
 
     // Remember all-visible results too, so a second read skips the scan.
-    const snapshot = { source, version, visible: filterMembers(plugins, source) };
+    const snapshot = { source, visible: filterMembers(plugins, source) };
     if (withDeleted) this.#getWithDeleted = snapshot;
     else this.#get = snapshot;
-    // Editing an already dirty field can change visibility without changing the version.
-    // Clear this snapshot on edits even if a pending load still holds the same source.
+    // A pending load can still hold the same source array after a field edit changes visibility.
     getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
     return snapshot.visible;
   }

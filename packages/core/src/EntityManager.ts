@@ -413,6 +413,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     this.#preloader = opts.preloadPlugin ?? (opts.em ? opts.em.#preloader : this.driver.defaultPlugins.preloadPlugin);
 
     const pluginManager = new PluginManager(this, () => {
+      // A second plugin can hide previously visible members.
+      if (this.#hasVisibilityHook) {
+        this.#isLoadedCache.resetOnUntrackedChange();
+        return;
+      }
       this.#hasVisibilityHook = true;
       // Reads warmed before the hook was installed were never checked by it.
       for (const entity of this.#entitiesArray) resetReadFields(entity);
@@ -501,7 +506,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         em.#maybePendingFlushEntities.add(entity as Entity);
         // A policy can depend on isDirtyEntity. A beforeSetField hook can reject a write
         // after Joist marks the field dirty but before setField resets the collection caches.
-        if (em.#hasVisibilityHook) pluginManager.invalidateVisibility();
+        pluginManager.invalidateVisibility();
       },
 
       unmarkMaybePending(entity: EntityW): void {
@@ -2104,12 +2109,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     let pendingEntities = this.#entitiesArray.filter((e) => e.isNewEntity && !e.isDeletedEntity && !e.idTaggedMaybe);
     await this.getLoader<Entity, Entity>("assign-new-ids", "global", async (entities) => {
       const todos = createTodos(entities);
-      const { pluginManager } = this.__api;
-      pluginManager.beginWrite();
       try {
         await this.driver.assignNewIds(this, todos);
       } finally {
-        pluginManager.endWrite();
+        // A custom driver can write IDs directly, even if it later fails.
+        this.__api.pluginManager.invalidateVisibility();
       }
       for (const e of entities) this.#entitiesById.set(e.idTagged, e);
       return entities;
@@ -2167,9 +2171,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     const { skipValidation = false, dryRun = false } = flushOptions;
 
-    const { pluginManager } = this.__api;
     this.#fl.startLock();
-    pluginManager.beginWrite();
     const validateOnly = dryRun === "validate";
     if (validateOnly) this.#hasRunPreWriteValidation = true;
 
@@ -2294,6 +2296,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           return !createThenDelete;
         });
       };
+
+      const { pluginManager } = getEmInternalApi(this);
 
       const runValidation = async (
         entityTodos: Record<string, Todo>,
@@ -2574,7 +2578,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       throw e;
     } finally {
       this.#rm.clearSuppressedTypeErrors();
-      pluginManager.endWrite();
+      // Flush can change IDs and dirty flags without going through setField.
+      this.__api.pluginManager.invalidateVisibility();
       this.#fl.releaseLock();
       resetFactoryCreated();
     }

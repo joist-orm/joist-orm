@@ -2,8 +2,10 @@ import {
   type Entity,
   type LoadedCollection,
   Plugin,
+  assignId,
   getEmInternalApi,
   getField,
+  getInstanceData,
   isFieldSet,
   isInTrustedContext,
   runInTrustedContext,
@@ -815,10 +817,7 @@ describe("EntityManager.visibility", () => {
       const em = newEntityManager();
       let visibleDuringInsert: readonly ParentItem[] | undefined;
       em.addPlugin(
-        new (class extends Plugin {
-          canViewEntity(entity: Entity): boolean {
-            return !(entity instanceof ParentItem) || !entity.idMaybe;
-          }
+        new (class extends HideAssignedItems {
           afterValidate(): void {
             // The reader sees the item just before the driver assigns its ID.
             runInUntrustedContext(() => group.parentItems.get);
@@ -936,13 +935,7 @@ describe("EntityManager.visibility", () => {
     it("rechecks visibility while the driver assigns IDs outside flush", async () => {
       // Given a reader who has seen an item without an ID
       const em = newEntityManager();
-      em.addPlugin(
-        new (class extends Plugin {
-          canViewEntity(entity: Entity): boolean {
-            return !(entity instanceof ParentItem) || !entity.idMaybe;
-          }
-        })(),
-      );
+      em.addPlugin(new HideAssignedItems());
       const group = newParentGroup(em, { parentItems: [{}] });
       void group.parentItems.get;
       // When the reader checks the group after the driver assigns the IDs but before it returns
@@ -1088,8 +1081,62 @@ describe("EntityManager.visibility", () => {
       // Then Ann's image reference already points to the portrait, so the reader loses access
       expect(ann.books.get).toHaveLength(0);
     });
+
+    it("rechecks visibility if a custom ID assigner fails after writing an ID", async () => {
+      // Given a reader who can see items only until Joist assigns their IDs
+      const em = newEntityManager();
+      em.addPlugin(new HideAssignedItems());
+      // And the reader has seen the new item
+      const group = newParentGroup(em, { parentItems: [{}] });
+      const [item] = group.parentItems.get;
+      // And a custom assigner writes the item's ID directly before failing on the group
+      em.driver = new PostgresDriver(pool, {
+        idAssigner: {
+          async assignNewIds() {
+            getInstanceData(item).data.id = "pi:1";
+            throw new Error("Failed to assign the group ID");
+          },
+        },
+      });
+      // When the batch finishes, loadMany returns the failure as a result and the item keeps its ID
+      await em.assignNewIds();
+      // Then the reader can no longer see the item
+      expect(group.parentItems.get).toHaveLength(0);
+    });
+
+    it("rechecks visibility immediately when a custom assigner uses assignId", async () => {
+      // Given a reader who can see items only until they have IDs
+      const em = newEntityManager();
+      em.addPlugin(new HideAssignedItems());
+      // And the reader has already seen the group's new item
+      const group = newParentGroup(em, { parentItems: [{}] });
+      expect(group.parentItems.get).toHaveLength(1);
+      // And the assigner reads the collection before returning to the EM
+      let visible: readonly ParentItem[] | undefined;
+      em.driver = new PostgresDriver(pool, {
+        idAssigner: {
+          async assignNewIds(todos) {
+            for (const todo of Object.values(todos)) {
+              for (const entity of todo.inserts) assignId(todo, entity, 1);
+            }
+            visible = group.parentItems.get;
+          },
+        },
+      });
+      // When Joist assigns IDs to the group and item
+      await em.assignNewIds();
+      // Then the item was already hidden inside the assigner
+      expect(visible).toEqual([]);
+    });
   });
 });
+
+/** Make ID assignment observable without changing collection membership. */
+class HideAssignedItems extends Plugin {
+  canViewEntity(entity: Entity): boolean {
+    return !(entity instanceof ParentItem) || !entity.idMaybe;
+  }
+}
 
 /** Models a plugin-maintained synchronous decision and later policy changes. */
 class VisibilityPlugin extends Plugin {

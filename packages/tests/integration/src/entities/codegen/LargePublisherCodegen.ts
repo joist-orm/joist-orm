@@ -201,11 +201,11 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4096) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 4096) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get sharedColumn(): string | undefined {
-    return (this.__readFields & 1048576) !== 0 ? this.__data.data.sharedColumn : getField(this, "sharedColumn");
+    return (this.__readFields & 1048576) !== 0 ? this.__values.sharedColumn : getField(this, "sharedColumn");
   }
 
   set sharedColumn(sharedColumn: string | undefined) {
@@ -213,7 +213,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get country(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.country : getField(this, "country");
+    return (this.__readFields & 32) !== 0 ? this.__values.country : getField(this, "country");
   }
 
   set country(country: string | undefined) {
@@ -221,7 +221,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get rating(): number {
-    return (this.__readFields & 262144) !== 0 ? this.__data.data.rating : getField(this, "rating");
+    return (this.__readFields & 262144) !== 0 ? this.__values.rating : getField(this, "rating");
   }
 
   set rating(rating: number) {

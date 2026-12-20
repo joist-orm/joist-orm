@@ -12,14 +12,11 @@ import {
   maybeResolveReferenceToId,
   normalizeTaggedId,
 } from "src/index.ts";
-import type { InstanceData } from "src/InstanceData.ts";
+import { type InstanceData, readWordName, stateOf } from "src/InstanceData.ts";
 import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
 import { maybeRequireTemporal } from "src/serde/temporal.ts";
 import { isInTrustedContext } from "src/trusted.ts";
 import { fail } from "src/utils.ts";
-
-type ReadWordName = "__readFields" | `__readFields${number}`;
-type EntityReadWords = Entity & Record<ReadWordName, number>;
 
 /**
  * Returns the current value of `fieldName`, marking the entity for read locking if the field is configured.
@@ -416,8 +413,11 @@ function runFieldReadHooks(
     plugins.beforeGetField(entity, fieldName);
     return true;
   } catch (error) {
-    // A reentrant ID getter may have cached a conversion before the outer hook failed.
-    if (fieldName === "id") instanceData.idCache = undefined;
+    const state = stateOf(entity);
+    // A reentrant ID getter may have cached a conversion before the outer hook failed, so clear it.
+    // Tagged-id entity types have no `__untaggedId` field, and adding one here would give that one
+    // entity a different shape from the rest of its type.
+    if (fieldName === "id" && state.__untaggedId !== undefined) state.__untaggedId = undefined;
     throw error;
   } finally {
     endActiveRead(instanceData, index);
@@ -462,17 +462,12 @@ function markReadField(entity: Entity, instanceData: InstanceData, index: number
 
 /** Reads the same warm-read words used by generated getters. */
 function getFieldReadWord(entity: Entity, word: number): number {
-  return (entity as EntityReadWords)[readWordName(word)];
+  return stateOf(entity)[readWordName(word)];
 }
 
 /** Updates a warm-read word without exposing an entity API. */
 function setFieldReadWord(entity: Entity, word: number, value: number): void {
-  (entity as EntityReadWords)[readWordName(word)] = value;
-}
-
-/** Matches the literal names emitted by codegen; only shared reads construct a word name. */
-function readWordName(word: number): ReadWordName {
-  return word === 0 ? "__readFields" : `__readFields${word}`;
+  stateOf(entity)[readWordName(word)] = value;
 }
 
 /** Marks that the field's read hooks are running; returns false if they already were. */

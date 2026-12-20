@@ -4,7 +4,133 @@ import { type EntityMetadata } from "src/EntityMetadata.ts";
 import { type RowData, emptyRowData } from "src/RowData.ts";
 import { hasAnyKey } from "src/utils.ts";
 
-/** The `#orm` metadata field we track on each instance. */
+/**
+ * The key of each entity's `InstanceData`.
+ *
+ * The entity's other internal fields have plain `__` names, but an `InstanceData` points at the
+ * EntityManager and the metadata, and using a symbol key hides them from `Object.keys(entity)`,
+ * `for...in`, and `structuredClone`, i.e. from code that copies or logs an entity key by key.
+ *
+ * Jest's `toEqual` still walks symbol keys, and from an `InstanceData` it reaches the whole
+ * EntityManager. Tests must install `areEntitiesEqual`, so that `toEqual` compares entities by
+ * identity instead.
+ */
+export const instanceDataKey: unique symbol = Symbol("instanceData");
+
+/**
+ * The ORM's state that lives directly on each entity; see `InstanceData` for why each field is here.
+ *
+ * `BaseEntity` declares the same fields as `protected`, for generated getters. The ORM's own code
+ * reads them through this type; see `stateOf`.
+ */
+export interface EntityState extends Record<ReadWordName, number> {
+  /** The domain-value of fields, lazily converted (if needed) on read from the database columns. */
+  readonly __values: Record<string, any>;
+  /** A bag for our lazy-initialized relations, allocated on first relation access. */
+  __relations: Record<any, any> | undefined;
+  /**
+   * Packs new/deleted operations, touch state, and pre-write hook state into one slot.
+   *
+   * - Bits 0-1 hold the new `Operation`, where 0 means the entity was loaded, i.e. not new.
+   * - Bits 2-3 hold the deleted `Operation`, where 0 means the entity is not deleted:
+   *   - `Pending` means we've been marked for deletion via `em.delete` but not issued a `DELETE`
+   *   - `Flushed` means we've flushed a `DELETE` but `em.flush` hasn't fully completed yet, likely due
+   *     to AsyncReactiveField calcs
+   *   - `Complete` means we've been flushed and `em.flush` has completed
+   * - Bits 4-6 hold `isTouched`, `beforeCreateRan`, and `flushHooksCurrent`.
+   *
+   * `InstanceData` reads and writes these bits with masks, i.e. `0b11` for the new bits and `0b1100`
+   * for the deleted bits.
+   */
+  __flags: number;
+  readonly [instanceDataKey]: InstanceData;
+  /**
+   * Caches the entity's number/untagged id, so the `id` getter converts the tagged id only once.
+   *
+   * An assigned id never changes, so the cache never goes stale.
+   *
+   * Only entity types without tagged ids have this field.
+   */
+  __untaggedId?: string | number | undefined;
+}
+
+/** Returns whether `fieldName` is one of the `EntityState` fields, i.e. `__values` or `__readFields1`. */
+export function isEntityStateField(fieldName: string): boolean {
+  return entityStateFields.has(fieldName) || fieldName.startsWith("__readFields");
+}
+
+/** Returns `entity` typed as the ORM state that lives on it. */
+export function stateOf(entity: Entity): EntityState {
+  return entity as unknown as EntityState;
+}
+
+export type ReadWordName = "__readFields" | `__readFields${number}`;
+
+/**
+ * Returns the name of an entity's `word`-th first-read word, i.e. `__readFields` and then `__readFields1`.
+ *
+ * Generated getters use these names as literals. Only shared code, i.e. `getField` and the
+ * `BaseEntity` constructor, builds a name.
+ */
+export function readWordName(word: number): ReadWordName {
+  return word === 0 ? "__readFields" : `__readFields${word}`;
+}
+
+/**
+ * Returns whether `entity` is deleted, the same as `entity.isDeletedEntity`.
+ *
+ * ORM code that runs for every read, i.e. `book.author.get`, should call this instead of the getter,
+ * because that code checks entities of every type, and V8 can't specialize a read for that many
+ * types. A plain field read is then several times faster than a call to the getter.
+ */
+export function isDeleted(entity: Entity): boolean {
+  // `0b1100` masks the deleted bits; see `EntityState.__flags`
+  return (stateOf(entity).__flags & 0b1100) !== 0;
+}
+
+/**
+ * Holds the internal state that is the same for every entity type, i.e. the EntityManager and the
+ * database row.
+ *
+ * In effect this is the fields of our base class. They live in a separate object because V8 optimizes
+ * them better there; see 2.
+ *
+ * An entity's state lives in three places:
+ *
+ * 1. On the entity itself (see `EntityState`), when the state is specific to the entity's type: the
+ *    values of its fields in `__values`, its relations in `__relations`, and one bit per field in the
+ *    `__readFields` words. Code that is also specific to that type reads them, i.e. the generated
+ *    `book.title` getter, so V8 specializes those reads.
+ *
+ *    Being on the entity also keeps these reads in one place in memory. A traversal of many entities
+ *    spends most of its time waiting on memory, so a repeat read of `book.title` or `book.author.get`
+ *    should stay within the entity's first cache line and never visit this object.
+ *
+ *    Fields that only some entity types have are also there, i.e. `__untaggedId` on types without
+ *    tagged ids.
+ *
+ * 2. In this `InstanceData`, when the state is the same for every entity type and only the ORM's
+ *    shared code reads it: `getField`'s first read of a field, hydration, and `em.flush`. That code
+ *    handles entities of every type, and V8 can't specialize a field read for that many types, so
+ *    each read from an entity is slow there. Every `InstanceData` has the same fields, so these reads
+ *    are fast after one hop from the entity.
+ *
+ *    Keep this class to one shape: assign every field in the constructor, for every entity type.
+ *
+ * 3. In the lazily-allocated `WriteState`, when only a new, mutated, or flushing entity uses the
+ *    state. We very commonly load many entities to read and never mutate them, and those entities
+ *    never allocate a `WriteState`.
+ *
+ * When adding a field, ask these questions in order:
+ *
+ * - Is it specific to the entity's type, or does a read that does no loading use it? Put it on the entity.
+ * - Does only a new, mutated, or flushing entity use it? Put it in `WriteState`.
+ * - Otherwise, put it here.
+ *
+ * The one exception is `__flags`. It is the same for every entity type, but `book.author.get` checks
+ * its deleted bits on every read, so it is on the entity. The new, touched, and hook bits share its
+ * slot, because a second number here would cost every entity 8 bytes.
+ */
 export class InstanceData {
   /** The entity this instance data belongs to. */
   readonly entity: Entity;
@@ -12,14 +138,16 @@ export class InstanceData {
   readonly em: EntityManager;
   /** A pointer to our entity type's metadata. */
   readonly metadata: EntityMetadata;
-  /** A bag for our lazy-initialized relations, allocated on first relation access. */
-  relations: Record<any, any> | undefined = undefined;
   /** The as-loaded database row, i.e. our `rowIndex`-th row within our query's `RowData` result. */
   rowData: RowData = emptyRowData;
   /** Our row's index within `rowData`; see {@link RowData}. */
   rowIndex: number = 0;
-  /** The domain-value of fields, lazily converted (if needed) on read from the database columns. */
-  data: Record<string, any>;
+  /**
+   * The entity's `__values` bag; see `EntityState.__values`.
+   *
+   * We keep our own pointer so that `getField` and `setField` reach it without another read from the entity.
+   */
+  readonly data: Record<string, any>;
   /**
    * The fields a trusted caller has read, as one bit per field read index.
    *
@@ -39,77 +167,68 @@ export class InstanceData {
   activeReadFields: number = 0;
   /** The bits for field read indexes 32 and above; allocated only when such a field is read. */
   activeReadFieldsExtra: number[] | undefined = undefined;
-  /** Number/untagged ID conversions are cached once; assigned entity IDs never change. */
-  idCache: string | number | undefined = undefined;
-  /** A bag to keep the original values, allocated on first mutation (most entities are never mutated). */
-  #originalData: Record<any, any> | undefined = undefined;
-  /** Reference values that were set during this unit of work, allocated on first m2o/poly change. */
-  #referenceHistory: Record<string, any[]> | undefined = undefined;
-  /** A bag to keep the flushed-to-database values, only for AsyncReactiveField reactivity. */
-  flushedData: Record<any, any> | undefined;
-  /**
-   * Packs new/deleted operations, touch state, and pre-write hook state into one slot.
-   *
-   * - Bits 0-1 hold the new `Operation`, where 0 means the entity was loaded, i.e. not new.
-   * - Bits 2-3 hold the deleted `Operation`, where 0 means the entity is not deleted:
-   *   - `Pending` means we've been marked for deletion via `em.delete` but not issued a `DELETE`
-   *   - `Flushed` means we've flushed a `DELETE` but `em.flush` hasn't fully completed yet, likely due to AsyncReactiveField calcs
-   *   - `Complete` means we've been flushed and `em.flush` has completed
-   * - Bits 4-6 hold `isTouched`, `beforeCreateRan`, and `flushHooksCurrent`.
-   *
-   * We read and write these bits inline, instead of through `get #new`/`get #deleted` private
-   * accessors, because V8 doesn't inline private accessors, and `isDeletedEntity` is called
-   * on every `book.author.get`.
-   */
-  #flags: number = 0;
-  /** Assigned at creation and never changed or persisted. */
-  clientId: string | undefined;
+  /** The state of an entity that is new, mutated, or flushing; allocated on the first such change. */
+  #writes: WriteState | undefined = undefined;
   /** The zero-based order this entity was registered with its EntityManager. */
   entityIndex: number = -1;
 
   /** Whether our entity should flush regardless of any other changes. */
   get isTouched(): boolean {
-    return (this.#flags & 0b10000) !== 0;
+    return (stateOf(this.entity).__flags & 0b10000) !== 0;
   }
 
   set isTouched(value: boolean) {
-    this.#flags = value ? this.#flags | 0b10000 : this.#flags & ~0b10000;
+    stateOf(this.entity).__flags = value
+      ? stateOf(this.entity).__flags | 0b10000
+      : stateOf(this.entity).__flags & ~0b10000;
   }
 
   /** A validate-only flush can finish beforeCreate while the INSERT is still pending. */
   get beforeCreateRan(): boolean {
-    return (this.#flags & 0b100000) !== 0;
+    return (stateOf(this.entity).__flags & 0b100000) !== 0;
   }
 
   markBeforeCreateRan(): void {
-    this.#flags |= 0b100000;
+    stateOf(this.entity).__flags |= 0b100000;
   }
 
   /** Whether pre-write validation already ran this entity's update/flush hooks for its current changes. */
   get flushHooksCurrent(): boolean {
-    return (this.#flags & 0b1000000) !== 0;
+    return (stateOf(this.entity).__flags & 0b1000000) !== 0;
   }
 
   set flushHooksCurrent(value: boolean) {
-    this.#flags = value ? this.#flags | 0b1000000 : this.#flags & ~0b1000000;
+    stateOf(this.entity).__flags = value
+      ? stateOf(this.entity).__flags | 0b1000000
+      : stateOf(this.entity).__flags & ~0b1000000;
   }
 
-  /** Creates the `#orm` field. */
-  constructor(em: EntityManager, entity: Entity, metadata: EntityMetadata, isNew: boolean) {
+  /** Creates the `InstanceData` for `entity`, whose `__values` bag is `data`. */
+  constructor(em: EntityManager, entity: Entity, metadata: EntityMetadata, data: Record<string, any>, isNew: boolean) {
     this.entity = entity;
     this.em = em;
     this.metadata = metadata;
+    this.data = data;
     if (isNew) {
-      // Inline setting the new bits to `Pending` because v8 doesn't inline private accessors
-      this.#flags = (this.#flags & ~0b11) | Operation.Pending;
-      this.data = {};
-      this.flushedData = undefined;
+      // The `BaseEntity` constructor already set `__flags` to 0, so we assign the new bits without
+      // masking. Loaded entities keep the new bits as 0.
+      stateOf(entity).__flags = Operation.Pending;
       if (em) this.markMaybePending();
-    } else {
-      // Loaded entities leave the new bits as 0
-      this.data = {};
-      this.flushedData = undefined;
     }
+  }
+
+  /** See `WriteState.flushedData`. */
+  get flushedData(): Record<any, any> | undefined {
+    return this.#writes?.flushedData;
+  }
+
+  /** See `WriteState.clientId`. */
+  get clientId(): string | undefined {
+    return this.#writes?.clientId;
+  }
+
+  set clientId(value: string | undefined) {
+    (this.#writes ??= new WriteState()).clientId = value;
   }
 
   /**
@@ -129,63 +248,57 @@ export class InstanceData {
 
   /** If `em.flush` has detected a dirty RQF, reset our internal dirty state, w/o reseting our external-dirty state. */
   resetForRqfLoop() {
-    this.flushedData = {};
-    // Inline moving the new & deleted bits from `Pending` to `Flushed` because v8 doesn't inline private accessors
-    if ((this.#flags & 0b11) === Operation.Pending) {
-      this.#flags = (this.#flags & ~0b11) | Operation.Flushed;
+    (this.#writes ??= new WriteState()).flushedData = {};
+    // Move the new & deleted bits from `Pending` to `Flushed`
+    if ((stateOf(this.entity).__flags & 0b11) === Operation.Pending) {
+      stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b11) | Operation.Flushed;
     }
-    if (((this.#flags >> 2) & 0b11) === Operation.Pending) {
-      this.#flags = (this.#flags & ~0b1100) | (Operation.Flushed << 2);
+    if (((stateOf(this.entity).__flags >> 2) & 0b11) === Operation.Pending) {
+      stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Flushed << 2);
     }
   }
 
   resetAfterFlushed() {
-    this.#originalData = undefined;
-    this.#referenceHistory = undefined;
-    this.flushedData = undefined;
+    if (this.#writes !== undefined) {
+      this.#writes.originalData = undefined;
+      this.#writes.referenceHistory = undefined;
+      this.#writes.flushedData = undefined;
+    }
     this.isTouched = false;
     this.flushHooksCurrent = false;
-    // Inline moving the new & deleted bits from `Pending`/`Flushed` to `Complete` because v8 doesn't inline private accessors
-    const newOp = this.#flags & 0b11;
+    // Move the new & deleted bits from `Pending`/`Flushed` to `Complete`
+    const newOp = stateOf(this.entity).__flags & 0b11;
     if (newOp === Operation.Pending || newOp === Operation.Flushed) {
-      this.#flags = (this.#flags & ~0b11) | Operation.Complete;
+      stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b11) | Operation.Complete;
     }
-    const deletedOp = (this.#flags >> 2) & 0b11;
+    const deletedOp = (stateOf(this.entity).__flags >> 2) & 0b11;
     if (deletedOp === Operation.Pending || deletedOp === Operation.Flushed) {
-      this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
+      stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Complete << 2);
     }
     this.unmarkMaybePending();
   }
 
   /** Our public-facing `isNewEntity`. */
   get isNewEntity(): boolean {
-    // Inline reading the new bits because v8 doesn't inline private accessors
-    const newOp = this.#flags & 0b11;
+    const newOp = stateOf(this.entity).__flags & 0b11;
     // 0 means the entity was loaded, and `Complete` means it was new but has been flushed
     return newOp !== 0 && newOp !== Operation.Complete;
   }
 
-  /** Our public-facing `isDeletedEntity`. */
-  get isDeletedEntity(): boolean {
-    // Inline reading the deleted bits because v8 doesn't inline private accessors
-    return (this.#flags & 0b1100) !== 0;
-  }
-
   /** The original values of mutated fields; a shared empty object until the entity is actually mutated. */
   get originalData(): Record<any, any> {
-    return this.#originalData ?? emptyObject;
+    return this.#writes?.originalData ?? emptyObject;
   }
 
   /** Our public-facing `isDirtyEntity`. */
   get isDirtyEntity(): boolean {
-    return hasAnyKey(this.#originalData);
+    return hasAnyKey(this.#writes?.originalData);
   }
 
   /** This is our internal "is pending flush", which is aware of RQF micro-flush loops. */
   get pendingOperation(): "insert" | "update" | "delete" | "none" | "created-then-deleted" {
-    // Inline reading the new & deleted bits because v8 doesn't inline private accessors
-    const newOp = this.#flags & 0b11;
-    const deletedOp = (this.#flags >> 2) & 0b11;
+    const newOp = stateOf(this.entity).__flags & 0b11;
+    const deletedOp = (stateOf(this.entity).__flags >> 2) & 0b11;
     if (deletedOp !== 0) {
       // Mark entities that were created and them immediately `em.delete`-d; granted this is
       // probably rare, but we shouldn't run hooks or have the driver try and delete these.
@@ -199,10 +312,10 @@ export class InstanceData {
     } else if (newOp === Operation.Pending) {
       // Per ^, if `newOp === Flushed`, we fall through to check if micro-flush UPDATEs are required
       return "insert";
-    } else if (this.flushedData) {
-      return hasAnyKey(this.flushedData) ? "update" : "none";
+    } else if (this.#writes?.flushedData) {
+      return hasAnyKey(this.#writes.flushedData) ? "update" : "none";
     } else {
-      return this.isTouched || hasAnyKey(this.#originalData) ? "update" : "none";
+      return this.isTouched || hasAnyKey(this.#writes?.originalData) ? "update" : "none";
     }
   }
 
@@ -212,22 +325,21 @@ export class InstanceData {
 
   /** The changed-fields bag (flushedData during RQF loops, else originalData) without allocating a keys array. */
   get changedData(): Record<any, any> {
-    return this.flushedData ?? this.#originalData ?? emptyObject;
+    return this.#writes?.flushedData ?? this.#writes?.originalData ?? emptyObject;
   }
 
   /** Called when an `em.load` tries to find the entity and it's just gone from the db. */
   markDeletedBecauseNotFound(): void {
-    // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
-    this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
+    // Set the deleted bits to `Complete`
+    stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Complete << 2);
     getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
   markDeleted(): boolean {
-    // Inline checking the deleted bits are unset because v8 doesn't inline private accessors
-    if ((this.#flags & 0b1100) === 0) {
-      // Inline setting the deleted bits to `Pending` because v8 doesn't inline private accessors
-      this.#flags = (this.#flags & ~0b1100) | (Operation.Pending << 2);
+    if ((stateOf(this.entity).__flags & 0b1100) === 0) {
+      // Set the deleted bits to `Pending`
+      stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Pending << 2);
       getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
       this.markMaybePending();
       return true;
@@ -237,8 +349,8 @@ export class InstanceData {
 
   fixupCreatedThenDeleted(): void {
     // Ideally we could do this via `resetAfterFlushed`?
-    // Inline setting the deleted bits to `Complete` because v8 doesn't inline private accessors
-    this.#flags = (this.#flags & ~0b1100) | (Operation.Complete << 2);
+    // Set the deleted bits to `Complete`
+    stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Complete << 2);
     this.unmarkMaybePending();
   }
 
@@ -251,13 +363,13 @@ export class InstanceData {
 
   /** Marks a field as dirty with its pre-mutation value. */
   markFieldDirty(fieldName: string, value: any): void {
-    (this.#originalData ??= {})[fieldName] = value;
+    ((this.#writes ??= new WriteState()).originalData ??= {})[fieldName] = value;
     this.markMaybePending();
   }
 
   /** Marks a reverted field as clean again. */
   markFieldClean(fieldName: string): void {
-    if (this.#originalData) delete this.#originalData[fieldName];
+    if (this.#writes?.originalData) delete this.#writes.originalData[fieldName];
     this.markMaybePending();
   }
 
@@ -274,18 +386,17 @@ export class InstanceData {
   /** Remembers a reference value that may need to be reverse-walked later. */
   rememberReferenceValue(fieldName: string, value: any): void {
     if (value === undefined) return;
-    const values = ((this.#referenceHistory ??= {})[fieldName] ??= []);
+    const values = (((this.#writes ??= new WriteState()).referenceHistory ??= {})[fieldName] ??= []);
     if (!values.includes(value)) values.push(value);
   }
 
   /** Returns reference values that may need to be reverse-walked later. */
   getReferenceHistory(fieldName: string): readonly any[] {
-    return this.#referenceHistory?.[fieldName] ?? emptyArray;
+    return this.#writes?.referenceHistory?.[fieldName] ?? emptyArray;
   }
 
   get isDeletedAndFlushed(): boolean {
-    // Inline reading the deleted bits because v8 doesn't inline private accessors
-    return (this.#flags & 0b1100) === Operation.Complete << 2;
+    return (stateOf(this.entity).__flags & 0b1100) === Operation.Complete << 2;
   }
 
   /**
@@ -301,10 +412,26 @@ export class InstanceData {
    * created it, so we can set the OneToManyCollection to loaded.
    */
   get isOrWasNew(): boolean {
-    // Inline reading the new bits because v8 doesn't inline private accessors.
-    // After a flush, they will be left as `Complete`, so any non-zero value means new or was new.
-    return (this.#flags & 0b11) !== 0;
+    // After a flush, the new bits will be left as `Complete`, so any non-zero value means new or was new.
+    return (stateOf(this.entity).__flags & 0b11) !== 0;
   }
+}
+
+/** The state that only new, mutated, or flushing entities use; see `InstanceData` for why it is separate. */
+class WriteState {
+  /** A bag to keep the original values, allocated on first mutation (most entities are never mutated). */
+  originalData: Record<any, any> | undefined = undefined;
+  /** Reference values that were set during this unit of work, allocated on first m2o/poly change. */
+  referenceHistory: Record<string, any[]> | undefined = undefined;
+  /** A bag to keep the flushed-to-database values, only for AsyncReactiveField reactivity. */
+  flushedData: Record<any, any> | undefined = undefined;
+  /**
+   * `em.create` assigns each new entity a client id, and `em.fork` copies it to that entity's copy.
+   *
+   * A client id never changes, and Joist never writes it to the database, so entities loaded from the
+   * database have none.
+   */
+  clientId: string | undefined = undefined;
 }
 
 /** An enum to track our insert/delete state progression. */
@@ -319,3 +446,6 @@ const emptyObject: Record<any, any> = Object.freeze({});
 
 /** A shared frozen array for fields with no remembered reference values. */
 const emptyArray: readonly any[] = Object.freeze([]);
+
+/** The `EntityState` fields with fixed names; `isEntityStateField` matches the numbered read words by prefix. */
+const entityStateFields = new Set(["__values", "__relations", "__flags", "__untaggedId"]);

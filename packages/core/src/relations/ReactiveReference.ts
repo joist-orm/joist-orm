@@ -9,7 +9,6 @@ import {
   ensureNotDeleted,
   fail,
   getEmInternalApi,
-  getInstanceData,
   getMetadata,
   isEntity,
   isLoaded,
@@ -17,6 +16,7 @@ import {
   sameEntity,
   toIdOf,
 } from "src/index.ts";
+import { stateOf } from "src/InstanceData.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
@@ -146,7 +146,7 @@ export class ReactiveReferenceImpl<
     }
     // If the property transformer is not enabled, then the RR will not be in the relations map because they are
     // defined in the implementation file and not the codegen file.  So we should insert ourselves regardless.
-    (getInstanceData(entity).relations ??= {})[field.fieldName] = this;
+    (stateOf(entity).__relations ??= {})[field.fieldName] = this;
   }
 
   /**

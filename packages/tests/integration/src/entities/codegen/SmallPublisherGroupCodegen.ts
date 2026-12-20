@@ -148,11 +148,11 @@ export abstract class SmallPublisherGroupCodegen extends PublisherGroup implemen
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get smallName(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.smallName : getField(this, "smallName");
+    return (this.__readFields & 32) !== 0 ? this.__values.smallName : getField(this, "smallName");
   }
 
   set smallName(smallName: string | undefined) {

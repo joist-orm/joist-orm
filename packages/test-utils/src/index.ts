@@ -52,9 +52,10 @@ declare module "vitest" {
  * ```
  *
  * This is necessary because Jest's `expect` uses deep equality for instances
- * of classes, but the `__data` key marked as non-enumerable, and all properties
- * made lazy and defined as getters on the prototype, there are no keys on the
- * individual objects left for Jest to see & realize "these are different".
+ * of classes. An entity's only own keys hold the ORM's internal state, i.e.
+ * `__relations`, because all domain properties are getters on the prototype.
+ * Without this tester, Jest would walk that state, which reaches the whole
+ * EntityManager, instead of comparing the two entities' identities.
  */
 export function areEntitiesEqual(a: unknown, b: unknown) {
   if (a instanceof BaseEntity && b instanceof BaseEntity) {

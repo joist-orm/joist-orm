@@ -205,19 +205,19 @@ export abstract class BookAdvanceCodegen extends BaseEntity<EntityManager, strin
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   get status(): AdvanceStatus {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.status : getField(this, "status");
+    return (this.__readFields & 16) !== 0 ? this.__values.status : getField(this, "status");
   }
 
   get statusDetails(): AdvanceStatusDetails {

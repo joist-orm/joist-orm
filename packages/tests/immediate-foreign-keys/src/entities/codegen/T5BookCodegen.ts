@@ -155,7 +155,7 @@ export abstract class T5BookCodegen extends BaseEntity<EntityManager, number, nu
   }
 
   get idMaybe(): T5BookId | undefined {
-    return (this.__data.idCache ??= toIdOf(t5BookMeta, this.idTaggedMaybe)) as T5BookId | undefined;
+    return (this.__untaggedId ??= toIdOf(t5BookMeta, this.idTaggedMaybe)) as T5BookId | undefined;
   }
 
   get idTagged(): TaggedId {
@@ -163,11 +163,11 @@ export abstract class T5BookCodegen extends BaseEntity<EntityManager, number, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get title(): string {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.title : getField(this, "title");
+    return (this.__readFields & 4) !== 0 ? this.__values.title : getField(this, "title");
   }
 
   set title(title: string) {

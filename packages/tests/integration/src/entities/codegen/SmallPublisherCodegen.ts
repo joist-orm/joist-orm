@@ -223,11 +223,11 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4096) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 4096) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get city(): string {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.city : getField(this, "city");
+    return (this.__readFields & 16) !== 0 ? this.__values.city : getField(this, "city");
   }
 
   set city(city: string) {
@@ -235,7 +235,7 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
   }
 
   get sharedColumn(): string | undefined {
-    return (this.__readFields & 1048576) !== 0 ? this.__data.data.sharedColumn : getField(this, "sharedColumn");
+    return (this.__readFields & 1048576) !== 0 ? this.__values.sharedColumn : getField(this, "sharedColumn");
   }
 
   set sharedColumn(sharedColumn: string | undefined) {

@@ -155,7 +155,7 @@ export abstract class TaskThirdCodegen extends Task implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 256) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   /**

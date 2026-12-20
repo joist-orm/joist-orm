@@ -204,11 +204,11 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get overview(): string | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.overview : getField(this, "overview");
+    return (this.__readFields & 8) !== 0 ? this.__values.overview : getField(this, "overview");
   }
 
   set overview(overview: string | undefined) {
@@ -216,11 +216,11 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

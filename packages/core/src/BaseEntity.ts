@@ -3,20 +3,16 @@ import {
   type Entity,
   type EntityManager,
   type EntityMetadata,
-  InstanceData,
   type TaggedId,
   deTagId,
   getBaseMeta,
   getMetadata,
   keyToNumber,
 } from "src/index.ts";
-
-// getProperties deletes its throwaway entity's own fields so callback access to `this` hits a guard proxy.
-// That includes these non-enumerable words, so they must be configurable (deletable).
-const readWordDescriptor: PropertyDescriptor = { value: 0, enumerable: false, writable: true, configurable: true };
+import { InstanceData, instanceDataKey, isDeleted, readWordName, stateOf } from "src/InstanceData.ts";
 
 /**
- * Returns the internal `__data` tracking field for `entity`.
+ * Returns the internal `InstanceData` for `entity`.
  *
  * This should be treated as an internal API and may change without notice.
  */
@@ -35,13 +31,24 @@ export abstract class BaseEntity<
   DbId extends IdType = IdType,
 > implements Entity {
   public static getInstanceData(entity: Entity): InstanceData {
-    return (entity as BaseEntity<any>).__data;
+    return (entity as BaseEntity<any>)[instanceDataKey];
   }
 
-  // We use a protected field so that subclass getters can easily access `this.__data.relations`.
-  protected readonly __data!: InstanceData;
+  // The ORM's state that lives on the entity; see `InstanceData` for why each field is here and not there.
+  // They are plain fields, so `Object.keys(entity)` includes them, and `getProperties` filters them out.
+  // We tried hiding them with `Object.defineProperty`, but those calls took about a third of the time
+  // that hydrating an entity takes.
+  /** Generated getters read a field from here once its read bit is set; see `EntityState.__values`. */
+  protected readonly __values: Record<string, any>;
+  /** See `EntityState.__relations`. */
+  protected __relations: Record<any, any> | undefined;
+  /** The new/deleted/touched bits; see `EntityState.__flags`. */
+  protected __flags: number;
   /** First-read completion bits; extra words are declared by each generated root type as needed. */
   declare protected __readFields: number;
+  /** Caches the untagged id; see `EntityState.__untaggedId`. */
+  declare protected __untaggedId: string | number | undefined;
+  protected readonly [instanceDataKey]: InstanceData;
 
   /** The single-arg constructor is our psuedo-public API that can only be called by the EntityManager. */
   constructor(em: EntityManager);
@@ -49,9 +56,23 @@ export abstract class BaseEntity<
     if (isNew === undefined) {
       throw new Error("Entities must be constructed by calling em.create or em.load");
     }
-    // This code path won't be reused for real entities, as they go through the `newEntity`
-    // construction process that lazifies the relations.
-    baseEntityCstr(em, this, isNew);
+    // Assign `__values`, `__relations`, `__flags`, and the first-read words before any other field. V8
+    // lays out fields in the order we assign them, so these fields sit next to each other in memory.
+    // Warm reads use only these fields, so they stay in one cache line; see `InstanceData`.
+    // Every entity of a type gets the same fields in the same order, so V8 gives them one shape.
+    const values = {};
+    this.__values = values;
+    this.__relations = undefined;
+    this.__flags = 0;
+    // An instance from `newEntity`'s allocator inherits `constructor` from `Author.prototype`, so this
+    // reads `Author`'s metadata.
+    const metadata = (this.constructor as unknown as { metadata: EntityMetadata }).metadata;
+    for (let word = 0; word < metadata.fieldReadWordCount; word++) stateOf(this)[readWordName(word)] = 0;
+
+    // Add `__untaggedId` only to the entity types that use it, so entities of other types stay smaller
+    if (metadata.idType !== "tagged-string") this.__untaggedId = undefined;
+
+    this[instanceDataKey] = new InstanceData(em, this, metadata, values, isNew);
   }
 
   // This gives rules a way to access the fully typed object instead of their Reacted view.
@@ -75,7 +96,7 @@ export abstract class BaseEntity<
 
   /** The stable EM-local alias, independent of database identity and debug formatting. */
   get $clientId(): TaggedId | undefined {
-    return this.__data.clientId;
+    return this[instanceDataKey].clientId;
   }
 
   /** @returns the entity's id, always untagged, or a runtime error if it's unassigned. */
@@ -86,7 +107,7 @@ export abstract class BaseEntity<
   /** The untagged database key, or a `NoIdError` if it hasn't been assigned. */
   get idDb(): DbId {
     // Inheritance shares the root's identity, even when a subtype has its own table.
-    return getBaseMeta(this.__data.metadata).columns.id.mapToDbValue(this.idTagged) as DbId;
+    return getBaseMeta(this[instanceDataKey].metadata).columns.id.mapToDbValue(this.idTagged) as DbId;
   }
 
   abstract set(opts: unknown): void;
@@ -108,15 +129,15 @@ export abstract class BaseEntity<
    * is no longer new; this only flips to `false` after the `flush` transaction has been committed.
    */
   get isNewEntity(): boolean {
-    return this.__data.isNewEntity;
+    return this[instanceDataKey].isNewEntity;
   }
 
   get isDeletedEntity(): boolean {
-    return this.__data.isDeletedEntity;
+    return isDeleted(this);
   }
 
   get isDirtyEntity(): boolean {
-    return this.__data.isDirtyEntity;
+    return this[instanceDataKey].isDirtyEntity;
   }
 
   toString(): string {
@@ -130,7 +151,7 @@ export abstract class BaseEntity<
   }
 
   public get em(): EM {
-    return this.__data.em as EM;
+    return this[instanceDataKey].em as EM;
   }
 
   /**
@@ -177,19 +198,4 @@ function toStringWithPrefix(meta: EntityMetadata, entity: Entity, prefix: string
     result += `:${keyToNumber(meta, dbId)}`;
   }
   return result;
-}
-
-/**
- * The constructor logic for `BaseEntity` but exposed so that `newEntity` can use it too
- * on its `Object.create`-d instances.
- */
-export function baseEntityCstr(em: EntityManager, entity: BaseEntity<any, any>, isNew: boolean): void {
-  const data = new InstanceData(em, entity, (entity.constructor as any).metadata, isNew);
-  // This makes it non-enumerable to avoid Jest/recursive things tripping over it
-  Object.defineProperty(entity, "__data", { value: data, enumerable: false, writable: false, configurable: false });
-  // Constructors are bypassed for real entities, so initialize every needed word here,
-  // in the same order for the entire inheritance family. Reusing the descriptor avoids per-entity descriptor objects.
-  for (let word = 0; word < data.metadata.fieldReadWordCount; word++) {
-    Object.defineProperty(entity, word === 0 ? "__readFields" : `__readFields${word}`, readWordDescriptor);
-  }
 }

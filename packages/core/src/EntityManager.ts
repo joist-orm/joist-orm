@@ -92,6 +92,7 @@ import {
   toTaggedId,
 } from "src/index.ts";
 import { IndexManager } from "src/IndexManager.ts";
+import { isDeleted, stateOf } from "src/InstanceData.ts";
 import { IsLoadedCache } from "src/loading/IsLoadedCache.ts";
 import {
   type LoadHint,
@@ -2278,7 +2279,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         }
         // We might have invoked hooks that immediately deleted a new entity (weird but allowed);
         // if so, filter it out so that we don't flush it, but keep track for later fixing up
-        // it's `#orm.deleted` field.
+        // it's deleted bits in `__flags`.
         return [...pendingFlush].filter((e) => {
           const createThenDelete = e.isDeletedEntity && e.isNewEntity;
           if (createThenDelete) createdThenDeleted.add(e);
@@ -2481,7 +2482,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // is going to make multiple `em.flush()` calls?
         await afterCommit(this.ctx, allFlushedEntities);
 
-        // Update the `#orm` field to reflect the new state
+        // Update the `InstanceData` to reflect the new state
         for (const e of allFlushedEntities) {
           const instanceData = getInstanceData(e);
           if (e.isNewEntity && !e.isDeletedEntity) this.#entitiesById.set(e.idTagged, e);
@@ -2489,7 +2490,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           // Our own completed deletions have no remaining row version to protect.
           if (e.isDeletedEntity) this.#readSet.delete(e);
           // Reset AsyncQueryProperties & LazyFields since DB state may have changed
-          const { relations } = instanceData;
+          const relations = stateOf(e).__relations;
           if (relations) {
             for (const rel of Object.values(relations)) {
               if (rel instanceof AsyncPropertyImpl || rel instanceof LazyFieldImpl) rel.resetAfterFlush();
@@ -2641,7 +2642,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // data, it doesn't get each relation into a loaded state.)
       const [custom, builtin] = partition(
         entitiesToRefresh
-          .filter((e) => !getInstanceData(e).isDeletedEntity)
+          .filter((e) => !isDeleted(e))
           .flatMap((entity) => getRelations(entity).filter((r) => deepLoad || r.isLoaded)),
         isCustomRelation,
       );
@@ -3192,7 +3193,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       let rows = new Array<any>(entities.length);
       let i = 0;
       for (const entity of entities) {
-        const instanceData = (entity as any).__data as InstanceData;
+        const instanceData = getInstanceData(entity);
         if (!allowPendingChanges && instanceData.pendingOperation !== "none") {
           fail("Cannot fork an EntityManager with pending changes");
         } else if (instanceData.isNewEntity) {
@@ -3240,11 +3241,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // If we are allowing pending changes, then we need to copy any changes across to newEm
     if (allowPendingChanges) {
       for (const oldEntity of oldEm.#entitiesArray) {
-        const oldInstanceData = (oldEntity as any).__data as InstanceData;
+        const oldInstanceData = getInstanceData(oldEntity);
         if (!(oldInstanceData.isNewEntity || oldInstanceData.isDirtyEntity)) continue;
         const { originalData: oldOriginalData, data: oldData } = oldInstanceData;
         const newEntity = mapEntity(oldEntity);
-        const newInstanceData = (newEntity as any).__data as InstanceData;
+        const newInstanceData = getInstanceData(newEntity);
         const { data: newData } = newInstanceData;
         // for new entities, anything in `data` is changed and should be copied across. for existing entities, we
         // only care about changed fields, which are enumerated by originalData
@@ -3263,13 +3264,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       const newEntity = mapEntity(oldEntity);
       if (oldEntity.isDeletedEntity) {
         // If the old entity was deleted, that should be persisted in the new em
-        ((newEntity as any).__data as InstanceData).markDeleted();
+        getInstanceData(newEntity).markDeleted();
         // deleted entities will fail if you try to `get` their relations, so skip them since they should be cleared
         // out regardless
         continue;
       }
 
-      const { relations } = (oldEntity as any).__data as InstanceData;
+      const relations = stateOf(oldEntity).__relations;
       if (!relations) continue;
       for (const [field, relation] of Object.entries(relations)) {
         // With lazyRelation, custom relations are inserted into the `relations` map. Custom relations don't
@@ -3284,7 +3285,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           const newValue = Array.isArray(oldValue) ? mapEntities(oldValue) : mapEntity(oldValue);
           // we may have already copied over the instance data, in which case `setFromOpts` would detect this as
           // the same entity that's already set in data and early exit, so delete ourselves from data first
-          delete ((newEntity as any).__data as InstanceData).data[field];
+          delete getInstanceData(newEntity).data[field];
           (newEntity as any)[field].setFromOpts(newValue);
         } else {
           const isLoaded = "_isLoaded" in relation ? relation._isLoaded : relation.isLoaded;
@@ -4291,9 +4292,8 @@ const fieldMap: Record<string, [Field, FieldColumn][]> = {};
 // Generates what a row from the db would look like for a given entity
 export function createRowFromEntityData(e: Entity, opts: { preferOriginalData?: boolean } = {}) {
   const { preferOriginalData = true } = opts;
-  const { rowData, rowIndex, data, originalData } = (e as any).__data as InstanceData;
+  const { rowData, rowIndex, data, originalData, metadata: meta } = getInstanceData(e);
   const __class = e.constructor.name;
-  const { metadata: meta } = (e as any).__data as InstanceData;
   if (!fieldMap[__class]) {
     fieldMap[__class] = [];
     for (const field of Object.values(meta.allFields)) {

@@ -251,10 +251,14 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   #setImpl(_other: U | IdOf<U> | N): void {
     ensureNotDeleted(this.entity, "pending");
-    this.#hasBeenSet = true;
 
     // If the project is not using tagged ids, we still want it tagged internally
     const other = ensureTagged<U>(this.otherMeta, _other);
+    const isTarget = isEntity(other);
+    if (isTarget && other.em !== this.entity.em) {
+      fail(`Cannot set ${this.entity}.${this.fieldName} to an entity from another EntityManager`);
+    }
+    this.#hasBeenSet = true;
     if (sameEntity(other, this.current({ withDeleted: true }))) {
       return;
     }
@@ -263,7 +267,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     const previousId = maybeResolveReferenceToId(current);
     const previous = this.lookup(current);
     // Prefer to keep the id in our data hash, but if this is a new entity w/o an id, use the entity itself
-    setField(this.entity, this.fieldName, isEntity(other) ? (other?.idTaggedMaybe ?? other) : other);
+    setField(this.entity, this.fieldName, isTarget ? (other.idTaggedMaybe ?? other) : other);
 
     // An entity or undefined resolves immediately. For an ID, resolve checks the identity map.
     this.#value = this.resolve(other);
@@ -341,11 +345,8 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     const id = this.current();
     if (id === undefined) return;
 
-    // Reuse the resolved target unless it belongs to another EntityManager.
-    // I.e. assigning another EM's author should update the local author's books.
-    let other = this.#value === unloaded ? undefined : this.#value;
-    if (other && other.em !== this.entity.em) other = this.lookup(id);
-    if (other) {
+    const other = this.#value;
+    if (other && other !== unloaded) {
       const newRelation = this.getOtherRelation(other);
       if (newRelation instanceof OneToManyCollection) {
         newRelation.add(this.entity);

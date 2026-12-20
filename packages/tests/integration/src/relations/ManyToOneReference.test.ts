@@ -137,20 +137,16 @@ describe("ManyToOneReference", () => {
     expect(a2.books.get).toMatchEntity([b1]);
   });
 
-  it("updates the local inverse when assigning a target from another EntityManager", async () => {
-    // Given two EntityManagers have loaded Ann
+  it("rejects an entity from another EntityManager even when its ID matches", async () => {
+    // Given Ann wrote a draft
     await insertAuthor({ first_name: "Ann" });
-    const em = newEntityManager();
-    const ann = await em.load(Author, "a:1", "books");
-    const otherAnn = await newEntityManager().load(Author, "a:1");
-    // And the first EntityManager has loaded Ben's draft
-    await insertAuthor({ first_name: "Ben" });
-    await insertBook({ title: "Draft", author_id: 2 });
-    const draft = await em.load(Book, "b:1");
-    // When we assign the second EntityManager's copy of Ann as the draft's author
-    draft.author.set(otherAnn);
-    // Then Ann's books in the first EntityManager include the draft
-    expect(ann.books.get.map((book) => book.title)).toEqual(["Draft"]);
+    await insertBook({ title: "Draft", author_id: 1 });
+    const draft = await newEntityManager().load(Book, "b:1", "author");
+    // And a second EntityManager loads Ann
+    const ann = await newEntityManager().load(Author, "a:1");
+    // When we assign the second EntityManager's copy of Ann to the draft
+    // Then Joist rejects the assignment
+    expect(() => draft.author.set(ann)).toThrow("from another EntityManager");
   });
 
   it("includes a pending assignment when the inverse collection loads later", async () => {

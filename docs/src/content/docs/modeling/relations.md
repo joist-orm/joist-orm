@@ -107,6 +107,8 @@ console.log(a2.books.get[0].title);
 
 :::tip[Info]
 
+Collection reads return frozen arrays so Joist can avoid allocating extra copies on each `.get` call, particularly in tight loops. To change collection membership, use `a2.books.add(book)` or `a2.books.remove(book)`.
+
 By default, `Collection`s filter out [soft-deleted](../advanced/soft-deletes.md) entities, so `a2.books.get` (and `await a2.books.load()`) will not include any soft-deleted books; use `a2.books.getWithDeleted` to include them.
 
 If a specific collection should _always_ include soft-deleted entities, you can opt it out of this filtering by setting [`"softDeletes": "include"`](/getting-started/configuration/#entitiesrelations) on the relation in `joist-config.json`.
@@ -145,7 +147,7 @@ Joist will skip generating full entity classes for any tables it considers to be
 
 ```typescript
 export abstract class BookCodegen {
-  readonly tags: Collection<Author, Tag> = hasManyToMany("authors_to_tags", "tags", "author_id", tagMeta, "authors", "tag_id");
+  readonly tags: Collection<Book, Tag> = hasManyToMany();
 }
 ```
 
@@ -315,6 +317,8 @@ console.log(`p2 reviews:` + p2.reviews.get);
 ### hasOneDerived & hasManyDerived
 
 `hasOneDerived` and `hasManyDerived` are very similar to `hasOneThrough` and `hasManyThrough`, but allow a lambda to filter the results.
+
+Joist caches the return values of `hasManyDerived`, `hasManyThrough`, and `hasCustomCollection` until the `EntityManager` sees a mutation, so custom getters should be free of side effects.
 
 For example, a `Publisher.publicReviews` collection could include only the public reviews:
 

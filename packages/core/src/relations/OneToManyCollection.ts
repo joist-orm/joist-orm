@@ -20,6 +20,7 @@ import {
 } from "src/index.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
+import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
@@ -73,9 +74,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#state.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
-      const maybePreloaded = this.getPreloaded();
-      if (maybePreloaded) {
-        this.#state = this.#state.applyLoad(maybePreloaded);
+      if (this.isPreloaded) {
+        this.preload();
       } else {
         await (this.#loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(this.entity.idTagged!))
           .then(() => this.preload())
@@ -86,8 +86,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
             this.#loadPromise = undefined;
           });
       }
-      this.#getSorted = undefined;
-      this.#allSorted = undefined;
     }
     return opts?.withDeleted ? this.getWithDeleted : this.get;
   }
@@ -120,23 +118,17 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   get isPreloaded(): boolean {
-    return !!this.getPreloaded();
+    return isPreloaded(this);
   }
 
   preload(): void {
-    const preloaded = this.getPreloaded();
-    if (preloaded) {
-      this.#state = this.#state.applyLoad(preloaded);
-      this.#getSorted = undefined;
-      this.#allSorted = undefined;
-    }
+    const preloaded = getPreloadedForLoad<U>(this);
+    if (preloaded) this.#state = this.#state.applyLoad(preloaded);
   }
 
   /** Copy another em's `source` collection into our state. */
   import(source: OneToManyCollection<T, U>, findEntity: (e: U) => U): void {
     this.#state = source.#state.import(this, findEntity);
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   // todo: this only be a readonly U[]
@@ -160,8 +152,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity);
     this.#state = this.#state.set(values);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   add(other: U): void {
@@ -169,8 +159,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#state = this.#state.add(other);
     this.percolateAdd(other);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   remove(other: U, opts: { requireLoaded: boolean } = { requireLoaded: true }) {
@@ -178,8 +166,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#state = this.#state.remove(other, opts);
     this.percolateRemove(other);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   removeAll(): void {
@@ -204,6 +190,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** @internal */
   registerAsMutated(): void {
+    this.resetIsLoaded();
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
@@ -215,8 +202,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   removeIfLoaded(other: U) {
     this.#state = this.#state.removeIfLoaded(other);
     this.registerAsMutated();
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
   }
 
   maybeCascadeDelete(): void {
@@ -237,8 +222,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       }
     });
     this.#state = new O2MLoadedState<T, U>(this, [], false);
-    this.#getSorted = undefined;
-    this.#allSorted = undefined;
+    this.resetIsLoaded();
   }
 
   // These are public to our internal implementation but not exposed in the Collection API
@@ -308,11 +292,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   private get isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
-  }
-
-  private getPreloaded(): U[] | undefined {
-    if (this.entity.isNewEntity) return undefined;
-    return getEmInternalApi(this.entity.em).getPreloadedRelation<U>(this.entity.idTagged, this.fieldName);
   }
 
   // Exposed for changes

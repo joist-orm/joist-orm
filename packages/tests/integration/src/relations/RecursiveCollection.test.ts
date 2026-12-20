@@ -760,4 +760,64 @@ describe("RecursiveCollection", () => {
     // Then both descendants are returned in child-first order
     expect(schedule.childrenRecursive.get).toMatchEntity(["authorSchedule:2", "authorSchedule:3"]);
   });
+
+  it("extends the cached ancestor list when an ancestor gains a many-to-one reference", () => {
+    // Given a writer with a mentor
+    const em = newEntityManager();
+    const mentor = newAuthor(em);
+    const writer = newAuthor(em, { mentor });
+    // When we read the writer's mentors twice
+    const mentors = writer.mentorsRecursive.get;
+    // Then both reads return the same frozen path
+    expect(writer.mentorsRecursive.get).toBe(mentors);
+    expect(Object.isFrozen(mentors)).toBe(true);
+    // When the mentor gains a mentor
+    const senior = newAuthor(em);
+    mentor.mentor.set(senior);
+    // Then the writer sees both generations
+    expect(writer.mentorsRecursive.get).toMatchEntity([mentor, senior]);
+  });
+
+  it("removes a descendant from getWithDeleted when we clear its parent reference", () => {
+    // Given a mentor and a mentee
+    const em = newEntityManager();
+    const mentor = newAuthor(em);
+    const mentee = newAuthor(em, { mentor });
+    // When we read the mentees twice
+    const mentees = mentor.menteesRecursive.getWithDeleted;
+    // Then both reads share a snapshot
+    expect(mentor.menteesRecursive.getWithDeleted).toBe(mentees);
+    // When the mentee leaves
+    mentee.mentor.set(undefined);
+    // Then the mentor has no remaining mentees
+    expect(mentor.menteesRecursive.getWithDeleted).toEqual([]);
+  });
+
+  it("extends the cached ancestor list when an ancestor gains a many-to-many link", () => {
+    // Given a child with one parent
+    const em = newEntityManager();
+    const parent = newUser(em);
+    const child = newUser(em, { parents: [parent] });
+    const grandparent = newUser(em);
+    // When we read the child's ancestors twice
+    const ancestors = child.parentsRecursive.get;
+    // Then both reads share a snapshot
+    expect(child.parentsRecursive.get).toBe(ancestors);
+    // When we link the parent to the grandparent
+    parent.parents.add(grandparent);
+    // Then the child sees both ancestors
+    expect(child.parentsRecursive.get).toMatchEntity([parent, grandparent]);
+  });
+
+  it("reports the collection as loaded after loading the last missing reference separately", async () => {
+    // Given an author with one unloaded mentor
+    await insertAuthor({ first_name: "mentor" });
+    await insertAuthor({ first_name: "writer", mentor_id: 1 });
+    const writer = await newEntityManager().load(Author, "a:2");
+    expect(writer.mentorsRecursive.isLoaded).toBe(false);
+    // When we load just the author's mentor
+    await writer.mentor.load();
+    // Then the whole mentor path is loaded
+    expect(writer.mentorsRecursive.isLoaded).toBe(true);
+  });
 });

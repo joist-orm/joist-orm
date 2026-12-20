@@ -1,7 +1,7 @@
-import { setDefaultEntityLimit } from "joist-orm";
+import { type Loaded, type New, assertLoaded, setDefaultEntityLimit } from "joist-orm";
 import { bench, do_not_optimize, run } from "mitata";
 
-import { Author, Book, Comment, Image, ImageType, Tag } from "./src/entities";
+import { Author, Book, Color, Comment, Image, ImageType, SmallPublisher, Tag } from "./src/entities";
 import { newEntityManager, testDriver } from "./src/testEm";
 
 /**
@@ -21,12 +21,13 @@ async function main(): Promise<void> {
   const size = 5_000;
   setDefaultEntityLimit(size * 10);
 
-  // Each author gets 3 tags, an image, a book, and a comment on that book
+  // Each author gets 5 tags, an image, a book, and a comment on that book
   const em = newEntityManager();
-  const tags = [1, 2, 3].map((i) => em.create(Tag, { name: `t${i}` }));
-  const authors: Author[] = [];
-  const books: Book[] = [];
-  const comments: Comment[] = [];
+  const tags = [1, 2, 3, 4, 5].map((i) => em.create(Tag, { name: `t${i}` }));
+  const authors: New<Author>[] = [];
+  const books: Loaded<Book, "author">[] = [];
+  const comments: Loaded<Comment, "parent">[] = [];
+  const publishers: Loaded<SmallPublisher, "logoColors">[] = [];
   for (let i = 0; i < size; i++) {
     const author = em.create(Author, { firstName: `a${i}`, tags });
     em.create(Image, { fileName: `i${i}`, type: ImageType.AuthorImage, author });
@@ -34,6 +35,9 @@ async function main(): Promise<void> {
     authors.push(author);
     books.push(book);
     comments.push(em.create(Comment, { parent: book }));
+    const publisher = em.create(SmallPublisher, { name: `p${i}`, logoColors: [Color.Red, Color.Blue] });
+    assertLoaded(publisher, "logoColors");
+    publishers.push(publisher);
   }
 
   // References
@@ -46,9 +50,27 @@ async function main(): Promise<void> {
   // Collections
   bench("o2m author.books.get", () => sumLengths(authors, (a) => a.books.get));
   bench("m2m author.tags.get", () => sumLengths(authors, (a) => a.tags.get));
+  bench("m2m author.tags.getWithDeleted", () => sumLengths(authors, (a) => a.tags.getWithDeleted));
+  bench("m2m author.tags.get.includes(tag)", () => {
+    let matches = 0;
+    for (const author of authors) {
+      for (const tag of tags) {
+        if (author.tags.get.includes(tag)) matches++;
+      }
+    }
+    return do_not_optimize(matches);
+  });
   bench("reactive m2m author.bestReviews.get", () => sumLengths(authors, (a) => a.bestReviews.get));
   bench("custom collection author.reviews.get", () => sumLengths(authors, (a) => a.reviews.get));
   bench("recursive author.mentorsRecursive.get", () => sumLengths(authors, (a) => a.mentorsRecursive.get));
+  bench("enum publisher.logoColors.get", () => sumLengths(publishers, (p) => p.logoColors.get));
+
+  // Changing one author's first name invalidates every author's cached reviews.
+  bench("author.reviews.get after a write", () => {
+    const author = authors[0];
+    author.firstName = author.firstName === "a0" ? "other" : "a0";
+    return sumLengths(authors, (a) => a.reviews.get);
+  });
 
   await run();
   await testDriver.destroy();

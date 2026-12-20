@@ -143,6 +143,7 @@ import { AsyncPropertyImpl } from "src/relations/AsyncProperty.ts";
 import { type Collection } from "src/relations/Collection.ts";
 import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } from "src/relations/index.ts";
 import { LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
+import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCollection.ts";
 import { PojoRowData, type RowData } from "src/RowData.ts";
 import { type SimpleRule, TransitionGuardErrors } from "src/rules.ts";
@@ -2777,6 +2778,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
         // First swap out the old row with the new row
         const instanceData = getInstanceData(entity);
+        this.#isLoadedCache.resetOnUntrackedChange();
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
@@ -3342,7 +3344,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     let result = this.#entitiesById.get(source.idTagged) as T | undefined;
 
     if (!result) {
-      const meta = getMetadata(source);
       const row = createRowFromEntityData(source);
       result = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]!;
     }
@@ -3371,6 +3372,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
     }
 
+    // Even without a load hint, importing a book changes what a custom collection can find in em.entities.
+    this.#isLoadedCache.resetOnUntrackedChange();
     return result as any;
   }
 
@@ -4112,7 +4115,14 @@ function getCascadeDeleteRelations(entity: Entity): AbstractRelationImpl<any, an
 }
 
 function isCustomRelation(r: AbstractRelationImpl<any, any>): boolean {
-  return r instanceof CustomCollection || r instanceof CustomReference || r instanceof ReactiveReferenceImpl;
+  return (
+    r instanceof CustomCollection ||
+    r instanceof CustomReference ||
+    r instanceof ReactiveReferenceImpl ||
+    // Recursive collections also walk other relations. Refreshing them alongside an in-flight
+    // mentor reference can cache the old ancestor path even after the new mentors arrive.
+    isReadOnlyCollection(r)
+  );
 }
 
 function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, now: Date): void {

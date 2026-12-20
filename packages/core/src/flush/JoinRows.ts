@@ -135,7 +135,7 @@ export class JoinRows {
       // Treat any existing WIP change as source-of-truth, so leave it alone
     } else {
       const row = {
-        op: JoinRowOperation.Pending,
+        op: JoinRowOperation.Completed,
         id,
         persisted: true,
         columns: { [m2m.columnName]: e1, [m2m.otherColumnName]: e2 },
@@ -143,6 +143,49 @@ export class JoinRows {
       this.rows.push(row);
       this.index.add(m2m, e1, e2, row);
     }
+  }
+
+  /**
+   * Replace the stored members when importing a collection, keeping any edits in this EntityManager.
+   *
+   * I.e. if another writer removed red and we just added blue, importing their empty list
+   * drops red but leaves our pending insert for blue.
+   */
+  importRows(m2m: ManyToManyLike, source: ManyToManyLike, mapEntity: (entity: Entity) => Entity): void {
+    const { entity, columnName, otherColumnName } = m2m;
+    const sourceRows = getEmInternalApi(source.entity.em).joinRows(source);
+
+    // Map each member of the source collection to its join row ID or `undefined` if the row has no ID.
+    // Check `incoming.has(other)` for membership because `incoming.get(other)` also returns `undefined`
+    // when the source collection doesn't include that member.
+    //
+    // Use the complete map to remove stored rows that no longer match the source, then add missing rows.
+    // addPreloadedRow skips existing rows, so importing a member can't undo a pending local delete.
+    //
+    // If the join table has no `id` column, `getOthers` sorts by the other entity's ID or the enum ID.
+    // Otherwise, `getOthers` sorts by join row ID and puts rows without IDs (like pending inserts) last.
+    // I.e. we already have the second mentor's join row with ID 2.
+    // Without ID 1, the imported first mentor would sort after the second.
+    const incoming = new Map<JoinColumnValue, number | undefined>();
+    for (const row of sourceRows.index.getOthers(columnName, source.entity)) {
+      if (row.deleted) continue;
+      const other = row.columns[otherColumnName];
+      // Enum IDs are the same in both managers. Entities need their local counterparts.
+      incoming.set(typeof other === "number" ? other : mapEntity(other), row.id);
+    }
+
+    for (const row of this.index.getOthers(columnName, entity)) {
+      // Leave local inserts and deletes alone, even if the imported list disagrees.
+      if (row.op !== JoinRowOperation.Completed) continue;
+      const other = row.columns[otherColumnName];
+      // Another writer may have restored the same pair with a new join ID.
+      // On tables without join IDs, the source can contain the pair again and both IDs will still be `undefined`.
+      // If a reload marked our row deleted, remove it first or `addPreloadedRow` will skip the restored pair.
+      if (!incoming.has(other) || row.id !== incoming.get(other) || row.deleted) {
+        this.removePreloadedRow(m2m, entity, other);
+      }
+    }
+    for (const [other, id] of incoming) this.addPreloadedRow(m2m, id, entity, other);
   }
 
   /** Look up/create our internal JoinRow psuedo-entities for the db rows. */
@@ -173,13 +216,13 @@ export class JoinRows {
           ),
     ]);
 
-    // If we're doing a em.refresh/reload, we need to watch for rows that are no longer here. For an
-    // enum other-side, only persisted rows are delete-candidates (pending in-memory adds are kept,
-    // since `EnumCollection` relies on `JoinRows` to hold them rather than re-asserting on load).
+    // If we're doing an em.refresh or reload, we need to watch for rows that are no longer here.
+    // For both entity and enum collections, only check persisted rows because pending additions
+    // won't show up in the database until we flush.
     const existingRows = new Set<JoinRow>();
     for (const [columnName, id] of tuples) {
       const others = this.index.getOthers(columnName, api.getEntity(id)!);
-      for (const row of others) if (!otherEnum || row.persisted) existingRows.add(row);
+      for (const row of others) if (row.persisted) existingRows.add(row);
     }
 
     let i = 0;
@@ -203,22 +246,35 @@ export class JoinRows {
         // a subsequent load/query, update its id to be what is in the database and mark it persisted.
         row.id = dbRow.id;
         row.persisted = true;
+        // If a previous reload marked this row deleted and another writer added it back,
+        // clear the flag. Only do this for Completed rows because the query can still
+        // return a row we've marked for deletion but haven't flushed yet.
+        if (row.op === JoinRowOperation.Completed) row.deleted = false;
         // Mark this row as still valid
         existingRows.delete(row);
       }
     }
 
     // Mark all no-longer-there rows as deleted
-    for (const row of existingRows) row.deleted = true;
+    for (const row of existingRows) {
+      if (!row.deleted) {
+        // A missing preloaded row is already gone from the database. We owe no DELETE for it.
+        row.deleted = true;
+        row.op = JoinRowOperation.Completed;
+        // If we add the same pair again, Joist must insert a new row.
+        row.persisted = false;
+        row.id = undefined;
+      }
+    }
   }
 
-  getOthers(columnName: string, entity: Entity): JoinColumnValue[] {
+  getOthers(columnName: string, entity: Entity, persistedOnly = false): JoinColumnValue[] {
     const others = this.index.getOthers(columnName, entity);
     if (others.length === 0) return [];
     const [c1, c2] = Object.keys(others[0].columns);
     // Self-referencing rows can contain the same entity in both columns, so identity cannot tell the sides apart.
     const c = c1 === columnName ? c2 : c1;
-    return others.filter((o) => !o.deleted).map((row) => row.columns[c]);
+    return others.filter((o) => !o.deleted && (!persistedOnly || o.persisted)).map((row) => row.columns[c]);
   }
 
   /** Drops all in-memory rows where `entity` is on `columnName`, e.g. when it is being deleted. */
@@ -318,7 +374,7 @@ export interface JoinRow {
    *
    * - `pending` means we've not flushed it to the Database
    * - `flushed` means we've flushed but `em.flush` hasn't fully completed yet, likely due to AsyncReactiveField calcs
-   * - `completed` means we've been flushed and `em.flush` has completed
+   * - `completed` means Joist has no remaining database write for this row
    */
   op: JoinRowOperation;
   /** The surrogate key for id-ful join tables; always undefined for id-less tables. */

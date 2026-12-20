@@ -2,6 +2,7 @@ import { recursiveChildrenBatchLoader } from "src/batchloaders/recursiveChildren
 import { recursiveM2mBatchLoader } from "src/batchloaders/recursiveM2mBatchLoader.ts";
 import { recursiveParentsBatchLoader } from "src/batchloaders/recursiveParentsBatchLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
+import { isSoftDeleted } from "src/fields.ts";
 import {
   type Entity,
   type EntityMetadata,
@@ -87,13 +88,16 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   U[]
 > {
   abstract fieldName: string;
+  protected loaded = false;
+  #get: U[] | undefined;
+  #getWithDeleted: U[] | undefined;
 
   get get(): U[] {
-    return this.filterDeleted(this.doGet(), { withDeleted: false });
+    return this.read(false);
   }
 
   get getWithDeleted(): U[] {
-    return this.filterDeleted(this.doGet(), { withDeleted: true });
+    return this.read(true);
   }
 
   setFromOpts(): void {
@@ -124,11 +128,40 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
   abstract doGet(): U[];
 
-  /** Removes pending-hard-delete or soft-deleted entities, unless explicitly asked for. */
-  protected filterDeleted(entities: U[], opts?: { withDeleted?: boolean }): U[] {
-    return opts?.withDeleted === true
-      ? [...entities]
-      : entities.filter((e) => !e.isDeletedEntity && !(e as any).isSoftDeletedEntity);
+  protected abstract isGraphLoaded(): boolean;
+
+  /** Returns whether we can traverse the entire collection without loading more relations. */
+  get isLoaded(): boolean {
+    if (this.loaded) return true;
+    // Only cache true. Loading the last missing mentor can complete the path without changing a field.
+    if (!this.isGraphLoaded()) return false;
+    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    this.loaded = true;
+    return true;
+  }
+
+  /**
+   * Clears the cached members and loaded flag because changing any ancestor or descendant
+   * can change both the collection's membership and which relations we need to load.
+   */
+  resetIsLoaded(): void {
+    this.loaded = false;
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
+  }
+
+  /** Returns the members of the recursive collection, optionally including deleted entities. */
+  protected read(withDeleted: boolean): U[] {
+    ensureNotDeleted(this.entity, "pending");
+    // Both getters share the traversal result. Plugins check visibility on each read.
+    if (!this.#getWithDeleted) {
+      this.#getWithDeleted = Object.freeze(this.doGet()) as U[];
+      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    }
+    if (withDeleted) return this.#getWithDeleted;
+    return (this.#get ??= Object.freeze(
+      this.#getWithDeleted.filter((e) => !e.isDeletedEntity && !isSoftDeleted(e)),
+    ) as U[]);
   }
 
   [RelationT]: T = null!;
@@ -142,7 +175,6 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
   readonly #fieldName: keyof T & string;
   readonly #m2oName: keyof T & string;
   readonly #otherFieldName: keyof T & string;
-  #loaded: boolean | undefined = undefined;
   #loadPromise: Promise<void> | undefined;
 
   constructor(entity: T, fieldName: keyof T & string, m2oName: keyof T & string, otherFieldName: keyof T & string) {
@@ -157,7 +189,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
       if (opts.forceReload) {
-        this.#loaded = undefined;
+        this.resetIsLoaded();
       }
       // If we have `[grandchild, newlyCreatedParent, existingGrandparent, ...more...]`, skip up to the
       // `existingGrandparent`, because if we `.load(entity)` (i.e. where we are the `grandchild`) then
@@ -185,20 +217,13 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
             });
         }
       }
-      this.#loaded = true;
+      this.loaded = true;
     }
-    return this.filterDeleted(this.doGet(), opts);
+    return this.read(opts.withDeleted === true);
   }
 
-  get isLoaded(): boolean {
-    if (this.#loaded !== undefined) return this.#loaded;
-    this.#loaded = this.findUnloadedReference() === undefined;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.#loaded;
-  }
-
-  resetIsLoaded(): void {
-    this.#loaded = undefined;
+  protected isGraphLoaded(): boolean {
+    return this.findUnloadedReference() === undefined;
   }
 
   get fieldName(): string {
@@ -260,7 +285,6 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
   readonly #fieldName: keyof T & string;
   readonly #o2mName: keyof T & string;
   readonly #otherFieldName: keyof T & string;
-  #loaded: boolean | undefined = undefined;
   #loadPromise: Promise<void> | undefined;
 
   constructor(entity: T, fieldName: keyof T & string, o2mName: keyof T & string, otherFieldName: keyof T & string) {
@@ -275,7 +299,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
       if (opts.forceReload) {
-        this.#loaded = undefined;
+        this.resetIsLoaded();
       }
       if (!this.entity.isNewEntity) {
         await (this.#loadPromise ??= recursiveChildrenBatchLoader(this.entity.em, this)
@@ -294,20 +318,13 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
         // changes, then their own `RecursiveChildrenCollectionImpl.load` will load them.
         await Promise.all(unloaded.map((r) => (r.entity as any)[this.fieldName].load(opts)));
       }
-      this.#loaded = true;
+      this.loaded = true;
     }
-    return this.filterDeleted(this.doGet(), opts);
+    return this.read(opts.withDeleted === true);
   }
 
-  get isLoaded(): boolean {
-    if (this.#loaded !== undefined) return this.#loaded;
-    this.#loaded = this.findUnloadedCollections().length === 0;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.#loaded;
-  }
-
-  resetIsLoaded(): void {
-    this.#loaded = undefined;
+  protected isGraphLoaded(): boolean {
+    return this.findUnloadedCollections().length === 0;
   }
 
   get fieldName(): string {
@@ -381,7 +398,6 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
   readonly #fieldName: keyof T & string;
   readonly #m2mName: keyof T & string;
   readonly #otherFieldName: keyof T & string;
-  #loaded: boolean | undefined = undefined;
   #loadPromise: Promise<void> | undefined;
 
   constructor(entity: T, fieldName: keyof T & string, m2mName: keyof T & string, otherFieldName: keyof T & string) {
@@ -396,7 +412,7 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
       if (opts.forceReload) {
-        this.#loaded = undefined;
+        this.resetIsLoaded();
       }
       if (!this.entity.isNewEntity) {
         await (this.#loadPromise ??= recursiveM2mBatchLoader(this.entity.em, this)
@@ -413,20 +429,13 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
         // Go through the entity's own `fooRecursive` collection so that it's marked as loaded.
         await Promise.all(unloaded.map((r) => (r.entity as any)[this.fieldName].load(opts)));
       }
-      this.#loaded = true;
+      this.loaded = true;
     }
-    return this.filterDeleted(this.doGet(), opts);
+    return this.read(opts.withDeleted === true);
   }
 
-  get isLoaded(): boolean {
-    if (this.#loaded !== undefined) return this.#loaded;
-    this.#loaded = this.findUnloadedCollections().length === 0;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
-    return this.#loaded;
-  }
-
-  resetIsLoaded(): void {
-    this.#loaded = undefined;
+  protected isGraphLoaded(): boolean {
+    return this.findUnloadedCollections().length === 0;
   }
 
   get fieldName(): string {

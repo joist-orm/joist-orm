@@ -4,7 +4,11 @@ import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 /**
  * Interface for our relations that have dynamic & expensive `isLoaded` checks.
  *
- * ...and also `OneToManyCollection.get` calls.
+ * We also cache `OneToManyCollection.get` and `ManyToManyCollection.get`. Watching only
+ * foreign keys and join rows would miss changes to the returned array. I.e. if `author.books`
+ * uses `orderBy: "order"`, changing `book.order` can reorder the books without changing `book.author`.
+ * Similarly, setting `book.deletedAt` can hide it from `tag.books` without removing the join row.
+ * That's why we use `#naiveCache` for both and invalidate them on any mutation.
  *
  * The primary m2o/o2m/m2m relations all have trivial `isLoaded` checks--are they
  * loaded or not.
@@ -29,9 +33,9 @@ export class IsLoadedCache {
   // we can selectively invalidate by walking from the mutated field to any downstream
   // cacheables.
   #smartCache: Record<string, Record<string, Set<IsLoadedCachable>>> = {};
-  // A dumb cache for things that are hard selectively invalidate (o2m.get, recursive collections,
+  // A dumb cache for things that are hard to selectively invalidate (o2m.get, m2m.get, recursive collections,
   // and custom references/collections), so any mutation resets these.
-  #naiveCache = new Set<IsLoadedCachable>();
+  #naiveCache = new Set<Pick<IsLoadedCachable, "resetIsLoaded">>();
   // Counter to skip reactive hint walking when no smart cache sets are populated.
   #smartDirtySets = 0;
   // Counter to fast-path resetIsLoaded when the naive cache is empty.
@@ -47,7 +51,7 @@ export class IsLoadedCache {
     set.add(target);
   }
 
-  addNaive(target: IsLoadedCachable): void {
+  addNaive(target: Pick<IsLoadedCachable, "resetIsLoaded">): void {
     if (this.#naiveCache.size === 0) this.#naiveDirtySets++;
     this.#naiveCache.add(target);
   }
@@ -59,22 +63,63 @@ export class IsLoadedCache {
     if (this.#smartDirtySets > 0) {
       this.#resetDownstreamReactables(getMetadata(entity), fieldName);
     }
-    // We could use this to invalidate m2o.get, but it doesn't work for collections
-    // with an orderBy, when the orderBy changes, so for now we use the blunt naiveCache.
-    // const field = meta.allFields[fieldName];
-    // if (field.kind === "m2o") {
-    //   const otherMeta = field.otherMetadata();
-    //   const set = this.smartCache[otherMeta.tagName]?.[field.otherFieldName];
-    //   if (set) {
-    //     for (const target of set) target.resetIsLoaded();
-    //     set.clear();
-    //   }
-    // }
-    if (this.#naiveCache.size > 0) {
-      for (const target of this.#naiveCache.values()) target.resetIsLoaded();
-      this.#naiveCache.clear();
-      this.#naiveDirtySets--;
+    // A collection can also depend on a scalar field, e.g. books ordered by title.
+    this.#resetNaive();
+  }
+
+  /**
+   * Invalidates cached collections and reactive values because deleting an entity can change
+   * collection membership without calling `setField`.
+   *
+   * I.e. deleting a book changes `Author.books` even though nobody set `Book.author`.
+   */
+  resetOnDelete(meta: EntityMetadata): void {
+    if (this.#smartDirtySets > 0) {
+      // A hint like { books: "title" } already watches Book.author. Joist tracks inverse
+      // relations through their owning fields, so we can skip the inverse side.
+      for (const field of Object.values(meta.allFields)) {
+        if (field.kind === "m2o" || field.kind === "poly" || field.kind === "m2m" || field.kind === "m2mEnum") {
+          this.#resetDownstreamReactables(meta, field.fieldName);
+        }
+      }
     }
+    // Even an entity with only scalar fields can disappear from a custom collection
+    // because custom collections have lambdas that can do arbitrary reads.
+    this.#resetNaive();
+  }
+
+  /**
+   * Resets caches when `relation.load({ forceReload: true })` replaces a relation's data
+   * without triggering the usual cache invalidation in `setField` or `JoinRows`.
+   *
+   * I.e. `author.reviews` uses `hasManyThrough` to collect reviews from all of the author's books.
+   * If another transaction adds a review, reloading `book.reviews` must invalidate `author.reviews`
+   * so the next read includes the new review.
+   *
+   * `em.refresh()` also forces a reload of relations that were already loaded.
+   */
+  resetOnForceReload(relation: { isLoaded: boolean; hasBeenSet?: boolean }): void {
+    if (this.#naiveCache.size === 0) return;
+    // A pending set() makes .get readable even before the collection loads its database rows.
+    if (!relation.isLoaded && !relation.hasBeenSet) return;
+    this.#resetNaive();
+  }
+
+  /**
+   * Resets caches when imports, row replacements or custom callbacks change data outside `setField` and `JoinRows`.
+   *
+   * I.e. refreshing a book can change `Book.deletedAt` without reloading any collection that contains the book.
+   */
+  resetOnUntrackedChange(): void {
+    this.#resetNaive();
+  }
+
+  /** Clears caches whose dependencies Joist cannot track individually. */
+  #resetNaive(): void {
+    if (this.#naiveCache.size === 0) return;
+    for (const target of this.#naiveCache) target.resetIsLoaded();
+    this.#naiveCache.clear();
+    this.#naiveDirtySets--;
   }
 
   /**

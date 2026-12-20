@@ -16,6 +16,7 @@ import {
   getMetadata,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
+import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReference, failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
@@ -170,17 +171,14 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this._isLoaded || opts.forceReload) {
       if (!this.entity.isNewEntity) {
-        const joinLoaded = this.getPreloaded();
-        if (joinLoaded) {
-          this.loaded = joinLoaded[0];
-        } else {
+        if (!this.isPreloaded) {
           try {
             await oneToOneBatchLoader(this.entity.em, this).load(this.entity.idTagged);
           } catch (err) {
             throw appendStack(err as Error, new Error());
           }
-          this.preload();
         }
+        this.preload();
       }
       this._isLoaded = true;
     }
@@ -214,11 +212,11 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   }
 
   get isPreloaded(): boolean {
-    return !!this.getPreloaded();
+    return isPreloaded(this);
   }
 
   preload(): void {
-    this.loaded = this.getPreloaded()?.[0];
+    this.loaded = getPreloadedForLoad<U>(this)?.[0];
     this._isLoaded = true;
   }
 
@@ -291,11 +289,6 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
   private getOtherRelation(other: U): ManyToOneReference<U, T, any> {
     return (other as U)[this.otherFieldName] as any;
-  }
-
-  private getPreloaded(): U[] | undefined {
-    if (this.entity.isNewEntity) return undefined;
-    return getEmInternalApi(this.entity.em).getPreloadedRelation(this.entity.idTagged, this.fieldName);
   }
 
   private get isCascadeDelete(): boolean {

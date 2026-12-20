@@ -62,7 +62,11 @@ export interface ManyToOneReference<T extends Entity, U extends Entity, N extend
   readonly isSet: boolean;
 }
 
-// An optional reference can be loaded and empty, so `undefined` cannot mean "still needs a lookup".
+// `unloaded` marks an unresolved reference in `#value`. Sharing one symbol lets us track
+// load state without allocating a separate state object for each reference.
+//
+// I.e. for `author.publisher`, `unloaded` means Joist still needs to resolve the reference.
+// Once resolved, `#value` holds the `Publisher` instance or `undefined` if the author has no publisher.
 const unloaded = Symbol("unloaded");
 
 /**

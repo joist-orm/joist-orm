@@ -253,8 +253,8 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
     // If the project is not using tagged ids, we still want it tagged internally
     const other = ensureTagged<U>(this.otherMeta, _other);
-    const isTarget = isEntity(other);
-    if (isTarget && other.em !== this.entity.em) {
+    const otherIsEntity = isEntity(other);
+    if (otherIsEntity && other.em !== this.entity.em) {
       fail(`Cannot set ${this.entity}.${this.fieldName} to an entity from another EntityManager`);
     }
     this.#hasBeenSet = true;
@@ -266,7 +266,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     const previousId = maybeResolveReferenceToId(current);
     const previous = this.lookup(current);
     // Prefer to keep the id in our data hash, but if this is a new entity w/o an id, use the entity itself
-    setField(this.entity, this.fieldName, isTarget ? (other.idTaggedMaybe ?? other) : other);
+    setField(this.entity, this.fieldName, otherIsEntity ? (other.idTaggedMaybe ?? other) : other);
 
     // An entity or undefined resolves immediately. For an ID, resolve checks the identity map.
     this.#value = this.resolve(other);

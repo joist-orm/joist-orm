@@ -125,8 +125,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   get isLoaded(): boolean {
-    // Use current() so the usual field access checks apply. PluginReactiveField checks its load hint
-    // in trusted context because a reader may see a derived field without access to its dependencies.
+    // Read the foreign key through current() so field access checks still apply.
     if (this.#value === unloaded) this.#value = this.resolve(this.current());
     return this.#value !== unloaded;
   }

@@ -68,9 +68,8 @@ const unloaded = Symbol("unloaded");
 /**
  * Manages a foreign key from one entity to another, i.e. `Book.author --> Author`.
  *
- * We keep the current `author` / `author_id` value in the `__orm.data` hash, where the
- * current value could be either the (string) author id from the database, or an entity
- * `Author` that the user has set.
+ * When you assign an author, Joist stores the author's tagged ID in the book's foreign key field.
+ * If the author has no ID yet, Joist stores the `Author` instance there instead.
  *
  * Note that if our `images.author_id` column is unique, this `ManyToOneReference` will essentially
  * be half of a one-to-one relationship, but we'll keep using this `ManyToOneReference` on the "many"
@@ -102,8 +101,8 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
           .load(this.otherMeta.cstr, current)
           .then((entity) => {
             this.#loadPromise = undefined;
-            // In extremely rare cases, someone might have called `set` while this promise was in-flight,
-            // so make sure our current value is still the same as the fetched entity.
+            // A caller can assign another author while the original author loads.
+            // Ignore the stale result so it cannot overwrite the caller's new assignment.
             if (sameEntity(entity, this.current())) {
               this.#value = entity;
             }
@@ -128,13 +127,14 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return this.#value !== unloaded;
   }
 
-  /** An empty FK resolves to undefined. An unknown ID stays unloaded so a later read can retry. */
+  /** Resolves an empty foreign key to `undefined` and keeps a missing target unloaded. */
   private resolve(current: U | TaggedId | undefined): U | undefined | typeof unloaded {
     if (current === undefined) return undefined;
+    // Another query may add the target to the identity map before the next read.
     return this.lookup(current) ?? unloaded;
   }
 
-  /** Finds the target in memory, returning undefined for an empty FK or an unknown ID. */
+  /** Returns the target if it is already in memory, or `undefined` otherwise. */
   private lookup(current: U | TaggedId | undefined): U | undefined {
     return typeof current === "string" ? getEmInternalApi(this.entity.em).getEntity<U>(current) : current;
   }
@@ -153,22 +153,22 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     this.#loadPromise = undefined;
   }
 
-  /** Copy another em's `source` relation into our state. */
+  /** Copies the loaded state using the destination EntityManager's instance of the target. */
   import(source: ManyToOneReferenceImpl<T, U, N>, findEntity: (e: U) => U): void {
     const value = source.#value;
     this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 
-  /** Returns the loaded value or throws if the reference still needs a lookup. */
+  /** Returns the target if it can be resolved in memory, or throws if the caller needs to load it. */
   private loadedValue(): U | N {
-    if (this.#value === unloaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    if (!this.isLoaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
     return this.#value as U | N;
   }
 
-  /** Read the target without allocating an options object in tight loops. */
+  /** Reads the reference synchronously with the caller's deletion policy. */
   private doGet(withDeleted: boolean): U | N {
+    // Callers often read `.get` in tight loops. A boolean avoids allocating an options object on each read.
     ensureNotDeleted(this.entity, "pending");
-    if (this.#value === unloaded) this.#value = this.resolve(this.current());
     const value = this.loadedValue();
     // Pending-hard-deletes read as unset, unless the caller asked for them; see `filterDeleted`
     return !withDeleted && value !== undefined && value.isDeletedEntity ? (undefined as N) : value;
@@ -201,7 +201,8 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
       return;
     }
 
-    // Clearing by ID leaves the reference unloaded until .get or .isLoaded resolves the empty FK.
+    // Preserve the ID setter's deferred read when clearing the reference. The next .get or .isLoaded
+    // reads the foreign key through current(), while .set(undefined) resolves it immediately.
     this.#value = this.lookup(newId) ?? unloaded;
     this.#loadPromise = undefined;
     this.#percolateRemove(previousId, previous);
@@ -227,7 +228,8 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   /** Returns the tagged id of the current value, or undefined if unset or a new entity. */
   get idTaggedMaybe(): TaggedId | undefined {
-    // Internal callers can inspect the FK during populate without the deletion check in idMaybe.
+    // Populate may inspect a reference after Joist has flushed its owner's deletion.
+    // Calling idMaybe would throw before populate could read the foreign key.
     return maybeResolveReferenceToId(this.current());
   }
 
@@ -259,7 +261,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     // Prefer to keep the id in our data hash, but if this is a new entity w/o an id, use the entity itself
     setField(this.entity, this.fieldName, isEntity(other) ? (other?.idTaggedMaybe ?? other) : other);
 
-    // Setting to an entity | undefined => loaded, setting to an id might reverse to unloaded
+    // An entity or undefined resolves immediately. For an ID, resolve checks the identity map.
     this.#value = this.resolve(other);
     this.#loadPromise = undefined;
     this.#percolateRemove(previousId, previous);
@@ -273,19 +275,11 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   maybeCascadeDelete(): void {
-    if (this.isCascadeDelete) {
-      const current = this.current({ withDeleted: true });
-      if (current !== undefined) {
-        if (typeof current === "string") {
-          // We're invoked twice, once sync on em.delete, and again in em.flush when we're loaded;
-          // but even when loaded, current might still be the tagged id, but we can find the entity in the EM
-          const other = getEmInternalApi(this.entity.em).getEntity(current);
-          if (other) this.entity.em.delete(other as U);
-        } else {
-          this.entity.em.delete(current as U);
-        }
-      }
-    }
+    if (!this.isCascadeDelete) return;
+    // em.delete runs synchronously, so it can only cascade to targets already in memory.
+    // em.flush loads each cascade relation and tries again.
+    const other = this.lookup(this.current({ withDeleted: true }));
+    if (other) this.entity.em.delete(other);
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
@@ -339,10 +333,15 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   #percolateAdd() {
+    // OneToManyLargeCollection.remove() can clear this reference. Check it again before adding the inverse.
     const id = this.current();
-    const other = this.lookup(id);
+    if (id === undefined) return;
+
+    // Reuse the resolved target unless it belongs to another EntityManager.
+    // I.e. assigning another EM's author should update the local author's books.
+    let other = this.#value === unloaded ? undefined : this.#value;
+    if (other && other.em !== this.entity.em) other = this.lookup(id);
     if (other) {
-      // Other is already loaded in memory, immediately hook it up
       const newRelation = this.getOtherRelation(other);
       if (newRelation instanceof OneToManyCollection) {
         newRelation.add(this.entity);
@@ -356,7 +355,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
         // a validation error.
       }
     } else if (typeof id === "string") {
-      // Other is not loaded in memory, but cache it in case our other side is later loaded
+      // Record the pending addition so the inverse collection includes this entity when it loads.
       const { em } = this.entity;
       let map = getEmInternalApi(em).pendingPercolate.get(id);
       if (!map) {

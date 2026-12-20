@@ -10,7 +10,7 @@ import { newEntityManager, testDriver } from "./src/testEm";
  * Measures `book.author.get` and a traversal that reads fields on both sides of the reference.
  *
  * The Map keeps Joist's entities, while the plain objects hold just the projected strings.
- * Run with --expose-gc to estimate the heap retained by materializing the references.
+ * Run with `--expose-gc` to estimate how many extra heap bytes the first reference read retains per book.
  *
  * The entities are hydrated in memory, so no SQL runs, but `testEm` still needs a `DATABASE_URL`.
  * Set `BENCH_PLUGIN=1` to install a no-op visibility plugin and measure the plugin path.
@@ -45,6 +45,7 @@ async function main(): Promise<void> {
   console.log(`First read of ${size} references: ${(performance.now() - start).toFixed(2)} ms`);
   if (global.gc) {
     global.gc();
+    // Both readings follow garbage collection. Divide by the number of books because each has one author reference.
     console.log(`Retained bytes per book: ${Math.round((process.memoryUsage().heapUsed - before) / size)}`);
   }
 
@@ -100,8 +101,9 @@ async function main(): Promise<void> {
     return n;
   }
 
-  /** Keep the loop separate so V8 can specialize each version for its own object shape. */
+  /** Sums the title and author name lengths for the plain objects. */
   function readPlainObjects(): number {
+    // Separate loops let V8 specialize each loop for its own object shape.
     let n = 0;
     for (const book of plain) n += book.title.length + book.author.firstName.length;
     return n;

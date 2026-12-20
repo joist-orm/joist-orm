@@ -137,6 +137,37 @@ describe("ManyToOneReference", () => {
     expect(a2.books.get).toMatchEntity([b1]);
   });
 
+  it("updates the local inverse when assigning a target from another EntityManager", async () => {
+    // Given two EntityManagers have loaded Ann
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", "books");
+    const otherAnn = await newEntityManager().load(Author, "a:1");
+    // And the first EntityManager has loaded Ben's draft
+    await insertAuthor({ first_name: "Ben" });
+    await insertBook({ title: "Draft", author_id: 2 });
+    const draft = await em.load(Book, "b:1");
+    // When we assign the second EntityManager's copy of Ann as the draft's author
+    draft.author.set(otherAnn);
+    // Then Ann's books in the first EntityManager include the draft
+    expect(ann.books.get.map((book) => book.title)).toEqual(["Draft"]);
+  });
+
+  it("includes a pending assignment when the inverse collection loads later", async () => {
+    // Given Ann has a book and Ben has none
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Ben" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    // And we load Ann's book without loading Ben
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1", "author");
+    // When we move the book to Ben by ID before loading his books
+    book.author.id = "a:2";
+    const ben = await em.load(Author, "a:2", "books");
+    // Then Ben's books include the draft before we flush
+    expect(ben.books.get).toEqual([book]);
+  });
+
   it("can refresh", async () => {
     const em = newEntityManager();
     // Given an author with a publisher
@@ -244,12 +275,28 @@ describe("ManyToOneReference", () => {
     await insertBook({ title: "Draft", author_id: 1 });
     const em = newEntityManager();
     const book = await em.load(Book, "b:1");
-    // And a new author who will take over the book
+    // And we create a replacement author
     const replacement = newAuthor(em);
     // When we assign the replacement while the original author is loading
     const pending = book.author.load();
     book.author.set(replacement);
     // Then the pending load returns the replacement
     expect(await pending).toBe(replacement);
+  });
+
+  it("returns a replacement assigned by ID when both targets load in the same batch", async () => {
+    // Given Ann wrote a draft
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    // And the book's EntityManager hasn't loaded Ann or Ben
+    await insertAuthor({ first_name: "Ben" });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // When we reassign the draft by ID and load Ben while Ann is loading
+    const pending = book.author.load();
+    book.author.id = "a:2";
+    const ben = em.load(Author, "a:2");
+    // Then the pending author load returns Ben
+    expect(await pending).toBe(await ben);
   });
 });

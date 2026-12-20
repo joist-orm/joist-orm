@@ -328,7 +328,7 @@ describe("EntityManager.visibility", () => {
     loaded.firstName;
     // When the permission is revoked after an approved read, and the plugin tells Joist
     plugin.allowed = false;
-    getEmInternalApi(em).invalidateReadFields(loaded);
+    plugin.invalidatePermissions();
     // Then the getter cannot reuse the earlier approval
     expect(() => loaded.firstName).toThrow("Cannot read firstName");
   });
@@ -507,6 +507,117 @@ describe("EntityManager.visibility", () => {
     // Then both reads ask the plugin, because its answer may differ once the Author is saved
     expect(plugin.checks).toBe(2);
   });
+
+  it("returns the same filtered array on repeated collection reads", async () => {
+    // Given an author with a visible book and a hidden book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(new VisibilityPlugin("b:2"));
+    const author = await em.load(Author, "a:1", "books");
+    // When the caller reads the author's books twice
+    const first = author.books.get;
+    const second = author.books.get;
+    // Then the second read reuses the first read's filtered array
+    expect(second).toBe(first);
+  });
+
+  it("hides a collection member after an edit changes its visibility", async () => {
+    // Given a plugin that hides books titled "secret"
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(new SecretTitlePlugin());
+    const author = await em.load(Author, "a:1", "books");
+    // And the caller has already seen the book
+    expect(author.books.get).toMatchEntity([{ title: "b1" }]);
+    // When the caller retitles the book as secret
+    author.books.get[0].title = "secret";
+    // Then the book disappears from the author's books
+    expect(author.books.get).toMatchEntity([]);
+  });
+
+  it("hides a collection member after a second plugin denies it", async () => {
+    // Given an author with two books
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    const em = newEntityManager();
+    // And a plugin that allows every book
+    em.addPlugin(new VisibilityPlugin());
+    const author = await em.load(Author, "a:1", "books");
+    // And the caller has already seen both books
+    expect(author.books.get).toMatchEntity([{ id: "b:1" }, { id: "b:2" }]);
+    // When a second plugin hides the second book
+    em.addPlugin(new VisibilityPlugin("b:2"));
+    // Then the author's books omit the second book
+    expect(author.books.get).toMatchEntity([{ id: "b:1" }]);
+  });
+
+  it("rechecks a new collection member's visibility after a flush saves it", async () => {
+    // Given a plugin that hides book b:1, while the author has no books yet
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    em.addPlugin(new VisibilityPlugin("b:1"));
+    const author = await em.load(Author, "a:1", "books");
+    // And the caller has already seen a new, unsaved book
+    em.create(Book, { title: "b1", author });
+    expect(author.books.get).toMatchEntity([{ title: "b1" }]);
+    // When the flush saves the book as b:1
+    await em.flush();
+    // Then the author's books omit the saved book
+    expect(author.books.get).toMatchEntity([]);
+  });
+
+  it("rechecks a new collection member's visibility after assignNewIds gives it an id", async () => {
+    // Given a plugin that hides book b:1, while the author has no books yet
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    em.addPlugin(new VisibilityPlugin("b:1"));
+    const author = await em.load(Author, "a:1", "books");
+    // And the caller has already seen a new, unsaved book
+    em.create(Book, { title: "b1", author });
+    expect(author.books.get).toMatchEntity([{ title: "b1" }]);
+    // When Joist assigns the book id b:1 without flushing
+    await em.assignNewIds();
+    // Then the author's books omit the book
+    expect(author.books.get).toMatchEntity([]);
+  });
+
+  it("checks access to a collection field once until its members change", async () => {
+    // Given a user who can read an author's books
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const plugin = new FieldVisibilityPlugin("books");
+    plugin.allowed = true;
+    em.addPlugin(plugin);
+    const author = await em.load(Author, "a:1", "books");
+    // When the user reads the books twice
+    void author.books.get;
+    void author.books.get;
+    // Then only the first read asks the plugin
+    expect(plugin.checks).toBe(1);
+  });
+
+  it("denies a cached collection read after the plugin invalidates a revoked field permission", async () => {
+    // Given a user who can read an author's books
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const plugin = new FieldVisibilityPlugin("books");
+    plugin.allowed = true;
+    em.addPlugin(plugin);
+    const author = await em.load(Author, "a:1", "books");
+    // And the user has already read the books
+    void author.books.get;
+    // When the plugin revokes access to the field and invalidates its earlier approvals
+    plugin.allowed = false;
+    plugin.invalidatePermissions();
+    // Then the plugin denies the next read
+    expect(() => author.books.get).toThrow("Cannot read books");
+  });
 });
 
 /** Models a plugin-maintained synchronous decision and later policy changes. */
@@ -517,7 +628,14 @@ class VisibilityPlugin extends Plugin {
 
   /** Reads only precomputed policy state, never issuing queries from a visibility check. */
   canViewEntity(entity: Entity): boolean {
-    return entity.id !== this.hiddenId;
+    return entity.idMaybe !== this.hiddenId;
+  }
+}
+
+/** Hides books by their title, so a field edit can change what the caller sees. */
+class SecretTitlePlugin extends Plugin {
+  canViewEntity(entity: Entity): boolean {
+    return !(entity instanceof Book) || entity.title !== "secret";
   }
 }
 

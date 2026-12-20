@@ -22,7 +22,12 @@ import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelati
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { checkVisibleMutation, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import {
+  VisibleMembersCache,
+  checkVisibleMutation,
+  filterVisible,
+  replaceVisible,
+} from "src/relations/relationVisibility.ts";
 import { maybeAdd, maybeRemove, remove } from "src/utils.ts";
 
 /** An alias for creating `ManyToManyCollections`s. */
@@ -315,16 +320,18 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
  */
 /** Intercepts public access while inverse percolation continues to use complete membership. */
 class PluginManyToManyCollection<T extends Entity, U extends Entity> extends ManyToManyCollection<T, U> {
+  readonly #visible = new VisibleMembersCache<U>(this);
+
   override get get(): U[] {
-    return this.filter(super.get);
+    return this.#visible.read(super.get, false);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(super.getWithDeleted);
+    return this.#visible.read(super.getWithDeleted, true);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await super.load(opts));
+    return this.#visible.read(await super.load(opts), opts.withDeleted);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {

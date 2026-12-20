@@ -33,7 +33,7 @@ type EntityReadWords = Entity & Record<ReadWordName, number>;
  * - Active reads, in `InstanceData.activeReadFields`, while a field's read hooks are running.
  *
  * Every EM skips hooks once a field is warm. A plugin whose answer can change calls
- * `invalidateReadFields` to make the entity's fields cold again.
+ * `Plugin.invalidatePermissions` to make every entity's fields cold again.
  *
  * Install plugins before reading entities; adding one later does not replay cached reads.
  * Generated getters and direct application calls are protected by default. Only ORM
@@ -63,7 +63,7 @@ export function getField(entity: Entity, fieldName: string, isInternal = false):
   return readField(entity, instanceData, fieldName, isInternal, index);
 }
 
-/** Makes the next read of each of `entity`'s fields run its read hooks again; see `invalidateReadFields`. */
+/** Makes the next read of each of `entity`'s fields run its read hooks again; see `invalidatePermissions`. */
 export function resetReadFields(entity: Entity): void {
   const { fieldReadWordCount } = getInstanceData(entity).metadata;
   // Note we only reset the untrusted read bits, as we assume the trustedReadFields never need rechecked

@@ -4,7 +4,7 @@ import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTagged
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
@@ -237,21 +237,27 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
 /** Intercepts the custom relation result after its business callbacks have run. */
 class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomCollection<T, U> {
+  readonly #visible = new VisibleMembersCache<U>(this);
+
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
   }
 
   override get get(): readonly U[] {
-    // Custom business logic needs complete dependencies; filter applies access checks back in the caller's context.
-    return this.filter(runInTrustedContext(() => super.get));
+    // Custom business logic needs complete dependencies, so it runs in trusted context.
+    // Then `#visible` applies the caller's access checks to the result.
+    const members = runInTrustedContext(() => super.get);
+    return this.#visible.read(members, false);
   }
 
   override get getWithDeleted(): readonly U[] {
-    return this.filter(runInTrustedContext(() => super.getWithDeleted));
+    const members = runInTrustedContext(() => super.getWithDeleted);
+    return this.#visible.read(members, true);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await runInTrustedContext(() => super.load(opts)));
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {

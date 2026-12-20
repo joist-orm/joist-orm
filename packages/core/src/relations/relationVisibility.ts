@@ -1,6 +1,7 @@
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
+import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
 import { isInTrustedContext } from "src/trusted.ts";
 
 /** Selects the plugin implementation when the materialized relation is constructed. */
@@ -16,30 +17,62 @@ export function filterVisible<U extends Entity>(entity: Entity, field: string, v
 }
 
 /**
- * Returns all members for trusted reads and only caller-visible members for untrusted reads.
- * Pass `field` to check access to the collection itself. `PluginReactiveManyToMany` omits it
- * because its getter and loader check that permission before calculating membership.
+ * Returns all members for trusted reads and only caller-visible members for untrusted reads, without caching.
+ *
+ * Pass `field` to check access to the collection itself. JSON roots omit it because they have no field.
+ * Collection getters use `VisibleMembersCache` instead, which repeats these checks but caches the filtered array.
  */
 export function visibleMembers<U extends Entity>(entity: Entity, values: readonly U[], field?: string): U[] {
   if (isInTrustedContext()) return values as U[];
   const plugins = getEmInternalApi(entity.em).pluginManager;
   if (field !== undefined) plugins.beforeGetField(entity, field);
-  if (!plugins.hasHook("canViewEntity")) return values as U[];
-  let visible: U[] | undefined;
-  for (let i = 0; i < values.length; i++) {
-    const value = values[i];
-    if (plugins.canViewEntity(value)) {
-      visible?.push(value);
-    } else {
-      // Keep the original array unless visibility actually removes a member.
-      visible ??= values.slice(0, i);
-    }
-  }
-  // Freeze the filtered array so callers can't mutate it.
-  // Don't cache it because different callers can have different permissions, and a caller's
-  // permissions can change without an ORM mutation.
-  return visible ? (Object.freeze(visible) as U[]) : (values as U[]);
+  if (!(plugins.fieldReadHooks & hasCanViewEntity)) return values as U[];
+  return filterMembers(plugins, values);
 }
+
+/**
+ * Caches a plugin collection's untrusted caller-visible members, so repeated `get`s skip `canViewEntity` and
+ * return the same array.
+ */
+export class VisibleMembersCache<U extends Entity> {
+  // We keep one cached result for `get` and one for `getWithDeleted`, not one per user. An app creates one EM per
+  // request, so every untrusted read comes from the same user. Trusted reads skip the cache and get every member.
+  #get: VisibleSnapshot<U> | undefined;
+  #getWithDeleted: VisibleSnapshot<U> | undefined;
+
+  constructor(private readonly relation: { entity: Entity; fieldName: string }) {}
+
+  /** Returns the caller-visible subset of `members`, the collection's complete `get` or `getWithDeleted` array. */
+  read(members: readonly U[], withDeleted: boolean | undefined): U[] {
+    if (isInTrustedContext()) return members as U[];
+    const { entity } = this.relation;
+    const plugins = getEmInternalApi(entity.em).pluginManager;
+
+    // Each base collection caches a frozen `members` array, and `IsLoadedCache` discards that array on any ORM
+    // mutation. So if the collection returns the same `members` array as last time, every entity is unchanged
+    // since we filtered it, and the plugin hooks would give the same answers. `visibilityVersion` catches the
+    // changes that keep the same `members` array: a plugin calling `invalidatePermissions`, adding another
+    // `canViewEntity` plugin, or Joist assigning ids and saving new entities.
+    const cached = withDeleted ? this.#getWithDeleted : this.#get;
+    if (cached?.members === members && cached.version === plugins.visibilityVersion) return cached.visible;
+
+    // Checking the bit first skips `CustomCollection.fieldName`, which searches the entity's keys.
+    if (plugins.fieldReadHooks & hasBeforeGetField) {
+      plugins.beforeGetField(entity, this.relation.fieldName);
+    }
+    // Joist also creates a `PluginReactiveManyToMany` when the EM has only a `beforeGetField` hook, so there may be
+    // no `canViewEntity` hook to apply.
+    if (!(plugins.fieldReadHooks & hasCanViewEntity)) return members as U[];
+
+    const snapshot = { members, version: plugins.visibilityVersion, visible: filterMembers(plugins, members) };
+    if (withDeleted) this.#getWithDeleted = snapshot;
+    else this.#get = snapshot;
+    return snapshot.visible;
+  }
+}
+
+/** Holds one `members` array, its caller-visible subset, and the `visibilityVersion` when `filterMembers` ran. */
+type VisibleSnapshot<U> = { members: readonly U[]; version: number; visible: U[] };
 
 /** Checks field access and target visibility before returning a referenced entity. */
 export function checkVisibleReference<V extends Entity | undefined>(entity: Entity, field: string, value: V): V {
@@ -88,4 +121,20 @@ export class UnauthorizedAccessError extends Error {
   ) {
     super(`No read permission for ${getMetadata(entity).type}.${field} target`);
   }
+}
+
+/** Asks `canViewEntity` about each member, and returns the visible ones in their original order. */
+function filterMembers<U extends Entity>(plugins: PluginManager, values: readonly U[]): U[] {
+  let visible: U[] | undefined;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (plugins.canViewEntity(value)) {
+      visible?.push(value);
+    } else {
+      // Keep the original array unless visibility actually removes a member.
+      visible ??= values.slice(0, i);
+    }
+  }
+  // Freeze the filtered array so callers can't mutate it.
+  return visible ? (Object.freeze(visible) as U[]) : (values as U[]);
 }

@@ -164,16 +164,20 @@ describe("CustomCollection", () => {
     expect(publisher.allImages.get).toMatchEntity([{ fileName: "cover" }]);
   });
 
-  it("hides a cached member when the caller loses access without an ORM mutation", async () => {
+  it("hides a cached member when the plugin revokes access without an ORM mutation", async () => {
     // Given an author with one review
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
     await insertBookReview({ book_id: 1, rating: 5 });
     // And a reader who can initially see it
     class ReviewPolicy extends Plugin {
-      showReviews = true;
+      #showReviews = true;
       canViewEntity(entity: Entity): boolean {
-        return this.showReviews || entity.id !== "br:1";
+        return this.#showReviews || entity.id !== "br:1";
+      }
+      hideReviews(): void {
+        this.#showReviews = false;
+        this.invalidatePermissions();
       }
     }
     const em = newEntityManager();
@@ -181,8 +185,8 @@ describe("CustomCollection", () => {
     em.addPlugin(policy);
     const author = await em.load(Author, "a:1", "reviews");
     expect(author.reviews.get).toHaveLength(1);
-    // When the reader loses access without an ORM mutation
-    policy.showReviews = false;
+    // When the plugin revokes the reader's access without an ORM mutation
+    policy.hideReviews();
     // Then the cached review is hidden
     expect(author.reviews.get).toEqual([]);
   });

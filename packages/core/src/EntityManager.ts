@@ -461,10 +461,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         return em.#flushError !== undefined;
       },
 
-      invalidateReadFields(entity: Entity): void {
-        resetReadFields(entity);
-      },
-
       get hasPendingWrites() {
         // Unlike pendingChanges, which in auth-enabled EMs can hide edits to entities the caller
         // cannot see, this checks the internal flush queues. It also checks work that can generate
@@ -2101,7 +2097,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     let pendingEntities = this.#entitiesArray.filter((e) => e.isNewEntity && !e.isDeletedEntity && !e.idTaggedMaybe);
     await this.getLoader<Entity, Entity>("assign-new-ids", "global", async (entities) => {
       let todos = createTodos(entities);
-      await this.driver.assignNewIds(this, todos);
+      try {
+        await this.driver.assignNewIds(this, todos);
+      } finally {
+        // Ids are assigned without calling setField; we don't need to reset collection caches, but we do reset
+        // visibility b/c auth plugins often check ids. Do this even after a partial failure.
+        this.__api.pluginManager.visibilityVersion++;
+      }
       for (const e of entities) this.#entitiesById.set(e.idTagged, e);
       return entities;
     })
@@ -2494,6 +2496,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             }
           }
         }
+        // `resetAfterFlushed` saves new entities without calling setField; we don't need to reset collection caches,
+        // but we do reset visibility b/c auth plugins often treat new entities differently.
+        this.__api.pluginManager.visibilityVersion++;
         // Update the joinRows refs to reflect the new state
         for (const joinRow of Object.values(joinRowTodos)) {
           joinRow.resetAfterFlushed();
@@ -3535,15 +3540,6 @@ export interface EntityManagerInternalApi {
 
   /** Whether another flush on this EM would throw FailedFlushError. */
   readonly hasFailedFlush: boolean;
-
-  /**
-   * Makes the next read of each of `entity`'s fields run `beforeGetField` again.
-   *
-   * Joist reuses a `beforeGetField` approval, so a plugin calls this when its answer for the
-   * entity may have changed.
-   * Approvals given to trusted callers are kept: they do not depend on the plugin's untrusted policy.
-   */
-  invalidateReadFields(entity: Entity): void;
 
   /** Whether a flush could process pending mutations, regardless of caller visibility. */
   readonly hasPendingWrites: boolean;

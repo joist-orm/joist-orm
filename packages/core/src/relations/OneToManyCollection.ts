@@ -25,7 +25,7 @@ import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
 import { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { compareValues } from "src/utils.ts";
 
@@ -334,16 +334,18 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
  */
 /** Selected once, when a relation is first accessed; late plugins do not upgrade existing relations. */
 class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneToManyCollection<T, U> {
+  readonly #visible = new VisibleMembersCache<U>(this);
+
   override get get(): U[] {
-    return this.filter(super.get);
+    return this.#visible.read(super.get, false);
   }
 
   override get getWithDeleted(): U[] {
-    return this.filter(super.getWithDeleted);
+    return this.#visible.read(super.getWithDeleted, true);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.filter(await super.load(opts));
+    return this.#visible.read(await super.load(opts), opts.withDeleted);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {

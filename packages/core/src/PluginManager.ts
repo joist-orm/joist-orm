@@ -1,6 +1,7 @@
 import { type Entity } from "src/Entity.ts";
-import { type EntityManager, type FindOperation, isDefined } from "src/EntityManager.ts";
+import { type EntityManager, type FindOperation, getEmInternalApi, isDefined } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { resetReadFields } from "src/fields.ts";
 import type { JoinRowTodo, Todo } from "src/flush/Todo.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import type { ParsedExecuteQuery, ParsedReadQuery } from "src/queries/sql/ParsedQuery.ts";
@@ -32,8 +33,8 @@ interface PluginMethods {
    * Checks read access to this field on this entity. Throw to deny access.
    * Joist reuses an approval: once an untrusted read of a field succeeds, later reads of that field
    * on that entity skip this hook. A plugin whose answer can change must tell us, by calling
-   * `getEmInternalApi(em).invalidateReadFields(entity)`, i.e. when an authorization plugin learns
-   * the entity moved to a different scope.
+   * {@link Plugin.invalidatePermissions}, i.e. when an authorization plugin learns the entity
+   * moved to a different scope.
    *
    * Approvals given before this plugin was added are kept, by design: Joist does not ask a late
    * plugin about fields that are already warm. Install plugins before reading entities.
@@ -118,6 +119,9 @@ interface PluginMethods {
    * This hook is synchronous. Plugins should maintain any expensive visibility metadata during hydration or
    * mutation and keep this lookup cheap. Joist skips this hook in trusted context. Relation factories select
    * subclasses at construction, so install this hook before accessing relations.
+   *
+   * Collections cache this hook's answers until the next ORM mutation or flush. If an answer can change for
+   * another reason, i.e. the plugin loads a new permission grant, call {@link Plugin.invalidatePermissions}.
    */
   canViewEntity?(entity: Entity): boolean;
 }
@@ -157,6 +161,11 @@ export abstract class Plugin {
     return undefined;
   }
 
+  /** Makes this plugin's EMs call `beforeGetField` and `canViewEntity` again, i.e. if permissions data has changed. */
+  invalidatePermissions(): void {
+    for (const em of this.ems) getEmInternalApi(em).pluginManager.invalidatePermissions();
+  }
+
   get ems(): readonly EntityManager[] {
     return this[emsSymbol]
       .values()
@@ -185,6 +194,8 @@ export class PluginManager implements Required<PluginMethods> {
    * these plugins can compare to zero, and not two `hasHook` lookups.
    */
   fieldReadHooks = 0;
+  /** Increments when plugin answers can change without an ORM mutation, so `VisibleMembersCache` refilters. */
+  visibilityVersion = 0;
   constructor(
     public readonly em: EntityManager,
     private readonly onVisibilityHook: () => void,
@@ -193,6 +204,14 @@ export class PluginManager implements Required<PluginMethods> {
   /** Returns whether any registered plugin implements `method`, i.e. so callers can skip building its args. */
   hasHook(method: keyof PluginMethods): boolean {
     return this.#pluginsByCallback[method] !== undefined;
+  }
+
+  /** Makes every field and collection in this EM call `beforeGetField` and `canViewEntity` again. */
+  invalidatePermissions(): void {
+    // Reset our field-level read caches
+    for (const entity of getEmInternalApi(this.em).entities) resetReadFields(entity);
+    // Reset our collection read caches
+    this.visibilityVersion++;
   }
 
   /**
@@ -210,6 +229,8 @@ export class PluginManager implements Required<PluginMethods> {
     for (const method of syncPluginMethods) {
       if (method in plugin) {
         (this.#pluginsByCallback[method] ??= []).push(plugin);
+        // A new plugin can hide members, even when earlier plugins allowed them.
+        if (method === "canViewEntity") this.visibilityVersion++;
         // As a performance optimization, we only create the actual implementation for each method on the plugin manager
         // once we have at least one plugin using that method. This is to make it so any unused plugin methods are
         // effectively no-ops when called from within the em.

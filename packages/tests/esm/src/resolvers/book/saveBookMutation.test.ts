@@ -3,10 +3,13 @@ import { saveBook } from "src/resolvers/book/saveBookMutation.js";
 import { makeRunInputMutation } from "src/resolvers/testUtils.js";
 
 describe("saveBook", () => {
-  it.withCtx("can create", async (ctx) => {
-    const a1 = newAuthor(ctx.em);
-    const result = await runSave(ctx, () => ({ title: "b1", author: a1 }));
-    expect(result).toBeDefined();
+  it.withCtx("creates an entity with a many-to-one reference by ID", async (ctx) => {
+    // Given Ann is an author
+    const ann = newAuthor(ctx.em, { firstName: "Ann" });
+    // When the mutation receives Ann's ID for a new book
+    const result = await runSave(ctx, () => ({ title: "Draft", authorId: ann.id }));
+    // Then the returned book lists Ann as its author
+    expect(await result.book).toMatchEntity({ title: "Draft", author: ann });
   });
 });
 

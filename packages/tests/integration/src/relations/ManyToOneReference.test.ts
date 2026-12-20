@@ -137,6 +137,33 @@ describe("ManyToOneReference", () => {
     expect(a2.books.get).toMatchEntity([b1]);
   });
 
+  it("rejects an entity from another EntityManager even when its ID matches", async () => {
+    // Given Ann wrote a draft
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const draft = await newEntityManager().load(Book, "b:1", "author");
+    // And a second EntityManager loads Ann
+    const ann = await newEntityManager().load(Author, "a:1");
+    // When we assign the second EntityManager's copy of Ann to the draft
+    // Then Joist rejects the assignment
+    expect(() => draft.author.set(ann)).toThrow("from another EntityManager");
+  });
+
+  it("includes a pending assignment when the inverse collection loads later", async () => {
+    // Given Ann has a book and Ben has none
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Ben" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    // And we load Ann's book without loading Ben
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1", "author");
+    // When we move the book to Ben by ID before loading his books
+    book.author.id = "a:2";
+    const ben = await em.load(Author, "a:2", "books");
+    // Then Ben's books include the draft before we flush
+    expect(ben.books.get).toEqual([book]);
+  });
+
   it("can refresh", async () => {
     const em = newEntityManager();
     // Given an author with a publisher
@@ -236,5 +263,36 @@ describe("ManyToOneReference", () => {
     await em.flush();
     // Then the comment is still cascade deleted
     expect(await select("comments")).toHaveLength(0);
+  });
+
+  it("returns the replacement author when the author changes during a load", async () => {
+    // Given a book whose author is outside the identity map
+    await insertAuthor({ first_name: "Original" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // And we create a replacement author
+    const replacement = newAuthor(em);
+    // When we assign the replacement while the original author is loading
+    const pending = book.author.load();
+    book.author.set(replacement);
+    // Then the pending load returns the replacement
+    expect(await pending).toBe(replacement);
+  });
+
+  it("returns a replacement assigned by ID when both targets load in the same batch", async () => {
+    // Given Ann wrote a draft
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    // And the book's EntityManager hasn't loaded Ann or Ben
+    await insertAuthor({ first_name: "Ben" });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // When we reassign the draft by ID and load Ben while Ann is loading
+    const pending = book.author.load();
+    book.author.id = "a:2";
+    const ben = em.load(Author, "a:2");
+    // Then the pending author load returns Ben
+    expect(await pending).toBe(await ben);
   });
 });

@@ -1,6 +1,6 @@
 import { isLoaded } from "joist-orm";
 import { Author, Publisher, SmallPublisher, newAuthor, newBook } from "src/entities";
-import { insertAuthor, insertPublisher } from "src/entities/inserts";
+import { insertAuthor, insertComment, insertPublisher } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("AsyncProperty", () => {
@@ -42,6 +42,45 @@ describe("AsyncProperty", () => {
     await ann.comments.load();
     // Then Ann can list her latest comments
     expect(ann.latestComments.isLoaded).toBe(true);
+  });
+
+  it("caches .get across repeated reads", () => {
+    // Given Ann has her latest comments ready
+    const em = newEntityManager();
+    const ann = newAuthor(em, { firstName: "Ann" });
+    const readComments = jest.spyOn(ann.comments, "get", "get");
+    // When the caller reads her latest comments twice
+    const first = ann.latestComments.get;
+    const second = ann.latestComments.get;
+    // Then Joist reuses the cached result without reading the comments collection again
+    expect(second).toBe(first);
+    expect(readComments).toHaveBeenCalledTimes(1);
+  });
+
+  it("recalculates .get when a field changes", () => {
+    // Given Ann has cached her name with her mentor
+    const em = newEntityManager();
+    const ann = newAuthor(em, { firstName: "Ann" });
+    expect(ann.nameWithMentor.get).toBe("Ann");
+    // When Ann changes her first name
+    ann.firstName = "Anne";
+    // Then Joist recalculates her name
+    expect(ann.nameWithMentor.get).toBe("Anne");
+  });
+
+  it("recalculates .get when populate force-reloads the property", async () => {
+    // Given Ann has cached her latest comments
+    await insertAuthor({ first_name: "Ann" });
+    await insertComment({ text: "First", parent_author_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "1", "latestComments");
+    expect(ann.latestComments.get.map((c) => c.text)).toEqual(["First"]);
+    // And another transaction adds a second comment
+    await insertComment({ text: "Second", parent_author_id: 1 });
+    // When Joist force-reloads her latest comments
+    await em.populate(ann, { hint: "latestComments", forceReload: true });
+    // Then her latest comments include both comments
+    expect(ann.latestComments.get.map((c) => c.text)).toEqual(["First", "Second"]);
   });
 
   it("can load recursive properties", async () => {

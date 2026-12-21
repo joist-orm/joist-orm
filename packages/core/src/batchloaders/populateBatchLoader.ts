@@ -19,7 +19,7 @@ import { type HintNode, buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { getRelationFromMaybePolyKey, isPolyHint } from "src/reactivity/reactiveHints.ts";
-import { PropertyImpl } from "src/relations/hasProperty.ts";
+import { BasePropertyImpl } from "src/relations/hasProperty.ts";
 import { ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
 import { ReactiveManyToManyImpl } from "src/relations/ReactiveManyToMany.ts";
 import { ReactiveReferenceImpl } from "src/relations/ReactiveReference.ts";
@@ -139,7 +139,7 @@ export function populateBatchLoader(
 
           // Populate ignores the result of `.load()`, so ask the property to load its dependencies
           // and skip the calculation here. That way we only calculate the value if a caller reads `.get`.
-          if (relation instanceof PropertyImpl) {
+          if (relation instanceof BasePropertyImpl) {
             fallbackPromises.push(relation.loadDependencies(opts.forceReload));
             continue;
           }

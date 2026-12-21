@@ -41,7 +41,7 @@ export class IsLoadedCache {
   // Counter to fast-path resetIsLoaded when the naive cache is empty.
   #naiveDirtySets = 0;
 
-  /** Adds a cache to invalidate when its field or explicitly reactive async method's dependencies change. */
+  /** Registers `target` so `IsLoadedCache` resets it when any field in its reactive hint changes. */
   add(target: IsLoadedCachable): void {
     const meta = getMetadata(target.entity);
     const set = ((this.#smartCache[meta.tagName] ??= {})[target.fieldName] ??= new Set());
@@ -165,7 +165,8 @@ export class IsLoadedCache {
           // Is this target itself a RF/RR? If so, transitively reset its cache as well.
           const otherMeta = getMetadata(target.entity);
           const otherField = otherMeta.allFields[target.fieldName];
-          // Check otherField b/c it won't be set for hasReactiveAsyncMethods
+          // `allFields` omits `hasReactiveAsyncMethod` and `hasReactiveProperty`.
+          // We don't need a transitive reset for them because `reverseReactiveHint` already inlines their hints.
           if (otherField && "derived" in otherField && otherField.derived) {
             this.#resetDownstreamReactables(otherMeta, otherField.fieldName);
           }

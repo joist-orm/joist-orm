@@ -17,6 +17,7 @@ import { maybeResolveReferenceToId, setTaggedIdDelimiter, tagFromId } from "src/
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { reverseReactiveHint } from "src/reactivity/reactiveHints.ts";
 import { AsyncReactiveFieldImpl } from "src/relations/AsyncReactiveField.ts";
+import { ReactivePropertyImpl } from "src/relations/hasProperty.ts";
 import { ReactiveAsyncMethodImpl } from "src/relations/hasReactiveAsyncMethod.ts";
 import { type ReactiveManyToManyImpl, type ReactiveReferenceImpl, type Reference } from "src/relations/index.ts";
 import { type ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
@@ -415,11 +416,15 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
       }
     }
 
-    // Look for hasReactiveAsyncMethods whose cached isLoaded state and onInvalidate callbacks need watching.
-    // Even without onInvalidate, dependency changes must reset the method's cached isLoaded state.
-    for (const [name, method] of Object.entries(getProperties(meta))) {
-      if (!(method instanceof ReactiveAsyncMethodImpl)) continue;
-      for (const { kind, entity, path, fields } of reverseReactiveHint(meta.cstr, meta.cstr, method.reactiveHint)) {
+    // Register `hasReactiveAsyncMethod` and `hasReactiveProperty` hints as cache reactables.
+    // When a watched field changes, `IsLoadedCache` resets cached `isLoaded` flags, clears cached `.get` values,
+    // and runs any `onInvalidate` hook.
+    for (const [name, prop] of Object.entries(getProperties(meta))) {
+      if (!(prop instanceof ReactiveAsyncMethodImpl || prop instanceof ReactivePropertyImpl)) continue;
+      for (const { kind, entity, path, fields } of reverseReactiveHint(meta.cstr, meta.cstr, prop.reactiveHint)) {
+        // `reverseReactiveHint` always emits a root target with `fields: []` so flush reacts to new entities.
+        // `IsLoadedCache` only looks up reactables by changed field name, so skip targets with no fields.
+        if (fields.length === 0) continue;
         getMetadata(entity).config.__data.reactables.push({
           kind: "cache",
           cstr: meta.cstr,

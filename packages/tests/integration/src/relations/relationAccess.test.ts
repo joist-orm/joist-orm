@@ -623,6 +623,32 @@ describe("relationAccess", () => {
       expect(visible.map((c) => c.id)).toEqual(["comment:1"]);
       expect(runInTrustedContext(() => author.latestComments.get.map((c) => c.id))).toEqual(["comment:1", "comment:2"]);
     });
+
+    it("reuses the cached value after a plugin invalidates permissions", async () => {
+      // Given an author with two comments
+      await insertAuthor({ first_name: "Ann" });
+      await insertComment({ text: "Visible", parent_author_id: 1 });
+      await insertComment({ text: "Initially hidden", parent_author_id: 1 });
+      // And the plugin initially hides the second comment
+      const em = newEntityManager();
+      let hideSecond = true;
+      const plugin = new (class extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          return isInTrustedContext() || !hideSecond || entity.id !== "comment:2";
+        }
+      })();
+      em.addPlugin(plugin);
+      const author = await em.load(Author, "a:1", ["latestComments", "comments"]);
+      const readComments = jest.spyOn(author.comments, "get", "get");
+      // When untrusted code reads the comments while the plugin hides the second one
+      expect(author.latestComments.get.map((c) => c.id)).toEqual(["comment:1"]);
+      // And permissions change so the second comment becomes visible
+      hideSecond = false;
+      plugin.invalidatePermissions();
+      // Then the property returns both comments and reuses the cached canonical list
+      expect(author.latestComments.get.map((c) => c.id)).toEqual(["comment:1", "comment:2"]);
+      expect(readComments).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("ReactiveField", () => {

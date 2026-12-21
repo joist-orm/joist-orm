@@ -1,6 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
+import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { type LoadHint, type Loaded, isLoaded } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
@@ -16,6 +17,8 @@ import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
 import { tryResolve } from "src/utils.ts";
 
 export { PropertyT };
+
+const notCached = Symbol("notCached");
 
 export interface Property<T extends Entity, V> {
   // Differentiate from AsyncMethod
@@ -57,33 +60,32 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
   fn: (entity: Reacted<T, H>) => MaybeReactedPropertyEntity<V>,
 ): Property<T, V> {
   return lazyField((entity: T, fieldName) => {
-    const Property = hasReactiveReadHook(entity) ? PluginPropertyImpl : PropertyImpl;
-    return new Property(entity, fieldName, reactiveHint as any, fn as any, { isReactive: true });
+    const Property = hasReactiveReadHook(entity) ? PluginReactivePropertyImpl : ReactivePropertyImpl;
+    return new Property(entity, fieldName, reactiveHint, fn as (entity: Reacted<T, H>) => V);
   });
 }
 
-export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
+/** Loads dependencies and caches `.get` values for `hasProperty` and `hasReactiveProperty`. */
+export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
   #loaded = false;
   #isCheckingLoaded = false;
   #loadPromise: Promise<V> | undefined;
+  #value: V | typeof notCached = notCached;
 
   readonly entity: T;
   readonly fieldName: string;
-  readonly #hint: H | undefined;
-  readonly #reactiveHint: ReactiveHint<T> | undefined;
-  constructor(
-    entity: T,
-    fieldName: string,
-    hint: H | ReactiveHint<T>,
-    private fn: (entity: Loaded<T, H>) => V,
-    opts: { isReactive?: boolean } = {},
-  ) {
-    const { isReactive = false } = opts;
+  readonly #fn: (entity: Loaded<T, H>) => V;
+
+  constructor(entity: T, fieldName: string, fn: (entity: Loaded<T, H>) => V) {
     this.entity = entity;
     this.fieldName = fieldName;
-    this.#hint = isReactive ? undefined : (hint as H);
-    this.#reactiveHint = isReactive ? (hint as ReactiveHint<T>) : undefined;
+    this.#fn = fn;
   }
+
+  abstract get loadHint(): H;
+
+  /** Registers this property so `IsLoadedCache` clears `#loaded` and `#value` when entity data changes. */
+  protected abstract registerCache(): void;
 
   load(): Promise<V> {
     if (this.isLoaded) return tryResolve(() => this.get);
@@ -102,24 +104,20 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
   async loadDependencies(forceReload?: boolean): Promise<void> {
     if (forceReload) this.resetIsLoaded();
     await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload });
+    // Clear `#value` in case `.get` cached a result while `populate` ran, so the next read uses fresh data.
+    this.#value = notCached;
     this.#markLoaded();
   }
 
-  get loadHint(): H {
-    // Only `hasProperty` supplies a load hint. `hasReactiveProperty` leaves `#hint` undefined
-    // so every instance uses the shared cache below, even after the first conversion.
-    if (this.#hint !== undefined) return this.#hint;
-    const meta = getMetadata(this.entity);
-    const cache = meta.config.__data.cachedReactiveLoadHints;
-    return (cache[this.fieldName] ??= convertToLoadHint(meta, this.#reactiveHint!));
-  }
-
-  get reactiveHint(): ReactiveHint<T> | undefined {
-    return this.#reactiveHint;
-  }
-
   get get(): V {
-    return this.fn(this.entity as Loaded<T, H>);
+    if (this.#value !== notCached) return this.#value;
+    const value = this.#fn(this.entity as Loaded<T, H>);
+    // A caller can read `.get` directly before `#markLoaded` registers this property in `IsLoadedCache`.
+    // Register it now so `IsLoadedCache` clears `#value` when entity data changes. When `#loaded` is true,
+    // `#markLoaded` already registered it.
+    if (!this.#loaded) this.registerCache();
+    this.#value = value;
+    return value;
   }
 
   get isLoaded(): boolean {
@@ -141,61 +139,119 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
 
   resetIsLoaded(): void {
     this.#loaded = false;
+    this.#value = notCached;
+  }
+
+  protected get hasCachedValue(): boolean {
+    return this.#value !== notCached;
+  }
+
+  protected get hasLoadedDependencies(): boolean {
+    return this.#loaded;
   }
 
   /** Remembers that the property's dependencies are ready. */
   #markLoaded(): void {
     this.#loaded = true;
-    // Both property types recalculate on every `.get`. We only cache whether the dependencies are loaded.
-    // Reuse the collection cache so a write or refresh makes us check again.
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    this.registerCache();
   }
 
   declare [PropertyT]: T;
 }
 
-/**
- * Wraps `PropertyImpl` when the EM has read hooks. Checks caller access and entity visibility, and runs loads,
- * `isLoaded`, and the callback in trusted context.
- */
-class PluginPropertyImpl<T extends Entity, H extends LoadHint<T>, V> extends PropertyImpl<T, H, V> {
-  override get get(): V {
-    if (isInTrustedContext()) return super.get;
-    const plugins = getEmInternalApi(this.entity.em).pluginManager;
-    // Check the caller's access to this property before running its callback in trusted context
-    // so the callback can read protected fields and hidden entities.
-    plugins.beforeGetField(this.entity, this.fieldName);
-    const value = runInTrustedContext(() => super.get);
-    return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
+/** Implements `hasProperty` and clears its cache on any mutation because load hints don't list primitive fields. */
+export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> extends BasePropertyImpl<T, H, V> {
+  readonly loadHint: H;
+
+  constructor(entity: T, fieldName: string, loadHint: H, fn: (entity: Loaded<T, H>) => V) {
+    super(entity, fieldName, fn);
+    this.loadHint = loadHint;
   }
 
-  /** Checks caller access before loading dependencies, then checks entity visibility (see `.get`). */
-  override async load(): Promise<V> {
-    if (isInTrustedContext()) return super.load();
-    const plugins = getEmInternalApi(this.entity.em).pluginManager;
-    plugins.beforeGetField(this.entity, this.fieldName);
-    const value = await runInTrustedContext(() => super.load());
-    return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
-  }
-
-  override loadDependencies(forceReload?: boolean): Promise<void> {
-    if (isInTrustedContext()) return super.loadDependencies(forceReload);
-    // Load dependencies in trusted context so `em.populate` loads hidden entities and protected dependencies
-    // before `.get` reads them.
-    return runInTrustedContext(() => super.loadDependencies(forceReload));
-  }
-
-  override get isLoaded(): boolean {
-    if (isInTrustedContext()) return super.isLoaded;
-    // Run `super.isLoaded` in trusted context so `isLoaded` walks hidden entities and protected dependencies.
-    // Otherwise `isLoaded` can throw on a protected relation or miss unloaded hints on a hidden entity.
-    return runInTrustedContext(() => super.isLoaded);
+  protected registerCache(): void {
+    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
   }
 }
 
+/** Implements `hasReactiveProperty` and clears its cache only when a field in its reactive hint changes. */
+export class ReactivePropertyImpl<T extends Entity, H extends ReactiveHint<T>, V>
+  extends BasePropertyImpl<T, LoadHint<T>, V>
+  implements IsLoadedCachable
+{
+  readonly reactiveHint: H;
+
+  constructor(entity: T, fieldName: string, reactiveHint: H, fn: (entity: Reacted<T, H>) => V) {
+    super(entity, fieldName, fn as (entity: Loaded<T, LoadHint<T>>) => V);
+    this.reactiveHint = reactiveHint;
+  }
+
+  get loadHint(): LoadHint<T> {
+    const meta = getMetadata(this.entity);
+    const cache = meta.config.__data.cachedReactiveLoadHints;
+    return (cache[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
+  }
+
+  protected registerCache(): void {
+    // `configure.ts` registers `reactiveHint` as a cache reactable,
+    // so `IsLoadedCache` resets this property only when a watched field changes.
+    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+  }
+}
+
+type PropertyCstr = new (...args: any[]) => BasePropertyImpl<any, any, any>;
+
+/**
+ * Wraps a property class when the EM has read hooks. Checks caller access and entity visibility, and runs loads,
+ * `isLoaded`, and the callback in trusted context.
+ */
+function withPropertyPlugins<TBase extends PropertyCstr>(Base: TBase): TBase {
+  abstract class PluginProperty extends Base {
+    override get get() {
+      if (isInTrustedContext()) return super.get;
+      const plugins = getEmInternalApi(this.entity.em).pluginManager;
+      // Check the caller's access to this property before computing or returning a cached value.
+      plugins.beforeGetField(this.entity, this.fieldName);
+      // Read a cached value before entering `runInTrustedContext` to skip its overhead.
+      // On a miss, run `super.get` in trusted context so the callback can read protected fields and hidden entities.
+      const value = this.hasCachedValue ? super.get : runInTrustedContext(() => super.get);
+      // Run `canViewEntity` outside `super.get` so `#value` keeps the unfiltered result for trusted callers.
+      // Untrusted callers also see changes after `invalidatePermissions` without rerunning the callback.
+      return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
+    }
+
+    /** Checks caller access before loading dependencies, then checks entity visibility (see `.get`). */
+    override async load() {
+      if (isInTrustedContext()) return super.load();
+      const plugins = getEmInternalApi(this.entity.em).pluginManager;
+      plugins.beforeGetField(this.entity, this.fieldName);
+      const value = await runInTrustedContext(() => super.load());
+      return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
+    }
+
+    override loadDependencies(forceReload?: boolean): Promise<void> {
+      if (isInTrustedContext()) return super.loadDependencies(forceReload);
+      // Load dependencies in trusted context so `em.populate` loads hidden entities and protected dependencies
+      // before `.get` reads them.
+      return runInTrustedContext(() => super.loadDependencies(forceReload));
+    }
+
+    override get isLoaded(): boolean {
+      if (this.hasLoadedDependencies) return true;
+      if (isInTrustedContext()) return super.isLoaded;
+      // Run `super.isLoaded` in trusted context so `isLoaded` walks hidden entities and protected dependencies.
+      // Otherwise `isLoaded` can throw on a protected relation or miss unloaded hints on a hidden entity.
+      return runInTrustedContext(() => super.isLoaded);
+    }
+  }
+  return PluginProperty as unknown as TBase;
+}
+
+const PluginPropertyImpl = withPropertyPlugins(PropertyImpl);
+const PluginReactivePropertyImpl = withPropertyPlugins(ReactivePropertyImpl);
+
 /** Type guard utility for determining if an entity field is a Property. */
 export function isProperty(maybeProperty: any): maybeProperty is Property<any, any> {
-  return maybeProperty instanceof PropertyImpl;
+  return maybeProperty instanceof BasePropertyImpl;
 }
 
 /** Type guard utility for determining if an entity field is a loaded Property. */

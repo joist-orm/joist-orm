@@ -19,6 +19,7 @@ import { type NormalizeHint, type SuffixSeperator, normalizeHint, suffixRe } fro
 import { type AsyncMethod, AsyncMethodImpl, type LoadedMethod } from "src/relations/hasAsyncMethod.ts";
 import { ReactiveAsyncMethodImpl } from "src/relations/hasReactiveAsyncMethod.ts";
 import {
+  BasePropertyImpl,
   type Collection,
   type EnumCollection,
   type LoadedCollection,
@@ -32,6 +33,7 @@ import {
   type Property,
   PropertyImpl,
   type ReactiveGetter,
+  ReactivePropertyImpl,
   type ReadOnlyCollection,
   type Reference,
 } from "src/relations/index.ts";
@@ -332,12 +334,11 @@ function reverseSubHint(
         );
       }
       return reverseReactiveHint(rootType, meta.cstr, p.reactiveHint, undefined, false, false);
-    } else if (p instanceof PropertyImpl) {
-      // If the field is marked as readonly (i.e. using the `_ro` suffix), then we can assume that applies to its
-      // entire hint as well and can simply omit it. This also allows us to use non-reactive async props as long as
-      // they are readonly.
+    } else if (p instanceof PropertyImpl || p instanceof ReactivePropertyImpl) {
+      // When a hint marks a property read-only with `_ro`, skip its whole hint.
+      // Callers can then reference a non-reactive `hasProperty` with `_ro` without triggering the error below.
       if (isReadOnly) return [];
-      if (!p.reactiveHint) {
+      if (p instanceof PropertyImpl) {
         throw new Error(
           `Property ${key} cannot be used in reactive hints in ${rootType.name}.ts hint ${JSON.stringify(
             hint,
@@ -634,7 +635,7 @@ export function convertToLoadHint<T extends Entity>(
         mergeNormalizedHints(loadHint, { [p.fieldName]: convertToLoadHint(meta, subHint, allowCustomKeys) });
       } else if (p instanceof RecursiveM2mCollectionImpl) {
         mergeNormalizedHints(loadHint, { [p.fieldName]: convertToLoadHint(meta, subHint, allowCustomKeys) });
-      } else if (p instanceof ReactiveAsyncMethodImpl || p instanceof PropertyImpl) {
+      } else if (p instanceof ReactiveAsyncMethodImpl || p instanceof BasePropertyImpl) {
         // Keep the property or method so siblings share their parent's cached `isLoaded` check.
         // I.e. expanding { author: "numberOfBooks2" } makes Joist scan the author's books once per book.
         mergeNormalizedHints(loadHint, { [key]: {} });

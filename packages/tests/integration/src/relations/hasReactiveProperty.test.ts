@@ -1,6 +1,6 @@
 import { convertToLoadHint, getMetadata, isLoaded } from "joist-orm";
-import { Author, Book, BookReview, Publisher, newAuthor, newBook } from "src/entities";
-import { insertAuthor, insertBook, insertBookReview, insertPublisher } from "src/entities/inserts";
+import { Author, Book, BookReview, Publisher, newAuthor, newBook, newBookReview } from "src/entities";
+import { insertAuthor, insertBook, insertBookReview, insertComment, insertPublisher } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("hasReactiveProperty", () => {
@@ -106,5 +106,88 @@ describe("hasReactiveProperty", () => {
     await em.populate(book, { hint, forceReload: true });
     // Then the count includes both books
     expect(book.author.get.numberOfBooks2.get).toBe(2);
+  });
+
+  it("caches .get across repeated reads and loads", async () => {
+    // Given a review whose comment is loaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "1", "isPublic2");
+    // When the caller reads and loads the visibility property repeatedly
+    expect(review.isPublic2.get).toBe(true);
+    expect(review.isPublic2.get).toBe(true);
+    expect(await review.isPublic2.load()).toBe(true);
+    // Then the review calculates its visibility once
+    expect(review.transientFields.numberOfIsPublic2Calcs).toBe(1);
+  });
+
+  it("caches undefined values", () => {
+    // Given an author with no publisher and no comments
+    const em = newEntityManager();
+    const author = newAuthor(em);
+    const readComments = jest.spyOn(author.comments, "get", "get");
+    // When the caller reads the latest comment twice
+    expect(author.latestComment2.get).toBeUndefined();
+    expect(author.latestComment2.get).toBeUndefined();
+    // Then Joist reuses the cached undefined value without reading comments again
+    expect(readComments).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the cached .get value when an unrelated field changes", () => {
+    // Given a review has cached its visibility
+    const em = newEntityManager();
+    const author = newAuthor(em, { firstName: "Ann" });
+    const review = newBookReview(em, { book: { author }, comment: { text: "Great" } });
+    expect(review.isPublic2.get).toBe(true);
+    // When an unrelated field on the author changes
+    author.firstName = "Anne";
+    // Then Joist reuses the cached visibility result
+    expect(review.isPublic2.get).toBe(true);
+    expect(review.transientFields.numberOfIsPublic2Calcs).toBe(1);
+  });
+
+  it("recalculates .get when a watched field changes", async () => {
+    // Given a review has cached its visibility as public
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertComment({ text: "Great", parent_book_review_id: 1 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "1", ["isPublic2", "comment"]);
+    expect(review.isPublic2.get).toBe(true);
+    // When the comment text changes to an ignored value
+    review.comment.get!.text = "Ignore";
+    // Then Joist recalculates the visibility as false
+    expect(review.isPublic2.get).toBe(false);
+    expect(review.transientFields.numberOfIsPublic2Calcs).toBe(2);
+  });
+
+  it("recalculates .get when the caller deletes a collection member", () => {
+    // Given an author with one book has cached the book count
+    const em = newEntityManager();
+    const author = newAuthor(em);
+    const book = newBook(em, { author });
+    expect(author.numberOfBooks2.get).toBe(1);
+    // When the caller deletes the book
+    em.delete(book);
+    // Then Joist recalculates the count as zero
+    expect(author.numberOfBooks2.get).toBe(0);
+  });
+
+  it("recalculates .get when em.refresh reloads the entity", async () => {
+    // Given an author has cached a book count of one
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1", "numberOfBooks2");
+    expect(author.numberOfBooks2.get).toBe(1);
+    // And another transaction adds a second book
+    await insertBook({ author_id: 1, title: "Second" });
+    // When Joist refreshes the author from the database
+    await em.refresh(author);
+    // Then Joist recalculates the count to include both books
+    expect(author.numberOfBooks2.get).toBe(2);
   });
 });

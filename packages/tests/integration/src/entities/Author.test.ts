@@ -1,5 +1,5 @@
 import { loadPgMetadata } from "joist-codegen/pgMetadata";
-import { PropertyImpl, defaultValue, getMetadata, isNewEntity } from "joist-orm";
+import { ReactivePropertyImpl, defaultValue, getMetadata, isNewEntity } from "joist-orm";
 import { newPgConnectionConfig } from "joist-utils";
 import { Client } from "pg";
 import {
@@ -580,11 +580,13 @@ describe("Author", () => {
   });
 
   it("shares the load hint for a reactive property across authors", () => {
-    // Given two authors with the same reactive book count property
+    // Given two authors using the same reactive property for book count
     const em = newEntityManager();
     const first = newAuthor(em).numberOfBooks2;
     const second = newAuthor(em).numberOfBooks2;
-    if (!(first instanceof PropertyImpl && second instanceof PropertyImpl)) throw new Error("Expected properties");
+    if (!(first instanceof ReactivePropertyImpl && second instanceof ReactivePropertyImpl)) {
+      throw new Error("Expected reactive properties");
+    }
     // When Joist gets the load hint for the first author's book count
     const hint = first.loadHint;
     // Then Joist reuses that hint for the second author's book count

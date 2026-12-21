@@ -7,6 +7,7 @@ import {
   ReactiveHint,
   ReactiveTarget,
   convertToLoadHint,
+  ensureLoaded,
   getMetadata,
   isTypeOrSubType,
   reverseReactiveHint,
@@ -25,6 +26,7 @@ import {
   newLargePublisher,
   newSmallPublisher,
 } from "src/entities";
+import { insertAuthor, insertBook, insertComment } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 const am = getMetadata(Author);
@@ -374,33 +376,40 @@ describe("reactiveHints", () => {
       expect(loadHint).toEqual({ author: { taggedBooksWithTitle: {} } });
     });
 
-    it("works with reactive fields through polys with concrete relations", () => {
-      expect(convertToLoadHint(getMetadata(Comment), { parent: { tags: "name" } })).toEqual({
-        parent: {
-          "tags@Author": {},
-          "tags@Book": {},
-          "tags@BookReview": {},
-          "tags@Publisher": {},
-          "tags@TaskOld": {},
-        },
-      });
-    });
-
-    it("keeps each parent type's reactive property in a polymorphic load hint", () => {
-      // Given a comment that reads information about its parent
-      const hint = { parent: "commentParentInfo" } as const;
+    it("omits type suffixes when all polymorphic targets need the same load hint", () => {
+      // Given comments read their parent's summary and tag names
+      const hint = { parent: { commentParentInfo: {}, tags: "name" } } as const;
       // When Joist determines what the comment needs to load
       const loadHint = convertToLoadHint<Comment>(getMetadata(Comment), hint);
-      // Then the load hint names commentParentInfo for each possible parent type
-      expect(loadHint).toEqual({
-        parent: {
-          "commentParentInfo@Author": {},
-          "commentParentInfo@Book": {},
-          "commentParentInfo@BookReview": {},
-          "commentParentInfo@Publisher": {},
-          "commentParentInfo@TaskOld": {},
-        },
-      });
+      // Then the load hint names the summary and tags once
+      expect(loadHint).toEqual({ parent: { commentParentInfo: {}, tags: {} } });
+    });
+
+    it("keeps type suffixes when polymorphic targets need different load hints", () => {
+      // Given a JSON request for an author's books or a book's reviews
+      const hint = { parent: { books: {}, reviews: {} } } as const;
+      // When Joist allows custom keys that only some parents recognize
+      const loadHint = convertToLoadHint(getMetadata(Comment), hint, true);
+      // Then Joist requests each collection only from the parent that has it
+      expect(loadHint).toEqual({ parent: { "books@Author": {}, "reviews@Book": {} } });
+    });
+
+    it("loads each polymorphic target's own dependencies for a shared reactive property", async () => {
+      // Given a comment on an author and a comment on her book
+      await insertAuthor({ first_name: "Ann", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "First" });
+      await insertComment({ text: "On the author", parent_author_id: 1 });
+      await insertComment({ text: "On the book", parent_book_id: 1 });
+      const em = newEntityManager();
+      const comments = await em.find(Comment, {}, { orderBy: { id: "ASC" } });
+      // When Joist loads both parent summaries together
+      const hint = convertToLoadHint<Comment>(getMetadata(Comment), { parent: "commentParentInfo" });
+      await em.populate(comments, hint);
+      // Then the author counts books and the book counts public reviews
+      const summaries = comments.map(
+        (c) => ensureLoaded(c, { parent: "commentParentInfo" }).parent.get.commentParentInfo.get,
+      );
+      expect(summaries).toEqual(["books=1", "reviews=0"]);
     });
 
     it("keeps both reactive properties when their dependencies overlap", () => {

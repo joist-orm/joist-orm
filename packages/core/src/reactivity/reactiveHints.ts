@@ -590,19 +590,26 @@ export function convertToLoadHint<T extends Entity>(
         case "o2o":
           mergeNormalizedHints(loadHint, { [key]: convertToLoadHint(field.otherMetadata(), subHint, allowCustomKeys) });
           break;
-        case "poly":
-          for (const comp of field.components) {
-            // Write `{ parent: { child@Type: hint } }` into the load hint
-            mergeNormalizedHints(loadHint, {
-              [key]: Object.fromEntries(
-                Object.entries(convertToLoadHint(comp.otherMetadata(), subHint, allowCustomKeys)).map(
-                  // Map the subHint keys to add in `@Type`
-                  ([subKey, subHint]) => [`${subKey}@${comp.otherMetadata().type}`, subHint],
-                ),
-              ),
-            });
+        case "poly": {
+          // Start with `{ parent: { child@Type: hint } }` as load hints for each component
+          const targets = field.components.map((comp) => {
+            const meta = comp.otherMetadata();
+            return { type: meta.type, hint: convertToLoadHint(meta, subHint, allowCustomKeys) };
+          });
+          // But if each poly's target is really the same value, i.e. when we're a reactive
+          // property that doesn't expand it's load hint like `commentParentInfo: {}`, then
+          // just use that singular load hint as-is.
+          if (new Set(targets.map((t) => JSON.stringify(t.hint))).size === 1) {
+            mergeNormalizedHints(loadHint, { [key]: targets[0].hint });
+          } else {
+            const qualified: Record<string, unknown> = {};
+            for (const { type, hint } of targets) {
+              for (const [name, nested] of Object.entries(hint)) qualified[`${name}@${type}`] = nested;
+            }
+            mergeNormalizedHints(loadHint, { [key]: qualified });
           }
           break;
+        }
         case "primitive":
         case "enum":
           // Lazy primitives are excluded from the default SELECT, so rules need them loaded before using `.get`.

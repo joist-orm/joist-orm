@@ -69,8 +69,8 @@ export type ReadWordName = "__readFields" | `__readFields${number}`;
 /**
  * Returns the name of an entity's `word`-th first-read word, i.e. `__readFields` and then `__readFields1`.
  *
- * Generated getters use these names as literals. Only shared code, i.e. `getField` and the
- * `BaseEntity` constructor, builds a name.
+ * Generated getters use these names as literals. The `BaseEntity` constructor and the functions
+ * in `fields.ts` build them at runtime.
  */
 export function readWordName(word: number): ReadWordName {
   return word === 0 ? "__readFields" : `__readFields${word}`;
@@ -110,7 +110,7 @@ export function isDeleted(entity: Entity): boolean {
  *    tagged ids.
  *
  * 2. In this `InstanceData`, when the state is the same for every entity type and only the ORM's
- *    shared code reads it: `getField`'s first read of a field, hydration, and `em.flush`. That code
+ *    shared code reads it, i.e. during cold reads, hydration, and `em.flush`. That code
  *    handles entities of every type, and V8 can't specialize a field read for that many types, so
  *    each read from an entity is slow there. Every `InstanceData` has the same fields, so these reads
  *    are fast after one hop from the entity.

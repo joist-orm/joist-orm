@@ -11,7 +11,7 @@ import {
   type FieldsOf,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasManyToMany,
@@ -362,11 +362,11 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 32) !== 0 ? this.__values.id : getColdField(this, "id", 5);
   }
 
   get name(): string {
-    return (this.__readFields & 256) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 256) !== 0 ? this.__values.name : getColdField(this, "name", 8);
   }
 
   set name(name: string) {
@@ -374,7 +374,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get email(): string {
-    return (this.__readFields & 8) !== 0 ? this.__values.email : getField(this, "email");
+    return (this.__readFields & 8) !== 0 ? this.__values.email : getColdField(this, "email", 3);
   }
 
   set email(email: string) {
@@ -382,7 +382,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get ipAddress(): IpAddress | undefined {
-    return (this.__readFields & 64) !== 0 ? this.__values.ipAddress : getField(this, "ipAddress");
+    return (this.__readFields & 64) !== 0 ? this.__values.ipAddress : getColdField(this, "ipAddress", 6);
   }
 
   set ipAddress(ipAddress: IpAddress | undefined) {
@@ -390,7 +390,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get password(): PasswordValue | undefined {
-    return (this.__readFields & 1024) !== 0 ? this.__values.password : getField(this, "password");
+    return (this.__readFields & 1024) !== 0 ? this.__values.password : getColdField(this, "password", 10);
   }
 
   set password(password: PasswordValue | undefined) {
@@ -398,7 +398,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get bio(): string {
-    return (this.__readFields & 2) !== 0 ? this.__values.bio : getField(this, "bio");
+    return (this.__readFields & 2) !== 0 ? this.__values.bio : getColdField(this, "bio", 1);
   }
 
   set bio(bio: string) {
@@ -406,7 +406,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get originalEmail(): string {
-    return (this.__readFields & 512) !== 0 ? this.__values.originalEmail : getField(this, "originalEmail");
+    return (this.__readFields & 512) !== 0 ? this.__values.originalEmail : getColdField(this, "originalEmail", 9);
   }
 
   set originalEmail(originalEmail: string) {
@@ -414,7 +414,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get trialPeriod(): string | undefined {
-    return (this.__readFields & 8192) !== 0 ? this.__values.trialPeriod : getField(this, "trialPeriod");
+    return (this.__readFields & 8192) !== 0 ? this.__values.trialPeriod : getColdField(this, "trialPeriod", 13);
   }
 
   set trialPeriod(trialPeriod: string | undefined) {
@@ -422,15 +422,15 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 4) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 4) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 2);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 16384) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16384) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 14);
   }
 
   get passwordHistory(): PasswordValue[] | undefined {
-    return (this.__readFields & 2048) !== 0 ? this.__values.passwordHistory : getField(this, "passwordHistory");
+    return (this.__readFields & 2048) !== 0 ? this.__values.passwordHistory : getColdField(this, "passwordHistory", 11);
   }
 
   set passwordHistory(passwordHistory: PasswordValue[] | undefined) {

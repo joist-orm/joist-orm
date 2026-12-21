@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasLazyField,
   hasMany,
@@ -204,11 +204,11 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getColdField(this, "id", 3);
   }
 
   get name(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 32) !== 0 ? this.__values.name : getColdField(this, "name", 5);
   }
 
   set name(name: string | undefined) {
@@ -216,15 +216,15 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 1);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 7);
   }
 
   get eagerEmbedding(): number[] | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.eagerEmbedding : getField(this, "eagerEmbedding");
+    return (this.__readFields & 4) !== 0 ? this.__values.eagerEmbedding : getColdField(this, "eagerEmbedding", 2);
   }
 
   set eagerEmbedding(eagerEmbedding: number[] | undefined) {

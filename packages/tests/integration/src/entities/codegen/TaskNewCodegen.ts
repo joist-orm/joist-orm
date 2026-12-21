@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasOne,
@@ -211,11 +211,11 @@ export abstract class TaskNewCodegen extends Task implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 256) !== 0 ? this.__values.id : getColdField(this, "id", 8);
   }
 
   get specialNewField(): number | undefined {
-    return (this.__readFields & 8192) !== 0 ? this.__values.specialNewField : getField(this, "specialNewField");
+    return (this.__readFields & 8192) !== 0 ? this.__values.specialNewField : getColdField(this, "specialNewField", 13);
   }
 
   set specialNewField(specialNewField: number | undefined) {
@@ -223,7 +223,9 @@ export abstract class TaskNewCodegen extends Task implements Entity {
   }
 
   get sharedSubtypeField(): number | undefined {
-    return (this.__readFields & 2048) !== 0 ? this.__values.sharedSubtypeField : getField(this, "sharedSubtypeField");
+    return (this.__readFields & 2048) !== 0
+      ? this.__values.sharedSubtypeField
+      : getColdField(this, "sharedSubtypeField", 11);
   }
 
   set sharedSubtypeField(sharedSubtypeField: number | undefined) {

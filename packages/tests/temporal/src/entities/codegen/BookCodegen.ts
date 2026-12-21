@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
@@ -227,11 +227,11 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getColdField(this, "id", 3);
   }
 
   get title(): string {
-    return (this.__readFields & 128) !== 0 ? this.__values.title : getField(this, "title");
+    return (this.__readFields & 128) !== 0 ? this.__values.title : getColdField(this, "title", 7);
   }
 
   set title(title: string) {
@@ -239,7 +239,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get publishedAt(): Temporal.ZonedDateTime {
-    return (this.__readFields & 32) !== 0 ? this.__values.publishedAt : getField(this, "publishedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.publishedAt : getColdField(this, "publishedAt", 5);
   }
 
   set publishedAt(publishedAt: Temporal.ZonedDateTime) {
@@ -247,7 +247,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get timestampTzs(): Temporal.ZonedDateTime[] {
-    return (this.__readFields & 64) !== 0 ? this.__values.timestampTzs : getField(this, "timestampTzs");
+    return (this.__readFields & 64) !== 0 ? this.__values.timestampTzs : getColdField(this, "timestampTzs", 6);
   }
 
   set timestampTzs(timestampTzs: Temporal.ZonedDateTime[]) {
@@ -255,7 +255,9 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get maybeTimestampTzs(): Temporal.ZonedDateTime[] | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__values.maybeTimestampTzs : getField(this, "maybeTimestampTzs");
+    return (this.__readFields & 16) !== 0
+      ? this.__values.maybeTimestampTzs
+      : getColdField(this, "maybeTimestampTzs", 4);
   }
 
   set maybeTimestampTzs(maybeTimestampTzs: Temporal.ZonedDateTime[] | undefined) {
@@ -263,15 +265,15 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get createdAt(): Temporal.ZonedDateTime {
-    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 1);
   }
 
   get updatedAt(): Temporal.ZonedDateTime {
-    return (this.__readFields & 256) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 256) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 8);
   }
 
   get deletedAt(): Temporal.ZonedDateTime | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.deletedAt : getField(this, "deletedAt");
+    return (this.__readFields & 4) !== 0 ? this.__values.deletedAt : getColdField(this, "deletedAt", 2);
   }
 
   set deletedAt(deletedAt: Temporal.ZonedDateTime | undefined) {

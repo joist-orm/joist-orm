@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasOne,
@@ -155,7 +155,7 @@ export abstract class TaskThirdCodegen extends Task implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 256) !== 0 ? this.__values.id : getColdField(this, "id", 8);
   }
 
   /**

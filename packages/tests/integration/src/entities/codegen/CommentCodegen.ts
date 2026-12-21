@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasManyToMany,
@@ -286,7 +286,7 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   abstract readonly parentTaggedId: ReactiveField<Comment, string | undefined>;
@@ -294,7 +294,7 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   abstract readonly parentTags: ReactiveField<Comment, string>;
 
   get text(): string | undefined {
-    return (this.__readFields & 64) !== 0 ? this.__values.text : getField(this, "text");
+    return (this.__readFields & 64) !== 0 ? this.__values.text : getColdField(this, "text", 6);
   }
 
   set text(text: string | undefined) {
@@ -302,11 +302,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 7);
   }
 
   /**

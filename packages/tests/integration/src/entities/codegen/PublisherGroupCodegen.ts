@@ -11,7 +11,7 @@ import {
   type FieldsOf,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasLargeMany,
   hasMany,
@@ -210,11 +210,11 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get name(): string | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 4) !== 0 ? this.__values.name : getColdField(this, "name", 2);
   }
 
   set name(name: string | undefined) {
@@ -226,11 +226,11 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   abstract readonly numberOfBookReviewsFormatted: ReactiveField<PublisherGroup, string>;
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 64) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 64) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 6);
   }
 
   /**

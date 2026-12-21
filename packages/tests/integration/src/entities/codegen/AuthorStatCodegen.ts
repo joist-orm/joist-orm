@@ -6,7 +6,7 @@ import {
   type EntityMetadata,
   failNoIdYet,
   type Flavor,
-  getField,
+  getColdField,
   type IdOf,
   isLoaded,
   type JsonPayload,
@@ -243,11 +243,11 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 512) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 512) !== 0 ? this.__values.id : getColdField(this, "id", 9);
   }
 
   get smallint(): number {
-    return (this.__readFields & 131072) !== 0 ? this.__values.smallint : getField(this, "smallint");
+    return (this.__readFields & 131072) !== 0 ? this.__values.smallint : getColdField(this, "smallint", 17);
   }
 
   set smallint(smallint: number) {
@@ -255,7 +255,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get integer(): number {
-    return (this.__readFields & 1024) !== 0 ? this.__values.integer : getField(this, "integer");
+    return (this.__readFields & 1024) !== 0 ? this.__values.integer : getColdField(this, "integer", 10);
   }
 
   set integer(integer: number) {
@@ -263,7 +263,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get nullableInteger(): number | undefined {
-    return (this.__readFields & 8192) !== 0 ? this.__values.nullableInteger : getField(this, "nullableInteger");
+    return (this.__readFields & 8192) !== 0 ? this.__values.nullableInteger : getColdField(this, "nullableInteger", 13);
   }
 
   set nullableInteger(nullableInteger: number | undefined) {
@@ -271,7 +271,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get bigint(): bigint {
-    return (this.__readFields & 1) !== 0 ? this.__values.bigint : getField(this, "bigint");
+    return (this.__readFields & 1) !== 0 ? this.__values.bigint : getColdField(this, "bigint", 0);
   }
 
   set bigint(bigint: bigint) {
@@ -279,7 +279,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get decimal(): number {
-    return (this.__readFields & 32) !== 0 ? this.__values.decimal : getField(this, "decimal");
+    return (this.__readFields & 32) !== 0 ? this.__values.decimal : getColdField(this, "decimal", 5);
   }
 
   set decimal(decimal: number) {
@@ -287,7 +287,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get real(): number {
-    return (this.__readFields & 32768) !== 0 ? this.__values.real : getField(this, "real");
+    return (this.__readFields & 32768) !== 0 ? this.__values.real : getColdField(this, "real", 15);
   }
 
   set real(real: number) {
@@ -295,7 +295,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get smallserial(): number {
-    return (this.__readFields & 262144) !== 0 ? this.__values.smallserial : getField(this, "smallserial");
+    return (this.__readFields & 262144) !== 0 ? this.__values.smallserial : getColdField(this, "smallserial", 18);
   }
 
   set smallserial(smallserial: number) {
@@ -303,7 +303,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get serial(): number {
-    return (this.__readFields & 65536) !== 0 ? this.__values.serial : getField(this, "serial");
+    return (this.__readFields & 65536) !== 0 ? this.__values.serial : getColdField(this, "serial", 16);
   }
 
   set serial(serial: number) {
@@ -311,7 +311,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get bigserial(): bigint {
-    return (this.__readFields & 4) !== 0 ? this.__values.bigserial : getField(this, "bigserial");
+    return (this.__readFields & 4) !== 0 ? this.__values.bigserial : getColdField(this, "bigserial", 2);
   }
 
   set bigserial(bigserial: bigint) {
@@ -319,7 +319,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get doublePrecision(): number {
-    return (this.__readFields & 256) !== 0 ? this.__values.doublePrecision : getField(this, "doublePrecision");
+    return (this.__readFields & 256) !== 0 ? this.__values.doublePrecision : getColdField(this, "doublePrecision", 8);
   }
 
   set doublePrecision(doublePrecision: number) {
@@ -327,7 +327,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get nullableText(): string | undefined {
-    return (this.__readFields & 16384) !== 0 ? this.__values.nullableText : getField(this, "nullableText");
+    return (this.__readFields & 16384) !== 0 ? this.__values.nullableText : getColdField(this, "nullableText", 14);
   }
 
   set nullableText(nullableText: string | undefined) {
@@ -335,7 +335,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get json(): Object | undefined {
-    return (this.__readFields & 2048) !== 0 ? this.__values.json : getField(this, "json");
+    return (this.__readFields & 2048) !== 0 ? this.__values.json : getColdField(this, "json", 11);
   }
 
   set json(json: Object | undefined) {
@@ -343,15 +343,15 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 8) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 8) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 3);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 524288) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 524288) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 19);
   }
 
   get decimalSamples(): number[] | undefined {
-    return (this.__readFields & 64) !== 0 ? this.__values.decimalSamples : getField(this, "decimalSamples");
+    return (this.__readFields & 64) !== 0 ? this.__values.decimalSamples : getColdField(this, "decimalSamples", 6);
   }
 
   set decimalSamples(decimalSamples: number[] | undefined) {
@@ -359,7 +359,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get bigintSamples(): bigint[] | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.bigintSamples : getField(this, "bigintSamples");
+    return (this.__readFields & 2) !== 0 ? this.__values.bigintSamples : getColdField(this, "bigintSamples", 1);
   }
 
   set bigintSamples(bigintSamples: bigint[] | undefined) {
@@ -367,7 +367,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get name(): string | undefined {
-    return (this.__readFields & 4096) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 4096) !== 0 ? this.__values.name : getColdField(this, "name", 12);
   }
 
   set name(name: string | undefined) {
@@ -375,7 +375,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get days(): number[] | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__values.days : getField(this, "days");
+    return (this.__readFields & 16) !== 0 ? this.__values.days : getColdField(this, "days", 4);
   }
 
   set days(days: number[] | undefined) {
@@ -383,7 +383,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   get deletedAt(): Date | undefined {
-    return (this.__readFields & 128) !== 0 ? this.__values.deletedAt : getField(this, "deletedAt");
+    return (this.__readFields & 128) !== 0 ? this.__values.deletedAt : getColdField(this, "deletedAt", 7);
   }
 
   set deletedAt(deletedAt: Date | undefined) {

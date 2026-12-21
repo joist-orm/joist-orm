@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasOne,
@@ -223,11 +223,11 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4096) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4096) !== 0 ? this.__values.id : getColdField(this, "id", 12);
   }
 
   get city(): string {
-    return (this.__readFields & 16) !== 0 ? this.__values.city : getField(this, "city");
+    return (this.__readFields & 16) !== 0 ? this.__values.city : getColdField(this, "city", 4);
   }
 
   set city(city: string) {
@@ -235,7 +235,7 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
   }
 
   get sharedColumn(): string | undefined {
-    return (this.__readFields & 1048576) !== 0 ? this.__values.sharedColumn : getField(this, "sharedColumn");
+    return (this.__readFields & 1048576) !== 0 ? this.__values.sharedColumn : getColdField(this, "sharedColumn", 20);
   }
 
   set sharedColumn(sharedColumn: string | undefined) {

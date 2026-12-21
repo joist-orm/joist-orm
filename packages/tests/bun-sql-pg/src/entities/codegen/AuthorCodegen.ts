@@ -12,7 +12,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   type IdOf,
@@ -158,11 +158,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getColdField(this, "id", 3);
   }
 
   get firstName(): string {
-    return (this.__readFields & 4) !== 0 ? this.__values.firstName : getField(this, "firstName");
+    return (this.__readFields & 4) !== 0 ? this.__values.firstName : getColdField(this, "firstName", 2);
   }
 
   set firstName(firstName: string) {
@@ -170,7 +170,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get lastName(): string | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__values.lastName : getField(this, "lastName");
+    return (this.__readFields & 16) !== 0 ? this.__values.lastName : getColdField(this, "lastName", 4);
   }
 
   set lastName(lastName: string | undefined) {
@@ -178,7 +178,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get delete(): boolean | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.delete : getField(this, "delete");
+    return (this.__readFields & 2) !== 0 ? this.__values.delete : getColdField(this, "delete", 1);
   }
 
   set delete(value: boolean | undefined) {
@@ -186,11 +186,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 5);
   }
 
   /**

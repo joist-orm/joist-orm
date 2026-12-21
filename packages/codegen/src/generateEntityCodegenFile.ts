@@ -66,7 +66,7 @@ import {
   Zod,
   cannotBeUpdated,
   failNoIdYet,
-  getField,
+  getColdField,
   hasEnumCollection,
   hasLargeMany,
   hasLargeManyToMany,
@@ -1021,10 +1021,11 @@ function createRegularEnums(
         .filter((other) => other !== e)
         .some((other) => other.enumRows.some((r) => codes.has(r.code)));
 
+      const value = derived ? code`(${fieldReadExpression(readIndexes, fieldName)})` : code`this.${fieldName}`;
       const accessors = enumRows.map(
         (row) => code`
           get is${shouldPrefixAccessors ? pascalCase(fieldName) : ""}${pascalCase(row.code)}(): boolean {
-            return ${derived ? code`${getField}(this, "${fieldName}")` : code`this.${fieldName}`} === ${enumType}.${pascalCase(row.code)};
+            return ${value} === ${enumType}.${pascalCase(row.code)};
           }
         `,
       );
@@ -1412,10 +1413,12 @@ export function getIdType(config: Config) {
   }
 }
 
-/** Emits a conditional warm read directly from data, falling back to getField for the first read. */
+/** Generates a getter that calls getColdField only while the field is cold. */
 function fieldReadExpression(indexes: ReadonlyMap<string, number>, fieldName: string): Code {
   const index = indexes.get(fieldName) ?? fail(`Missing first-read index for ${fieldName}`);
+  // Each word holds 32 warm bits. Pass the index to getColdField so markReadField sets the bit we test here.
+  // I.e. index 33 uses __readFields1 and a mask of 2.
   const bit = 1 << (index & 31);
   const word = index < 32 ? "__readFields" : `__readFields${index >>> 5}`;
-  return code`(this.${word} & ${bit}) !== 0 ? this.__values.${fieldName} : ${getField}(this, "${fieldName}")`;
+  return code`(this.${word} & ${bit}) !== 0 ? this.__values.${fieldName} : ${getColdField}(this, "${fieldName}", ${index})`;
 }

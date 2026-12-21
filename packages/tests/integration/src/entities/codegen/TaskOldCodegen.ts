@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasManyToMany,
@@ -237,11 +237,13 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 256) !== 0 ? this.__values.id : getColdField(this, "id", 8);
   }
 
   get specialOldField(): number {
-    return (this.__readFields & 16384) !== 0 ? this.__values.specialOldField : getField(this, "specialOldField");
+    return (this.__readFields & 16384) !== 0
+      ? this.__values.specialOldField
+      : getColdField(this, "specialOldField", 14);
   }
 
   set specialOldField(specialOldField: number) {
@@ -251,7 +253,7 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   get specialOldFieldWithDefault(): number {
     return (this.__readFields & 32768) !== 0
       ? this.__values.specialOldFieldWithDefault
-      : getField(this, "specialOldFieldWithDefault");
+      : getColdField(this, "specialOldFieldWithDefault", 15);
   }
 
   set specialOldFieldWithDefault(specialOldFieldWithDefault: number) {
@@ -259,7 +261,9 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   get sharedSubtypeField(): number | undefined {
-    return (this.__readFields & 2048) !== 0 ? this.__values.sharedSubtypeField : getField(this, "sharedSubtypeField");
+    return (this.__readFields & 2048) !== 0
+      ? this.__values.sharedSubtypeField
+      : getColdField(this, "sharedSubtypeField", 11);
   }
 
   set sharedSubtypeField(sharedSubtypeField: number | undefined) {

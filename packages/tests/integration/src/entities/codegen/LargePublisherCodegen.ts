@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasOne,
@@ -201,11 +201,11 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4096) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4096) !== 0 ? this.__values.id : getColdField(this, "id", 12);
   }
 
   get sharedColumn(): string | undefined {
-    return (this.__readFields & 1048576) !== 0 ? this.__values.sharedColumn : getField(this, "sharedColumn");
+    return (this.__readFields & 1048576) !== 0 ? this.__values.sharedColumn : getColdField(this, "sharedColumn", 20);
   }
 
   set sharedColumn(sharedColumn: string | undefined) {
@@ -213,7 +213,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get country(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__values.country : getField(this, "country");
+    return (this.__readFields & 32) !== 0 ? this.__values.country : getColdField(this, "country", 5);
   }
 
   set country(country: string | undefined) {
@@ -221,7 +221,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get rating(): number {
-    return (this.__readFields & 262144) !== 0 ? this.__values.rating : getField(this, "rating");
+    return (this.__readFields & 262144) !== 0 ? this.__values.rating : getColdField(this, "rating", 18);
   }
 
   set rating(rating: number) {

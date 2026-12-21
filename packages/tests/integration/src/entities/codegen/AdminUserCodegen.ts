@@ -6,7 +6,7 @@ import {
   type EntityMetadata,
   failNoIdYet,
   type Flavor,
-  getField,
+  getColdField,
   type IdOf,
   isLoaded,
   type JsonPayload,
@@ -143,11 +143,11 @@ export abstract class AdminUserCodegen extends User implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 32) !== 0 ? this.__values.id : getColdField(this, "id", 5);
   }
 
   get role(): string {
-    return (this.__readFields & 4096) !== 0 ? this.__values.role : getField(this, "role");
+    return (this.__readFields & 4096) !== 0 ? this.__values.role : getColdField(this, "role", 12);
   }
 
   set role(role: string) {

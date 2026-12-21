@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
@@ -222,11 +222,11 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 16) !== 0 ? this.__values.id : getColdField(this, "id", 4);
   }
 
   get fileName(): string {
-    return (this.__readFields & 8) !== 0 ? this.__values.fileName : getField(this, "fileName");
+    return (this.__readFields & 8) !== 0 ? this.__values.fileName : getColdField(this, "fileName", 3);
   }
 
   set fileName(fileName: string) {
@@ -234,15 +234,15 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 4) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 4) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 2);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 7);
   }
 
   get type(): ImageType {
-    return (this.__readFields & 64) !== 0 ? this.__values.type : getField(this, "type");
+    return (this.__readFields & 64) !== 0 ? this.__values.type : getColdField(this, "type", 6);
   }
 
   get typeDetails(): ImageTypeDetails {

@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasManyToMany,
   type IdOf,
@@ -183,11 +183,11 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get name(): string {
-    return (this.__readFields & 4) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 4) !== 0 ? this.__values.name : getColdField(this, "name", 2);
   }
 
   set name(name: string) {
@@ -195,11 +195,11 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 8) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 8) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 3);
   }
 
   /**

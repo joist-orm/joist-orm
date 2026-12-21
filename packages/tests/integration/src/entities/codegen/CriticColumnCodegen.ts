@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
@@ -170,11 +170,11 @@ export abstract class CriticColumnCodegen extends BaseEntity<EntityManager, stri
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 
   get name(): string {
-    return (this.__readFields & 8) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 8) !== 0 ? this.__values.name : getColdField(this, "name", 3);
   }
 
   set name(name: string) {
@@ -182,11 +182,11 @@ export abstract class CriticColumnCodegen extends BaseEntity<EntityManager, stri
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 4);
   }
 
   /**

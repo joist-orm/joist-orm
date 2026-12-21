@@ -19,6 +19,7 @@ import { type HintNode, buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { getRelationFromMaybePolyKey, isPolyHint } from "src/reactivity/reactiveHints.ts";
+import { PropertyImpl } from "src/relations/hasProperty.ts";
 import { ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
 import { ReactiveManyToManyImpl } from "src/relations/ReactiveManyToMany.ts";
 import { ReactiveReferenceImpl } from "src/relations/ReactiveReference.ts";
@@ -95,7 +96,7 @@ export function populateBatchLoader(
         }
       }
 
-      // First pass: batch SQL relations directly, fall back to relation.load() for non-SQL
+      // First, batch SQL relations and let each derived field or property load the data it needs.
       const batchPromises = new Set<Promise<void>>();
       const relationsToPreload: { preload(): void }[] = [];
       const fallbackPromises: (Promise<any> | undefined)[] = [];
@@ -133,6 +134,13 @@ export function populateBatchLoader(
           // the `isLoaded` skip above, otherwise the `.load()` fallback below.
           if (usesStoredValue(relation)) {
             fallbackPromises.push(relation.loadStored());
+            continue;
+          }
+
+          // Populate ignores the result of `.load()`, so ask the property to load its dependencies
+          // and skip the calculation here. That way we only calculate the value if a caller reads `.get`.
+          if (relation instanceof PropertyImpl) {
+            fallbackPromises.push(relation.loadDependencies(opts.forceReload));
             continue;
           }
 

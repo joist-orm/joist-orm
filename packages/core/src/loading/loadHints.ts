@@ -1,6 +1,7 @@
 import type { Entity } from "src/Entity.ts";
 import type { NormalizeHint } from "src/normalizeHints.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
+import { isProperty } from "src/relations/hasProperty.ts";
 import type {
   AsyncMethod,
   Collection,
@@ -215,6 +216,8 @@ export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hin
       const relation = getRelationFromMaybePolyKey(entity, key);
       if (!relation || typeof relation.load !== "function") continue;
       if (relation.isLoaded) {
+        // Skip calling .get if we wouldn't have any additional loading to do anyway
+        if (isProperty(relation) && isEmptyHint(nestedHint)) continue;
         const result = relation.get;
         if (Array.isArray(result)) {
           if (isEmptyHint(nestedHint)) continue;
@@ -259,6 +262,8 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
       const [key, nestedHint] = entry;
       const relation = getRelationFromMaybePolyKey(entity, key);
       if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
+      // Skip calling .get if we wouldn't have any additional loading to do anyway
+      if (isProperty(relation) && isEmptyHint(nestedHint)) continue;
       const result = relation.get;
       if (Array.isArray(result)) {
         if (isEmptyHint(nestedHint)) continue;
@@ -321,8 +326,10 @@ export type RelationsIn<T extends Entity> = SubType<T, Relation<any, any>>;
 type SubType<T, C> = Pick<T, { [K in keyof T]: T[K] extends C ? K : never }[keyof T]>;
 
 /**
- * Returns true when the hint requests no relations on the collection's members.
- * Check after `.get` so Joist still enforces visibility and evaluates derived properties.
+ * Returns true when the hint requests no nested relations.
+ *
+ * A reactive property's `.get` runs application code, and we can skip it if there's no nested
+ * hint to recurse into. Collections still check visibility in `.get`.
  *
  * I.e. checking `{ author: { books: {} } }` for 100 books by one author would otherwise
  * repeat 100 empty checks for each book.

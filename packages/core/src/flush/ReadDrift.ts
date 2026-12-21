@@ -7,6 +7,7 @@ import type { LoadHint } from "src/loading/loadHints.ts";
 import { normalizeHint } from "src/normalizeHints.ts";
 import { kq } from "src/queries/sql/keywords.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
+import { PropertyImpl } from "src/relations/hasProperty.ts";
 import { failIfAnyRejected } from "src/utils.ts";
 
 /** A read-only entity changed after it was loaded; retry the unit of work in a fresh EM. */
@@ -54,6 +55,12 @@ export function assertHintUnchanged<T extends Entity>(entity: T, hint: LoadHint<
   entity.em.assertUnchanged(entity);
   for (const [key, subHint] of Object.entries(normalizeHint(hint))) {
     const relation = getRelationFromMaybePolyKey(entity, key);
+    // Skip `.get` because we only need to check the property's dependencies.
+    // I.e. for `author.numberOfBooks2`, follow the load hint to check each book without counting them.
+    if (relation instanceof PropertyImpl) {
+      assertHintUnchanged(entity, relation.loadHint);
+      continue;
+    }
     if (!relation || typeof relation !== "object" || !("get" in relation)) continue;
     const value: unknown = relation.get;
     const values: unknown[] = Array.isArray(value) ? value : [value];

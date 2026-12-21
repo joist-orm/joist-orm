@@ -82,8 +82,8 @@ config.addRule("reviews", (b) => {
   b.fullNonReactiveAccess.transientFields.reviewsRuleInvoked++;
 });
 
-// For testing a) Book reacting to author.numberOfBooks2, an async property, and b) read locks through author.books.
-config.addRule({ assertUnchanged: true }, { author: "numberOfBooks2" }, (b) => {
+// Changing the reviewer runs this rule on just the edited book, so sibling read locks must come from numberOfBooks2.
+config.addRule({ assertUnchanged: true }, { author: "numberOfBooks2", reviewer: {} }, (b) => {
   b.fullNonReactiveAccess.transientFields.numberOfBooks2RuleInvoked++;
 });
 

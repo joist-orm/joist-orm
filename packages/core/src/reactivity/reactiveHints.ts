@@ -627,9 +627,9 @@ export function convertToLoadHint<T extends Entity>(
         mergeNormalizedHints(loadHint, { [p.fieldName]: convertToLoadHint(meta, subHint, allowCustomKeys) });
       } else if (p instanceof RecursiveM2mCollectionImpl) {
         mergeNormalizedHints(loadHint, { [p.fieldName]: convertToLoadHint(meta, subHint, allowCustomKeys) });
-      } else if (p instanceof ReactiveAsyncMethodImpl) {
-        // Keep the method so entities with the same parent share its cached `isLoaded` result.
-        // I.e. inlining { author: "booksWithTitle" } makes Joist scan the author's books once per book.
+      } else if (p instanceof ReactiveAsyncMethodImpl || p instanceof PropertyImpl) {
+        // Keep the property or method so siblings share their parent's cached `isLoaded` check.
+        // I.e. expanding { author: "numberOfBooks2" } makes Joist scan the author's books once per book.
         mergeNormalizedHints(loadHint, { [key]: {} });
       } else if (p && p.reactiveHint) {
         mergeNormalizedHints(loadHint, convertToLoadHint(meta, p.reactiveHint, allowCustomKeys));

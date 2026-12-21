@@ -1,4 +1,5 @@
 import { type Entity } from "src/Entity.ts";
+import { getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
 import { type LoadHint, type Loaded, isLoaded } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
@@ -10,6 +11,7 @@ import {
 } from "src/reactivity/reactiveHints.ts";
 import { PropertyT } from "src/relations/PropertySymbols.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCycleError.ts";
+import { isInTrustedContext } from "src/trusted.ts";
 import { tryResolve } from "src/utils.ts";
 
 export { PropertyT };
@@ -43,12 +45,10 @@ export function hasProperty<T extends Entity, const H extends LoadHint<T>, V>(
 }
 
 /**
- * Creates a calculated derived value from a load hint + lambda.
+ * Defines a calculated property and declares which fields affect its value.
  *
- * The property can be accessed by default as a promise, with `someProperty.load()`.
- *
- * But if `someProperty` is used as a populate hint, then it can be accessed synchronously,
- * with `someProperty.get`.
+ * Call `someProperty.load()` to load the dependencies and calculate the value.
+ * `em.populate` loads the dependencies so you can calculate the value later with `someProperty.get`.
  */
 export function hasReactiveProperty<T extends Entity, const H extends ReactiveHint<T>, V>(
   reactiveHint: H,
@@ -60,10 +60,9 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 }
 
 export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
-  // We'll probe for loaded if undefined
-  #loaded: boolean | undefined = undefined;
+  #loaded = false;
   #isCheckingLoaded = false;
-  #loadPromise: any;
+  #loadPromise: Promise<V> | undefined;
 
   readonly #entity: T;
   readonly #hint: H | undefined;
@@ -73,7 +72,7 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
     private fieldName: string,
     hint: H | ReactiveHint<T>,
     private fn: (entity: Loaded<T, H>) => V,
-    private opts: { isReactive?: boolean } = {},
+    opts: { isReactive?: boolean } = {},
   ) {
     const { isReactive = false } = opts;
     this.#entity = entity;
@@ -82,14 +81,20 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
   }
 
   load(): Promise<V> {
-    if (!this.isLoaded) {
-      const { loadHint, fn } = this;
-      return (this.#loadPromise ??= this.#entity.em.populate(this.#entity, loadHint).then((loaded) => {
-        this.#loaded = true;
-        return fn(loaded);
+    if (this.isLoaded) return tryResolve(() => this.get);
+    // Share only the pending load. A later call may need different dependencies after a relation changes.
+    return (this.#loadPromise ??= this.loadDependencies()
+      .then(() => this.get)
+      .finally(() => {
+        this.#loadPromise = undefined;
       }));
-    }
-    return tryResolve(() => this.get);
+  }
+
+  /** Populate only needs the dependencies. The caller can calculate the value later with `.get`. */
+  async loadDependencies(forceReload?: boolean): Promise<void> {
+    if (forceReload) this.resetIsLoaded();
+    await this.#entity.em.populate(this.#entity, { hint: this.loadHint, forceReload });
+    this.#markLoaded();
   }
 
   get loadHint(): H {
@@ -109,18 +114,33 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
     return this.fn(this.#entity as Loaded<T, H>);
   }
 
-  get isLoaded() {
-    // Probe the first time, which is useful for factories that are DeepNew
-    if (this.#loaded === undefined) {
-      if (this.#isCheckingLoaded) {
-        this.#isCheckingLoaded = false;
-        throw new RecursiveCycleError({ entity: this.#entity, fieldName: this.fieldName }, [this.#entity]);
-      }
-      this.#isCheckingLoaded = true;
-      this.#loaded = isLoaded(this.#entity, this.loadHint);
+  get isLoaded(): boolean {
+    if (this.#loaded) return true;
+    if (this.#isCheckingLoaded) {
+      throw new RecursiveCycleError({ entity: this.#entity, fieldName: this.fieldName }, [this.#entity]);
+    }
+    this.#isCheckingLoaded = true;
+    try {
+      const loaded = isLoaded(this.#entity, this.loadHint);
+      // A direct load can make a reactive property ready without a mutation to clear a cached `false`.
+      // With a visibility hook, only trusted checks see every member and can confirm all dependencies loaded.
+      if (loaded && (!hasVisibilityHook(this.#entity) || isInTrustedContext())) this.#markLoaded();
+      return loaded;
+    } finally {
       this.#isCheckingLoaded = false;
     }
-    return !!this.#loaded;
+  }
+
+  resetIsLoaded(): void {
+    this.#loaded = false;
+  }
+
+  /** Remembers that the property's dependencies are ready. */
+  #markLoaded(): void {
+    this.#loaded = true;
+    // Both property types recalculate on every `.get`. We only cache whether the dependencies are loaded.
+    // Reuse the collection cache so a write or refresh makes us check again.
+    getEmInternalApi(this.#entity.em).isLoadedCache.addNaive(this);
   }
 
   declare [PropertyT]: T;

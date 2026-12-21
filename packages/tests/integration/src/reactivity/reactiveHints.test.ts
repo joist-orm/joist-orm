@@ -386,31 +386,30 @@ describe("reactiveHints", () => {
       });
     });
 
-    it("works with reactive fields through polys with logical relations", () => {
-      expect(convertToLoadHint(getMetadata(Comment), { parent: "commentParentInfo" })).toEqual({
+    it("keeps each parent type's reactive property in a polymorphic load hint", () => {
+      // Given a comment that reads information about its parent
+      const hint = { parent: "commentParentInfo" } as const;
+      // When Joist determines what the comment needs to load
+      const loadHint = convertToLoadHint<Comment>(getMetadata(Comment), hint);
+      // Then the load hint names commentParentInfo for each possible parent type
+      expect(loadHint).toEqual({
         parent: {
-          "numberOfBooks@Author": {},
-          "reviews@Book": { isPublic: {} },
-          "parentOldTask@TaskOld": {},
+          "commentParentInfo@Author": {},
+          "commentParentInfo@Book": {},
+          "commentParentInfo@BookReview": {},
+          "commentParentInfo@Publisher": {},
+          "commentParentInfo@TaskOld": {},
         },
       });
     });
 
-    it("does not squash multiple expanded hints", () => {
-      // Given one Author hasReactiveProperty that goes through publisher -> comments
-      expect(convertToLoadHint(am, ["latestComment2"])).toEqual({
-        publisher: { comments: {} },
-        comments: {},
-      });
-      // And another Author hasReactiveProperty that goes through publisher -> authors
-      expect(convertToLoadHint(am, ["allPublisherAuthorNames"])).toEqual({
-        publisher: { authors: {} },
-      });
-      // When we access both of them at the same time, then the hints are merged
-      expect(convertToLoadHint(am, ["latestComment2", "allPublisherAuthorNames"])).toEqual({
-        publisher: { authors: {}, comments: {} },
-        comments: {},
-      });
+    it("keeps both reactive properties when their dependencies overlap", () => {
+      // Given two properties that read different collections on the author's publisher
+      const hint = ["latestComment2", "allPublisherAuthorNames"] as const;
+      // When Joist prepares to load both properties
+      const loadHint = convertToLoadHint<Author>(am, hint);
+      // Then the load hint keeps both property names
+      expect(loadHint).toEqual({ latestComment2: {}, allPublisherAuthorNames: {} });
     });
   });
 

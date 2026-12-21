@@ -11,7 +11,7 @@ import { ensureLazyDataRows } from "../../../orm/build/drivers/patchPgProtocol.c
 import { executeRowDataQuery, pgColumnDecoders } from "../../../orm/build/drivers/PostgresDriver.cjs";
 import { WireRowData } from "../../../orm/build/drivers/WireRowData.cjs";
 
-const connectionString = process.env.DATABASE_URL ?? "postgres://joist:local@localhost:5435/joist";
+const connectionString = process.env.DATABASE_URL ?? "postgres://joist:local@localhost/joist";
 
 /**
  * Focused tests for the lazy wire-row `RowData` (see JS-ROW-STORE-DESIGN.md), i.e. the

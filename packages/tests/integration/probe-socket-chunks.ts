@@ -11,7 +11,7 @@ import pg from "pg";
  */
 async function main(): Promise<void> {
   const client = new pg.Client({
-    connectionString: process.env.DATABASE_URL ?? "postgres://joist:local@localhost:5435/joist",
+    connectionString: process.env.DATABASE_URL ?? "postgres://joist:local@localhost/joist",
     pipeline: true,
   });
   await client.connect();

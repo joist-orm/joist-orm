@@ -9,9 +9,9 @@
     "directory": "packages/tests/untagged-ids"
   },
   "scripts": {
-    "migrate": "env-cmd tsx ../../migration-utils",
-    "test": "jest --runInBand --logHeapUsage",
-    "codegen": "env-cmd tsx ../../codegen"
+    "migrate": "../../../run.sh env-cmd tsx ../../migration-utils",
+    "test": "../../../run.sh jest --runInBand --logHeapUsage",
+    "codegen": "../../../run.sh env-cmd tsx ../../codegen"
   },
   "dependencies": {
     "joist-orm": "workspace:*"

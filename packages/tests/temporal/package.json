@@ -9,9 +9,9 @@
     "directory": "packages/tests/temporal"
   },
   "scripts": {
-    "migrate": "DATABASE_URL=postgres://joist:local@localhost:5435/temporal node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
-    "test": "NODE_OPTIONS=--experimental-vm-modules jest --runInBand --logHeapUsage",
-    "codegen": "node ../../codegen"
+    "migrate": "DATABASE_URL=postgres://joist:local@localhost/temporal ../../../run.sh node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
+    "test": "NODE_OPTIONS=--experimental-vm-modules ../../../run.sh jest --runInBand --logHeapUsage",
+    "codegen": "../../../run.sh node ../../codegen"
   },
   "dependencies": {
     "joist-orm": "workspace:*",

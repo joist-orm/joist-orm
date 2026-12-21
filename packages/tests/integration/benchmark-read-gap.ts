@@ -62,7 +62,7 @@ const joistReaders: Record<string, Reader> = {
  *
  * yarn tsdown && cd packages/tests/integration && \
  *   BENCH_VARIANTS=pojo,joist BENCH_SIZES=1000,100000 BENCH_RUNS=7 \
- *   node --expose-gc --import tsx -r tsconfig-paths/register benchmark-read-gap.ts
+ *   ../../../run.sh node --expose-gc --import tsx -r tsconfig-paths/register benchmark-read-gap.ts
  */
 async function main(): Promise<void> {
   if (process.env.BENCH_CHILD) {
@@ -162,7 +162,7 @@ function runChild(
     env: {
       ...process.env,
       PLUGINS: "",
-      DATABASE_URL: process.env.DATABASE_URL ?? "postgres://joist:local@localhost:5435/joist_stock",
+      DATABASE_URL: process.env.DATABASE_URL ?? "postgres://joist:local@localhost/joist_stock",
       BENCH_CHILD: variant,
       BENCH_SIZE: String(size),
       BENCH_ORDER: order,

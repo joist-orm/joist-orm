@@ -10,9 +10,9 @@
     "directory": "packages/tests/bun"
   },
   "scripts": {
-    "migrate": "DATABASE_URL=postgres://joist:local@localhost:5435/bun node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
-    "codegen": "node ../../codegen",
-    "test": "bun test --reporter=junit --reporter-outfile=../../../artifacts/junit-tests-bun.xml"
+    "migrate": "DATABASE_URL=postgres://joist:local@localhost/bun ../../../run.sh node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
+    "codegen": "../../../run.sh node ../../codegen",
+    "test": "../../../run.sh bun test --reporter=junit --reporter-outfile=../../../artifacts/junit-tests-bun.xml"
   },
   "dependencies": {
     "bun-types": "^1.4.5",

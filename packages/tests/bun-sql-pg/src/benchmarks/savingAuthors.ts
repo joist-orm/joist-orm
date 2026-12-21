@@ -31,7 +31,7 @@ async function main() {
   await sql.end();
 }
 
-// yarn clinic flame -- node --env-file .env --import=tsx ./src/benchmarks/loading-authors.ts
-// yarn env-cmd tsx ./src/benchmarks/loading-authors.ts
+// ../../../run.sh yarn clinic flame -- node --env-file .env --import=tsx ./src/benchmarks/loading-authors.ts
+// ../../../run.sh yarn env-cmd tsx ./src/benchmarks/loading-authors.ts
 // bun src/saving-authors.ts
 main();

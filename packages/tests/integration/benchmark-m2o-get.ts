@@ -17,7 +17,7 @@ import { newEntityManager, testDriver } from "./src/testEm";
  * Set `BENCH_OWN_RELATION=1` to try storing the reference directly on every book after first access.
  *
  * yarn exec tsdown && cd packages/tests/integration && \
- *   DATABASE_URL=postgres://joist:local@localhost:5435/joist_stock PLUGINS= \
+ *   DATABASE_URL=postgres://joist:local@localhost/joist_stock PLUGINS= \
  *   node --expose-gc --import tsx -r tsconfig-paths/register benchmark-m2o-get.ts
  */
 async function main(): Promise<void> {

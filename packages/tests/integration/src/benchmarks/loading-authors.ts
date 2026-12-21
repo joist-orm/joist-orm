@@ -6,7 +6,7 @@ async function main() {
   const mitata = await import("mitata");
   const { run, bench, group } = mitata;
 
-  const sql = postgres("postgres://joist:local@localhost:5435/joist", { max: 4 });
+  const sql = postgres("postgres://joist:local@localhost/joist", { max: 4 });
 
   /*
   SELECT flush_database();
@@ -63,6 +63,6 @@ async function main() {
   await sql.end();
 }
 
-// yarn clinic flame -- node --env-file .env --import=tsx ./src/benchmarks/loading-authors.ts
-// yarn env-cmd tsx ./src/benchmarks/loading-authors.ts
+// ../../../run.sh yarn clinic flame -- node --env-file .env --import=tsx ./src/benchmarks/loading-authors.ts
+// ../../../run.sh yarn env-cmd tsx ./src/benchmarks/loading-authors.ts
 main();

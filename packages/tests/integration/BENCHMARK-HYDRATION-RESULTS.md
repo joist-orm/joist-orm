@@ -4,7 +4,7 @@ Command:
 
 ```bash
 cd packages/tests/integration
-../../../node_modules/.bin/env-cmd -f ../../../local.env -- node --expose-gc --import tsx -r tsconfig-paths/register benchmark-hydration-registration.ts
+../../../run.sh ../../../node_modules/.bin/env-cmd -f ../../../local.env -- node --expose-gc --import tsx -r tsconfig-paths/register benchmark-hydration-registration.ts
 ```
 
 Environment:

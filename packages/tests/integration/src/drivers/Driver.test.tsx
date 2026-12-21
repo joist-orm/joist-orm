@@ -9,7 +9,7 @@ import { newEntityManager } from "src/testEm";
 describe("Driver", () => {
   it("enables pipelining for consumer pools", async () => {
     const pool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL ?? "postgres://joist:local@localhost:5435/joist",
+      connectionString: process.env.DATABASE_URL ?? "postgres://joist:local@localhost/joist",
     });
     try {
       new PostgresDriver(pool);

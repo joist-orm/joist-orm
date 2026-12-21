@@ -2,7 +2,7 @@
   "codegenPlugins": [],
   "codemodVersion": 3,
   "contextType": "Context@src/context",
-  "databaseUrl": "postgres://joist:local@localhost:5435/schema_misc",
+  "databaseUrl": "postgres://joist:local@localhost/schema_misc",
   "entities": {
     "Artist": { "tag": "artist" },
     "Author": { "tag": "a" },

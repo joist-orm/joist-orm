@@ -432,7 +432,9 @@ function primitiveColumnCodec(config: Config, column: PrimitiveField): Code {
 
 /** Emits read protection only for configured fields, leaving ordinary reads on the default path. */
 function maybeAssertUnchanged(config: Config, meta: EntityDbMetadata, fieldName: string): Code | "" {
-  return config.entities[meta.name]?.fields?.[fieldName]?.assertUnchanged ? code`assertUnchanged: true,` : "";
+  const assertUnchanged = config.entities[meta.name]?.fields?.[fieldName]?.assertUnchanged;
+  if (assertUnchanged === "field") return code`assertUnchanged: "field",`;
+  return assertUnchanged ? code`assertUnchanged: true,` : "";
 }
 
 /**
@@ -444,12 +446,10 @@ function validateAssertUnchangedFields(config: Config, meta: EntityDbMetadata): 
   for (const [fieldName, field] of Object.entries(config.entities[meta.name]?.fields ?? {})) {
     if (!field.assertUnchanged) continue;
 
+    // `fieldConfig`'s refine already rejects lazy and derived fields, except `"field"` on a ReactiveField.
+    // Only codegen knows whether the name is a stored scalar of this entity, i.e. not a typo or a relation.
     const scalar = [...meta.primitives, ...meta.enums, ...meta.pgEnums].find((f) => f.fieldName === fieldName);
-    if (
-      !scalar ||
-      ("derived" in scalar && (scalar.derived === "sync" || scalar.derived === "async")) ||
-      ("lazy" in scalar && scalar.lazy)
-    ) {
+    if (!scalar) {
       throw new Error(
         `assertUnchanged on ${meta.name}.${fieldName} requires a stored scalar field declared on this entity`,
       );

@@ -12,23 +12,24 @@ import type { ParsedCteClause } from "src/queries/find/QueryParser.ts";
 export function buildUnnestCte(alias: string, columns: OpColumn[], columnValues: any[][]): ParsedCteClause {
   // Make any arrays-of-arrays rectangular by filling them with nulls
   ensureRectangularArraySizes(columns, columnValues);
-  // Use unnest or unnest_arrays depending on whether the column is an array column
-  const selects = columns.map((c) => {
-    if (c.dbType.endsWith("[]")) {
-      if (c.isNullableArray) {
-        return `unnest_arrays(?::${c.dbType}[], true)`;
-      } else {
-        return `unnest_arrays(?::${c.dbType}[])`;
-      }
-    } else {
-      return `unnest(?::${c.dbType}[])`;
-    }
-  });
+  const selects = columns.map(unnestSelect);
   return {
     alias,
     columns,
     query: { kind: "raw", sql: `SELECT ${selects.join(", ")}`, bindings: columnValues },
   };
+}
+
+/**
+ * Returns the `unnest` call that turns one bound array of values back into a column.
+ *
+ * Array columns use `unnest_arrays`, which strips the padding added by `ensureRectangularArraySizes`.
+ */
+export function unnestSelect(c: OpColumn): string {
+  if (c.dbType.endsWith("[]")) {
+    return c.isNullableArray ? `unnest_arrays(?::${c.dbType}[], true)` : `unnest_arrays(?::${c.dbType}[])`;
+  }
+  return `unnest(?::${c.dbType}[])`;
 }
 
 export function ensureRectangularArraySizes(columns: OpColumn[], columnValues: any[][]): void {

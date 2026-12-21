@@ -373,7 +373,11 @@ function readField(
   const isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
 
   const field = metadata.allFields[fieldName];
-  if (!isInternal && field?.assertUnchanged) em.assertUnchanged(entity);
+  if (!isInternal && field?.assertUnchanged) {
+    // A `"field"` config only protects this field's value, while `true` protects the whole row version.
+    if (field.assertUnchanged === "field") em.assertUnchanged(entity, [fieldName]);
+    else em.assertUnchanged(entity);
+  }
   // Hooks may replace a cached value, so inspect current storage only after they finish.
   const { data } = instanceData;
   if (!(fieldName in data) && !instanceData.isNewEntity) {

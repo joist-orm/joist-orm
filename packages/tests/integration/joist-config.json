@@ -42,7 +42,7 @@
       "uniqueBy": [["ssn"]]
     },
     "AuthorSchedule": { "fields": { "overview": { "assertUnchanged": true } }, "tag": "authorSchedule" },
-    "AuthorStat": { "tag": "as" },
+    "AuthorStat": { "fields": { "nullableText": { "assertUnchanged": "field" } }, "tag": "as" },
     "Book": {
       "fields": { "search": { "derived": "async" } },
       "orderBy": "title",
@@ -93,7 +93,7 @@
       "abstract": true,
       "fields": {
         "bookAdvanceTitlesSnapshot": { "derived": "async" },
-        "favoriteAuthorName": { "derived": "async" },
+        "favoriteAuthorName": { "assertUnchanged": "field", "derived": "async" },
         "numberOfBookAdvancesSnapshot": { "derived": "async" },
         "numberOfBookReviews": { "derived": "async" },
         "status": { "assertUnchanged": true },

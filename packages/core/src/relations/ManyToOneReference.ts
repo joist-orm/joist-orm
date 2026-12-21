@@ -17,6 +17,7 @@ import {
   toIdOf,
   toTaggedId,
 } from "src/index.ts";
+import { isDeleted } from "src/InstanceData.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
@@ -174,7 +175,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     ensureNotDeleted(this.entity, "pending");
     const value = this.loadedValue();
     // Pending-hard-deletes read as unset, unless the caller asked for them; see `filterDeleted`
-    return !withDeleted && value !== undefined && value.isDeletedEntity ? (undefined as N) : value;
+    return !withDeleted && value !== undefined && isDeleted(value) ? (undefined as N) : value;
   }
 
   get getWithDeleted(): U | N {

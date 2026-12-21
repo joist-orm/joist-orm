@@ -228,11 +228,11 @@ export abstract class CriticCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get name(): string {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.name : getField(this, "name");
+    return (this.__readFields & 16) !== 0 ? this.__values.name : getField(this, "name");
   }
 
   set name(name: string) {
@@ -240,11 +240,11 @@ export abstract class CriticCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 64) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 64) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

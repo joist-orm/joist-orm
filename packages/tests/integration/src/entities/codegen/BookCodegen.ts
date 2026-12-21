@@ -315,11 +315,11 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 32) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get title(): string {
-    return (this.__readFields & 4096) !== 0 ? this.__data.data.title : getField(this, "title");
+    return (this.__readFields & 4096) !== 0 ? this.__values.title : getField(this, "title");
   }
 
   set title(title: string) {
@@ -327,7 +327,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get order(): number {
-    return (this.__readFields & 128) !== 0 ? this.__data.data.order : getField(this, "order");
+    return (this.__readFields & 128) !== 0 ? this.__values.order : getField(this, "order");
   }
 
   set order(order: number) {
@@ -335,7 +335,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get notes(): string {
-    return (this.__readFields & 64) !== 0 ? this.__data.data.notes : getField(this, "notes");
+    return (this.__readFields & 64) !== 0 ? this.__values.notes : getField(this, "notes");
   }
 
   set notes(notes: string) {
@@ -343,7 +343,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get acknowledgements(): string | undefined {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.acknowledgements : getField(this, "acknowledgements");
+    return (this.__readFields & 1) !== 0 ? this.__values.acknowledgements : getField(this, "acknowledgements");
   }
 
   set acknowledgements(acknowledgements: string | undefined) {
@@ -351,7 +351,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get authorsNickNames(): string | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.authorsNickNames : getField(this, "authorsNickNames");
+    return (this.__readFields & 4) !== 0 ? this.__values.authorsNickNames : getField(this, "authorsNickNames");
   }
 
   set authorsNickNames(authorsNickNames: string | undefined) {
@@ -364,7 +364,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   abstract readonly search: ReactiveField<Book, string | undefined>;
 
   get deletedAt(): Date | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.deletedAt : getField(this, "deletedAt");
+    return (this.__readFields & 16) !== 0 ? this.__values.deletedAt : getField(this, "deletedAt");
   }
 
   set deletedAt(deletedAt: Date | undefined) {
@@ -372,11 +372,11 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 8) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 8192) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 8192) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

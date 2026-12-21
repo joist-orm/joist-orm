@@ -210,11 +210,11 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get name(): string | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.name : getField(this, "name");
+    return (this.__readFields & 4) !== 0 ? this.__values.name : getField(this, "name");
   }
 
   set name(name: string | undefined) {
@@ -226,11 +226,11 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   abstract readonly numberOfBookReviewsFormatted: ReactiveField<PublisherGroup, string>;
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 64) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 64) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

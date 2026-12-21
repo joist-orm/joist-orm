@@ -13,6 +13,7 @@ import {
   getMetadataForField,
   isLoaded,
 } from "src/index.ts";
+import { stateOf } from "src/InstanceData.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
@@ -88,7 +89,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     super(entity);
     this.#field = field;
     this.#isJoinTableLoaded = getInstanceData(entity).isOrWasNew;
-    (getInstanceData(entity).relations ??= {})[this.fieldName] = this;
+    (stateOf(entity).__relations ??= {})[this.fieldName] = this;
   }
 
   /**

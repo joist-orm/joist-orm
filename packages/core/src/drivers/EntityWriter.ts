@@ -10,6 +10,7 @@ import {
 } from "src/EntityMetadata.ts";
 import { getField, isChangeableField } from "src/fields.ts";
 import type { Todo } from "src/flush/Todo.ts";
+import { stateOf } from "src/InstanceData.ts";
 import { keyToNumber } from "src/keys.ts";
 import { type FieldColumn, type TimestampSerde, hasSerde } from "src/serde/fieldSerde.ts";
 import { groupBy, indexBy } from "src/utils.ts";
@@ -285,7 +286,6 @@ function groupEntitiesByTable(entities: Entity[]): Array<[EntityMetadata, Entity
 }
 
 type BindingColumn = OpColumn & Pick<FieldColumn, "dbValue">;
-type EntityWithData = Entity & { __data: { data: Record<string, unknown> } };
 
 /**
  * Builds a *columnar* array of bindings for the given `entities` and `columns`.
@@ -301,10 +301,10 @@ function collectBindings(
 ): any[][] {
   const entityCount = entities.length;
   const bindings: any[][] = new Array(columns.length);
-  const entitiesWithData = entities as EntityWithData[];
-  // Cache data separately; this benchmarks faster than `entities[i].__data.data` in the inner loop.
+  // Read each entity's `__values` once, outside the column loop. Otherwise the inner loop would read
+  // it again for every column of every entity.
   const entityData = new Array(entityCount);
-  for (let i = 0; i < entityCount; i++) entityData[i] = entitiesWithData[i].__data.data;
+  for (let i = 0; i < entityCount; i++) entityData[i] = stateOf(entities[i]).__values;
   for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
     const column = columns[columnIndex];
     const columnValues: any[] = new Array(entityCount);

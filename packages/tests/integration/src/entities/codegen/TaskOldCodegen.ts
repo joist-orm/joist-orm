@@ -237,11 +237,11 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 256) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get specialOldField(): number {
-    return (this.__readFields & 16384) !== 0 ? this.__data.data.specialOldField : getField(this, "specialOldField");
+    return (this.__readFields & 16384) !== 0 ? this.__values.specialOldField : getField(this, "specialOldField");
   }
 
   set specialOldField(specialOldField: number) {
@@ -250,7 +250,7 @@ export abstract class TaskOldCodegen extends Task implements Entity {
 
   get specialOldFieldWithDefault(): number {
     return (this.__readFields & 32768) !== 0
-      ? this.__data.data.specialOldFieldWithDefault
+      ? this.__values.specialOldFieldWithDefault
       : getField(this, "specialOldFieldWithDefault");
   }
 
@@ -259,9 +259,7 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   get sharedSubtypeField(): number | undefined {
-    return (this.__readFields & 2048) !== 0
-      ? this.__data.data.sharedSubtypeField
-      : getField(this, "sharedSubtypeField");
+    return (this.__readFields & 2048) !== 0 ? this.__values.sharedSubtypeField : getField(this, "sharedSubtypeField");
   }
 
   set sharedSubtypeField(sharedSubtypeField: number | undefined) {

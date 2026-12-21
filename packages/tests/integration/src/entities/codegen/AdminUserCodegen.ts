@@ -143,11 +143,11 @@ export abstract class AdminUserCodegen extends User implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 32) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get role(): string {
-    return (this.__readFields & 4096) !== 0 ? this.__data.data.role : getField(this, "role");
+    return (this.__readFields & 4096) !== 0 ? this.__values.role : getField(this, "role");
   }
 
   set role(role: string) {

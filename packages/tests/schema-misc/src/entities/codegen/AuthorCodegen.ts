@@ -174,11 +174,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get firstName(): string {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.firstName : getField(this, "firstName");
+    return (this.__readFields & 4) !== 0 ? this.__values.firstName : getField(this, "firstName");
   }
 
   set firstName(firstName: string) {
@@ -186,7 +186,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get lastName(): string | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.lastName : getField(this, "lastName");
+    return (this.__readFields & 16) !== 0 ? this.__values.lastName : getField(this, "lastName");
   }
 
   set lastName(lastName: string | undefined) {
@@ -194,7 +194,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get delete(): boolean | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.delete : getField(this, "delete");
+    return (this.__readFields & 2) !== 0 ? this.__values.delete : getField(this, "delete");
   }
 
   set delete(value: boolean | undefined) {
@@ -202,11 +202,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

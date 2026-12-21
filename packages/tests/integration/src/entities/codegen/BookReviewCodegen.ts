@@ -234,11 +234,11 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get rating(): number {
-    return (this.__readFields & 128) !== 0 ? this.__data.data.rating : getField(this, "rating");
+    return (this.__readFields & 128) !== 0 ? this.__values.rating : getField(this, "rating");
   }
 
   set rating(rating: number) {
@@ -252,11 +252,11 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   abstract readonly isTestChain: ReactiveField<BookReview, boolean>;
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 256) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 256) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

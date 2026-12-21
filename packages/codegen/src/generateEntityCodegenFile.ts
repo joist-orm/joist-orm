@@ -158,7 +158,7 @@ export function generateEntityCodegenFile(
     !config.idType || config.idType === "tagged-string"
       ? code`return this.idTaggedMaybe;`
       : code`
-        return (this.__data.idCache ??= ${toIdOf}(${metadata}, this.idTaggedMaybe)) as ${entity.idName} | undefined;
+        return (this.__untaggedId ??= ${toIdOf}(${metadata}, this.idTaggedMaybe)) as ${entity.idName} | undefined;
       `;
   const idType = getIdType(config);
   const idDbType = meta.primaryKey.columnType === "int" ? "number" : "string";
@@ -1417,5 +1417,5 @@ function fieldReadExpression(indexes: ReadonlyMap<string, number>, fieldName: st
   const index = indexes.get(fieldName) ?? fail(`Missing first-read index for ${fieldName}`);
   const bit = 1 << (index & 31);
   const word = index < 32 ? "__readFields" : `__readFields${index >>> 5}`;
-  return code`(this.${word} & ${bit}) !== 0 ? this.__data.data.${fieldName} : ${getField}(this, "${fieldName}")`;
+  return code`(this.${word} & ${bit}) !== 0 ? this.__values.${fieldName} : ${getField}(this, "${fieldName}")`;
 }

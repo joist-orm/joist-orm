@@ -1,35 +1,53 @@
-import { baseEntityCstr } from "src/BaseEntity.ts";
+import { BaseEntity } from "src/BaseEntity.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 import { getLazyFields } from "src/getProperties.ts";
 import { fail, hasAnyKey } from "src/utils.ts";
 
-// Marks a constructor like Author has having had our relation getters installed
-const lazySymbol = Symbol("lazy");
+// `newEntity` caches each entity constructor's allocator under this key. A constructor with an
+// allocator also has our relation getters installed.
+const allocatorSymbol = Symbol("allocator");
+
+/** `newEntity` constructs one entity type's instances with this class; see `newAllocator`. */
+type Allocator = new (em: EntityManager, isNew: boolean) => Entity;
 
 /**
  * Constructs an instance of `cstr` but with relations all made lazy.
  *
- * Specifically we avoid going through `new` b/c that invokes the `constructor` which instantiates
- * the instance-level class fields/relations like `books = hasMany`.
- *
- * Instead, we just call `Object.create`, which does not make any constructor/super calls, and instead
- * let any `this.books` accesses resolve to the getters we've installed on the prototype.
+ * We call `new` on the type's allocator instead of `new cstr(...)`, so the instance-level fields
+ * like `books = hasMany()` never run; see `newAllocator`.
  */
 export function newEntity<T extends Entity>(em: EntityManager, cstr: EntityConstructor<T>, isNew: boolean): T {
-  if (!Object.hasOwn(cstr, lazySymbol)) {
-    moveRelationsToGetters(cstr);
-    (cstr as any)[lazySymbol] = true;
-  }
+  // Check for an own property, because a subtype like `SmallPublisher` inherits `Publisher`'s static
+  // fields. Without this check, `SmallPublisher` would reuse `Publisher`'s allocator and get
+  // `Publisher` instances.
+  if (!Object.hasOwn(cstr, allocatorSymbol)) (cstr as any)[allocatorSymbol] = newAllocator(cstr);
+  return new (cstr as any)[allocatorSymbol](em, isNew) as T;
+}
+
+/**
+ * Returns a class that constructs instances of `cstr` with only the ORM's internal state.
+ *
+ * This side-steps the `Author` constructor that initializes instance-level fields like `books = hasMany()`,
+ * which instead we've shoved up to be getters on the prototype. The returned class extends `BaseEntity`
+ * directly, so `new` runs only the `BaseEntity` constructor, but its instances inherit from `Author.prototype`.
+ *
+ * Each entity type gets its own class because V8 decides how many field slots to allocate per constructor.
+ * I.e. V8 sees that every `Author` ends up with the same fields, and allocates exactly that many slots in
+ * each `Author`. When we tried one shared constructor with `Reflect.construct`, every entity carried
+ * 17 to 49 unused slots.
+ */
+function newAllocator(cstr: EntityConstructor<any>): Allocator {
   const meta = getMetadata(cstr);
   if (meta.ctiAbstract) fail(`Cannot create an instance of abstract entity ${meta.type}`);
-  // This side-steps the `Author` constructor that initializes fields instance-level fields, which instead
-  // we've shoved up to be getters on the prototype. Only the internal `__data` and first-read words
-  // are initialized on each instance by the `baseEntityCstr` call.
-  const entity = Object.create(cstr.prototype) as T;
-  baseEntityCstr(em, entity as any, isNew);
-  return entity;
+  moveRelationsToGetters(cstr);
+
+  const allocator: any = class extends (BaseEntity as any) {};
+  // Delete the allocator's own `constructor` so that `author.constructor` resolves to `Author` through the prototype
+  delete allocator.prototype.constructor;
+  Object.setPrototypeOf(allocator.prototype, cstr.prototype);
+  return allocator as Allocator;
 }
 
 function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
@@ -38,7 +56,7 @@ function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
     if (value instanceof LazyRelation) {
       Object.defineProperty(cstr.prototype, fieldName, {
         get(this: any) {
-          return ((this.__data.relations ??= {})[fieldName] ??= value.create(this, fieldName));
+          return ((this.__relations ??= {})[fieldName] ??= value.create(this, fieldName));
         },
       });
     } else if (fieldName === "transientFields") {

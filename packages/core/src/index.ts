@@ -6,6 +6,7 @@ import { type EntityConstructor, type MaybeAbstractEntityConstructor, getEmInter
 import { type EntityMetadata, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { getField, setField } from "src/fields.ts";
 import { getProperties } from "src/getProperties.ts";
+import { isDeleted } from "src/InstanceData.ts";
 import type { New } from "src/loading/loadHints.ts";
 import { isAllSqlPaths } from "src/loading/loadLens.ts";
 import { FactoryInitialValue } from "src/newTestInstance.ts";
@@ -459,7 +460,7 @@ export function setOpt<T extends Entity>(
 }
 
 export function ensureNotDeleted(entity: Entity, ignore?: "pending"): void {
-  if (entity.isDeletedEntity && (ignore === undefined || getInstanceData(entity).isDeletedAndFlushed)) {
+  if (isDeleted(entity) && (ignore === undefined || getInstanceData(entity).isDeletedAndFlushed)) {
     fail(`${entity} is marked as deleted`);
   }
 }

@@ -204,11 +204,11 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 8) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get name(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.name : getField(this, "name");
+    return (this.__readFields & 32) !== 0 ? this.__values.name : getField(this, "name");
   }
 
   set name(name: string | undefined) {
@@ -216,15 +216,15 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 128) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 128) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   get eagerEmbedding(): number[] | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.eagerEmbedding : getField(this, "eagerEmbedding");
+    return (this.__readFields & 4) !== 0 ? this.__values.eagerEmbedding : getField(this, "eagerEmbedding");
   }
 
   set eagerEmbedding(eagerEmbedding: number[] | undefined) {

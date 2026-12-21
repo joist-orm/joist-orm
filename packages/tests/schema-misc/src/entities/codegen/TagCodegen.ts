@@ -160,11 +160,11 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 1) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get title(): string {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.title : getField(this, "title");
+    return (this.__readFields & 2) !== 0 ? this.__values.title : getField(this, "title");
   }
 
   set title(title: string) {

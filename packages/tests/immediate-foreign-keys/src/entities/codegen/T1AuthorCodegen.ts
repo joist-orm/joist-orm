@@ -133,7 +133,7 @@ export abstract class T1AuthorCodegen extends BaseEntity<EntityManager, number, 
   }
 
   get idMaybe(): T1AuthorId | undefined {
-    return (this.__data.idCache ??= toIdOf(t1AuthorMeta, this.idTaggedMaybe)) as T1AuthorId | undefined;
+    return (this.__untaggedId ??= toIdOf(t1AuthorMeta, this.idTaggedMaybe)) as T1AuthorId | undefined;
   }
 
   get idTagged(): TaggedId {
@@ -141,11 +141,11 @@ export abstract class T1AuthorCodegen extends BaseEntity<EntityManager, number, 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get firstName(): string {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.firstName : getField(this, "firstName");
+    return (this.__readFields & 1) !== 0 ? this.__values.firstName : getField(this, "firstName");
   }
 
   set firstName(firstName: string) {

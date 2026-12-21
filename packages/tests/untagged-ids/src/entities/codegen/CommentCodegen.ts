@@ -161,7 +161,7 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   }
 
   get idMaybe(): CommentId | undefined {
-    return (this.__data.idCache ??= toIdOf(commentMeta, this.idTaggedMaybe)) as CommentId | undefined;
+    return (this.__untaggedId ??= toIdOf(commentMeta, this.idTaggedMaybe)) as CommentId | undefined;
   }
 
   get idTagged(): TaggedId {
@@ -169,11 +169,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get text(): string {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.text : getField(this, "text");
+    return (this.__readFields & 8) !== 0 ? this.__values.text : getField(this, "text");
   }
 
   set text(text: string) {
@@ -181,11 +181,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

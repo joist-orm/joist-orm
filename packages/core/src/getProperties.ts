@@ -1,5 +1,6 @@
 import { BaseEntity } from "src/BaseEntity.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { isEntityStateField } from "src/InstanceData.ts";
 import { LazyRelation } from "src/newEntity.ts";
 import { fail, partition } from "src/utils.ts";
 
@@ -50,8 +51,10 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
 
   // We can look directly at the `instance` to find all relations (`has...` calls), and any other
   // instance-level fields (of which only the special `transientFields` is expected/allowed).
+  // Skip the ORM's own state, i.e. `__values`. Every entity has these plain fields, and without this
+  // filter we would reject them as invalid class fields.
   const [relationFields, otherFields] = partition(
-    Object.entries(instance),
+    Object.entries(instance).filter(([fieldName]) => !isEntityStateField(fieldName)),
     ([, value]) => value instanceof LazyRelation,
   );
 
@@ -100,9 +103,9 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
   // need to clear out any properties directly on the fake instance now that we're done with it and use a proxy to
   // intercept any attempts to access `this` from within the callbacks and fail.
   Object.setPrototypeOf(instance, afterGetPropertiesInstancePrototypeProxy);
-  for (const prop of Object.getOwnPropertyNames(instance)) {
-    if (prop !== "__data") delete instance[prop];
-  }
+  // `getOwnPropertyNames` skips symbol keys, so the instance keeps its `InstanceData`, and
+  // `getMetadata(instance)` still works.
+  for (const prop of Object.getOwnPropertyNames(instance)) delete instance[prop];
 
   return cached;
 }

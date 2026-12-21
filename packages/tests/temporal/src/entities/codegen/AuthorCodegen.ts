@@ -270,11 +270,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 16) !== 0 ? this.__data.data.id : getField(this, "id");
+    return (this.__readFields & 16) !== 0 ? this.__values.id : getField(this, "id");
   }
 
   get firstName(): string {
-    return (this.__readFields & 8) !== 0 ? this.__data.data.firstName : getField(this, "firstName");
+    return (this.__readFields & 8) !== 0 ? this.__values.firstName : getField(this, "firstName");
   }
 
   set firstName(firstName: string) {
@@ -282,7 +282,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get lastName(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__data.data.lastName : getField(this, "lastName");
+    return (this.__readFields & 32) !== 0 ? this.__values.lastName : getField(this, "lastName");
   }
 
   set lastName(lastName: string | undefined) {
@@ -290,7 +290,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get birthday(): Temporal.PlainDate {
-    return (this.__readFields & 1) !== 0 ? this.__data.data.birthday : getField(this, "birthday");
+    return (this.__readFields & 1) !== 0 ? this.__values.birthday : getField(this, "birthday");
   }
 
   set birthday(birthday: Temporal.PlainDate) {
@@ -298,7 +298,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get childrenBirthdays(): Temporal.PlainDate[] {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.childrenBirthdays : getField(this, "childrenBirthdays");
+    return (this.__readFields & 2) !== 0 ? this.__values.childrenBirthdays : getField(this, "childrenBirthdays");
   }
 
   set childrenBirthdays(childrenBirthdays: Temporal.PlainDate[]) {
@@ -306,7 +306,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get maybeBirthdays(): Temporal.PlainDate[] | undefined {
-    return (this.__readFields & 64) !== 0 ? this.__data.data.maybeBirthdays : getField(this, "maybeBirthdays");
+    return (this.__readFields & 64) !== 0 ? this.__values.maybeBirthdays : getField(this, "maybeBirthdays");
   }
 
   set maybeBirthdays(maybeBirthdays: Temporal.PlainDate[] | undefined) {
@@ -314,7 +314,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get timestamp(): Temporal.PlainDateTime {
-    return (this.__readFields & 4096) !== 0 ? this.__data.data.timestamp : getField(this, "timestamp");
+    return (this.__readFields & 4096) !== 0 ? this.__values.timestamp : getField(this, "timestamp");
   }
 
   set timestamp(timestamp: Temporal.PlainDateTime) {
@@ -322,7 +322,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get timestamps(): Temporal.PlainDateTime[] {
-    return (this.__readFields & 8192) !== 0 ? this.__data.data.timestamps : getField(this, "timestamps");
+    return (this.__readFields & 8192) !== 0 ? this.__values.timestamps : getField(this, "timestamps");
   }
 
   set timestamps(timestamps: Temporal.PlainDateTime[]) {
@@ -330,7 +330,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get maybeTimestamps(): Temporal.PlainDateTime[] | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__data.data.maybeTimestamps : getField(this, "maybeTimestamps");
+    return (this.__readFields & 256) !== 0 ? this.__values.maybeTimestamps : getField(this, "maybeTimestamps");
   }
 
   set maybeTimestamps(maybeTimestamps: Temporal.PlainDateTime[] | undefined) {
@@ -338,7 +338,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get time(): Temporal.PlainTime | undefined {
-    return (this.__readFields & 512) !== 0 ? this.__data.data.time : getField(this, "time");
+    return (this.__readFields & 512) !== 0 ? this.__values.time : getField(this, "time");
   }
 
   set time(time: Temporal.PlainTime | undefined) {
@@ -346,7 +346,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get times(): Temporal.PlainTime[] {
-    return (this.__readFields & 2048) !== 0 ? this.__data.data.times : getField(this, "times");
+    return (this.__readFields & 2048) !== 0 ? this.__values.times : getField(this, "times");
   }
 
   set times(times: Temporal.PlainTime[]) {
@@ -354,7 +354,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get maybeTimes(): Temporal.PlainTime[] | undefined {
-    return (this.__readFields & 128) !== 0 ? this.__data.data.maybeTimes : getField(this, "maybeTimes");
+    return (this.__readFields & 128) !== 0 ? this.__values.maybeTimes : getField(this, "maybeTimes");
   }
 
   set maybeTimes(maybeTimes: Temporal.PlainTime[] | undefined) {
@@ -362,7 +362,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get timeToMicros(): Temporal.PlainTime | undefined {
-    return (this.__readFields & 1024) !== 0 ? this.__data.data.timeToMicros : getField(this, "timeToMicros");
+    return (this.__readFields & 1024) !== 0 ? this.__values.timeToMicros : getField(this, "timeToMicros");
   }
 
   set timeToMicros(timeToMicros: Temporal.PlainTime | undefined) {
@@ -370,11 +370,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get createdAt(): Temporal.ZonedDateTime {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 4) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
   }
 
   get updatedAt(): Temporal.ZonedDateTime {
-    return (this.__readFields & 16384) !== 0 ? this.__data.data.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16384) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
   }
 
   /**

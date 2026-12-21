@@ -135,7 +135,7 @@ This approach required using `ts-patch`, which made integration with other runti
 
 Starting with version 1.268.0, Joist has moved to a pure JavaScript runtime solution that eliminates the need for `joist-transform-properties`. The new implementation:
 
-- **Uses JavaScript prototypes**: Creates entity instances with `Object.create(Author.prototype)` without invoking constructors
+- **Uses JavaScript prototypes**: Creates entity instances that inherit from `Author.prototype` without invoking the `Author` constructor
 - **Runtime lazy loading**: Relations are created on-demand using prototype getters instead of compile-time transforms
 - **Simpler build process**: No longer requires TypeScript transform configuration in your build tools
 

@@ -9,10 +9,10 @@ import {
   type ReadOnlyCollection,
   ensureNotDeleted,
   getEmInternalApi,
-  getInstanceData,
   getMetadata,
   getMetadataForField,
 } from "src/index.ts";
+import { stateOf } from "src/InstanceData.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
@@ -54,7 +54,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   constructor(entity: T, field: ManyToManyField) {
     super(entity);
     this.#field = field;
-    (getInstanceData(entity).relations ??= {})[field.fieldName] = this;
+    (stateOf(entity).__relations ??= {})[field.fieldName] = this;
   }
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {

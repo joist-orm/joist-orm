@@ -1,5 +1,5 @@
 import { expect as jestExpect } from "@jest/globals";
-import { DeepNew, getInstanceData } from "joist-orm";
+import { DeepNew } from "joist-orm";
 import { alignedAnsiStyleSerializer } from "src/alignedAnsiStyleSerializer";
 import { Author, Book, ParentGroup, newAuthor, newBook, newPublisher } from "src/entities";
 import { insertParentGroup } from "src/entities/inserts";
@@ -373,7 +373,7 @@ describe("toMatchEntity", () => {
     await em.flush();
     // This test assumes that no Author rules loaded `comments` during
     // flush, and so this is the 1st time comments is being accessed
-    expect(Object.keys(getInstanceData(a1).relations ?? {})).toEqual(expect.arrayContaining(["comments"]));
+    expect(Object.keys((a1 as any).__relations ?? {})).toEqual(expect.arrayContaining(["comments"]));
     expect(a1).toMatchEntity({ comments: [] });
   });
 

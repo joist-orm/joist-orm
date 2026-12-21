@@ -516,8 +516,8 @@ describe("relationAccess", () => {
     });
   });
 
-  describe("hasReactiveProperty", () => {
-    it("rechecks hidden collection members when trusted code reads isLoaded", async () => {
+  describe("hasProperty and hasReactiveProperty", () => {
+    it("checks hidden collection members when reading isLoaded", async () => {
       // Given a book with a review whose visibility dependencies are unloaded
       await insertAuthor({ first_name: "Ann" });
       await insertBook({ title: "First", author_id: 1 });
@@ -526,11 +526,102 @@ describe("relationAccess", () => {
       const em = newEntityManager();
       em.addPlugin(new HiddenMemberPlugin("br:1"));
       const book = await em.load(Book, "b:1", "reviews");
-      void book.commentParentInfo.isLoaded;
-      // When trusted code checks whether the book can count public reviews
-      const loaded = runInTrustedContext(() => book.commentParentInfo.isLoaded);
-      // Then the hidden review still needs its dependencies
+      // When the caller checks whether the book can summarize its reviews
+      const loaded = book.commentParentInfo.isLoaded;
+      // Then Joist checks the hidden review too and sees its missing dependencies
       expect(loaded).toBe(false);
+    });
+
+    it("loads and calculates through hidden collection members", async () => {
+      // Given a book with a public review
+      await insertAuthor({ first_name: "Ann", age: 30, graduated: new Date() });
+      await insertBook({ title: "First", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true });
+      // And the plugin hides that review from the caller
+      const em = newEntityManager();
+      em.addPlugin(new HiddenMemberPlugin("br:1"));
+      const book = await em.load(Book, "b:1");
+      // When the caller loads the book's review summary
+      const info = await book.commentParentInfo.load();
+      // Then the property runs as trusted domain logic and includes the hidden review
+      expect(info).toBe("reviews=1");
+    });
+
+    it("populates hidden dependencies so a caller can read .get", async () => {
+      // Given a book with a public review
+      await insertAuthor({ first_name: "Ann", age: 30, graduated: new Date() });
+      await insertBook({ title: "First", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true });
+      // And the plugin hides that review from the caller
+      const em = newEntityManager();
+      em.addPlugin(new HiddenMemberPlugin("br:1"));
+      // When the caller populates the book's review summary and reads it
+      const book = await em.load(Book, "b:1", "commentParentInfo");
+      // Then populate loads the hidden review's dependencies so .get succeeds
+      expect(book.commentParentInfo.get).toBe("reviews=1");
+    });
+
+    it("calculates its value even when beforeGetField blocks a dependency", async () => {
+      // Given a review with a comment
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ title: "First", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      await insertComment({ text: "Great", parent_book_review_id: 1 });
+      // And the plugin blocks the caller from reading `review.comment` directly
+      const em = newEntityManager();
+      em.addPlugin(new ProtectedFieldsHookPlugin(["comment"]));
+      const review = await em.load(BookReview, "br:1");
+      // When the caller loads the review's visibility property
+      const isPublic = await review.isPublic2.load();
+      // Then the property reads the protected comment in trusted context
+      expect(isPublic).toBe(true);
+    });
+
+    it("denies access when beforeGetField protects the property itself", async () => {
+      // Given a review
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ title: "First", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      // And the plugin blocks the caller from reading `isPublic2`
+      const em = newEntityManager();
+      em.addPlugin(new ProtectedFieldsPlugin(["isPublic2"]));
+      const review = await em.load(BookReview, "br:1", "isPublic2");
+      // When the caller tries to read or load the property
+      expect(() => review.isPublic2.get).toThrow("Cannot read isPublic2");
+      await expect(review.isPublic2.load()).rejects.toThrow("Cannot read isPublic2");
+      // Then the property callback never ran
+      expect(review.transientFields.numberOfIsPublic2Calcs).toBe(0);
+    });
+
+    it("throws for untrusted callers when a property returns a hidden entity", async () => {
+      // Given an author with one comment
+      await insertAuthor({ first_name: "Ann" });
+      await insertComment({ text: "Secret", parent_author_id: 1 });
+      // And the plugin hides that comment from the caller
+      const em = newEntityManager();
+      em.addPlugin(new HiddenMemberPlugin("comment:1"));
+      const author = await em.load(Author, "a:1", "latestComment2");
+      // When an untrusted caller reads or loads the property
+      // Then Joist throws a permission error
+      expect(() => author.latestComment2.get).toThrow("No read permission for Author.latestComment2 target");
+      await expect(author.latestComment2.load()).rejects.toThrow("No read permission for Author.latestComment2 target");
+      // And trusted code still receives the hidden comment
+      expect(runInTrustedContext(() => author.latestComment2.get?.id)).toBe("comment:1");
+    });
+
+    it("omits hidden entities when a property returns an array", async () => {
+      // Given an author with one visible comment and one hidden comment
+      await insertAuthor({ first_name: "Ann" });
+      await insertComment({ text: "Visible", parent_author_id: 1 });
+      await insertComment({ text: "Secret", parent_author_id: 1 });
+      const em = newEntityManager();
+      em.addPlugin(new HiddenMemberPlugin("comment:2"));
+      const author = await em.load(Author, "a:1", "latestComments");
+      // When an untrusted caller reads the property
+      const visible = author.latestComments.get;
+      // Then the untrusted caller sees only the visible comment, while trusted code sees both
+      expect(visible.map((c) => c.id)).toEqual(["comment:1"]);
+      expect(runInTrustedContext(() => author.latestComments.get.map((c) => c.id))).toEqual(["comment:1", "comment:2"]);
     });
   });
 

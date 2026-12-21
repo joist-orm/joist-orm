@@ -1,4 +1,4 @@
-import type { Entity } from "src/Entity.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
 import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
@@ -84,6 +84,21 @@ export function checkVisibleReference<V extends Entity | undefined>(entity: Enti
   return value;
 }
 
+/**
+ * For untrusted callers, throws `UnauthorizedAccessError` on a hidden entity or drops hidden entities from an array.
+ *
+ * Leaves the input array untouched so callers that cache it keep the unfiltered list for trusted reads.
+ */
+export function checkVisiblePropertyValue<V>(entity: Entity, field: string, plugins: PluginManager, value: V): V {
+  if (!(plugins.fieldReadHooks & hasCanViewEntity) || isInTrustedContext()) return value;
+  if (isEntity(value)) {
+    checkVisibleTarget(entity, field, value);
+    return value;
+  }
+  if (Array.isArray(value)) return filterMembers(plugins, value) as V;
+  return value;
+}
+
 /** Replaces the public membership while retaining invisible members in canonical state. */
 export function replaceVisible<U extends Entity>(
   entity: Entity,
@@ -123,15 +138,15 @@ export class UnauthorizedAccessError extends Error {
   }
 }
 
-/** Asks `canViewEntity` about each member, and returns the visible ones in their original order. */
-function filterMembers<U extends Entity>(plugins: PluginManager, values: readonly U[]): U[] {
+/** Asks `canViewEntity` about each entity item, and returns the visible items in their original order. */
+function filterMembers<U>(plugins: PluginManager, values: readonly U[]): U[] {
   let visible: U[] | undefined;
   for (let i = 0; i < values.length; i++) {
     const value = values[i];
-    if (plugins.canViewEntity(value)) {
+    if (!isEntity(value) || plugins.canViewEntity(value)) {
       visible?.push(value);
     } else {
-      // Keep the original array unless visibility actually removes a member.
+      // Allocate a copy only when `canViewEntity` hides an item, starting with the visible items before `i`.
       visible ??= values.slice(0, i);
     }
   }

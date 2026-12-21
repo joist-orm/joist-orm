@@ -253,13 +253,14 @@ async function copyToPayload(
         try {
           target = value.get;
         } catch (error) {
-          // Omit a hidden reference target, but let a denied field or an error in a derived getter propagate.
+          // Omit a hidden reference or property target.
+          // Rethrow `beforeGetField` errors and errors from derived getters.
           if (!(error instanceof UnauthorizedAccessError && error.entity === entity && error.field === entityKey)) {
             throw error;
           }
         }
-        // Relations already hide invisible targets, but properties and reactive getters that return entities do not.
-        if (plugins && !(value instanceof AbstractRelationImpl)) target = visibleTarget(plugins, target);
+        // Relations and properties already check `canViewEntity` in `.get`, while reactive getters do not.
+        if (plugins && value instanceof ReactiveGetterImpl) target = visibleTarget(plugins, target);
         await copyToPayloadValue(plugins, payload, payloadKey, target, nextHint);
       } else {
         // The column's serde owns its domain value (e.g. Temporal.PlainDate, JSONB, or an enum array)
@@ -311,7 +312,7 @@ function copyToPayloadValue(
   }
 }
 
-/** Hides invisible entities returned by properties and reactive getters. */
+/** Drops hidden entities from a reactive getter's return value, turning a single hidden entity into `undefined`. */
 function visibleTarget(plugins: PluginManager, target: unknown): unknown {
   if (isEntity(target)) return plugins.canViewEntity(target) ? target : undefined;
   if (Array.isArray(target)) return target.filter((item) => !isEntity(item) || plugins.canViewEntity(item));

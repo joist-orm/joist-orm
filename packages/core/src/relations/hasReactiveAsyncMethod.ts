@@ -90,6 +90,8 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
 
   /** Clears application state synchronously, before the next calculation or flush. */
   resetIsLoaded(): void {
+    // Reloading a dependency can already have notified the application before the method's `finally` runs.
+    if (this.loaded === undefined) return;
     this.loaded = undefined;
     this.onInvalidate?.(this.entity);
   }

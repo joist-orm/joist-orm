@@ -12,17 +12,17 @@ describe("keys", () => {
     });
 
     it("fails on incorrect tag", () => {
-      const meta: any = { tagName: "b" };
+      const meta: any = { tagName: "b", idDbType: "int" };
       expect(isTaggedId(meta, "a:1")).toBe(false);
     });
 
     it("fails on invalid int ids", () => {
-      const meta: any = { idType: "int" };
+      const meta: any = { tagName: "a", idDbType: "int" };
       expect(isTaggedId(meta, "a:1d")).toBe(false);
     });
 
     it("fails on invalid uuid ids", () => {
-      const meta: any = { idType: "uuid" };
+      const meta: any = { tagName: "a", idDbType: "uuid" };
       expect(isTaggedId(meta, "a:20000000-0000-0000-0000-00000000000!")).toBe(false);
     });
   });

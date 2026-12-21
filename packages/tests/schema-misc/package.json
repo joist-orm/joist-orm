@@ -9,9 +9,9 @@
     "directory": "packages/tests/schema-misc"
   },
   "scripts": {
-    "migrate": "DATABASE_URL=postgres://joist:local@localhost:5435/schema_misc node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
-    "test": "jest --runInBand --logHeapUsage",
-    "codegen": "node ../../codegen"
+    "migrate": "DATABASE_URL=postgres://joist:local@localhost/schema_misc ../../../run.sh node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
+    "test": "../../../run.sh jest --runInBand --logHeapUsage",
+    "codegen": "../../../run.sh node ../../codegen"
   },
   "dependencies": {
     "joist-orm": "workspace:*",

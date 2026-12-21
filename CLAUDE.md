@@ -16,8 +16,10 @@ To run tests in this project:
 
 3. To run a specific test file:
    ```bash
-   yarn jest --runInBand -- [test-file-pattern]
+   yarn test-stock [test-file-pattern]
    ```
+
+   Each working copy runs its own `db` container, which Docker publishes on a random host port. The `test-*`, `migrate`, and `codegen` scripts look up that port via the root `run.sh`, so run tests through them. If you call `jest` directly, `PGPORT` stays unset, and the tests try the default port 5432 instead of this working copy's port. Run any other command that connects to the database through `run.sh` too, i.e. `../../../run.sh node --import tsx benchmark.ts`.
 
 4. Each `test-*` variant has a dedicated database and the variants can run in parallel. Keep tests within each variant in one `jest --runInBand` process because its test files share that variant's database.
 

@@ -2,7 +2,7 @@
   "codegenPlugins": [],
   "codemodVersion": 3,
   "contextType": "Context@../../context.ts",
-  "databaseUrl": "postgres://joist:local@localhost:5435/bun",
+  "databaseUrl": "postgres://joist:local@localhost/bun",
   "entities": { "Author": { "tag": "a" }, "Book": { "tag": "b" } },
   "entitiesDirectory": "./src/entities",
   "esm": true,

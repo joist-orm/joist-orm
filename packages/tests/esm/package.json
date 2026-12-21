@@ -10,9 +10,9 @@
     "directory": "packages/tests/esm"
   },
   "scripts": {
-    "migrate": "DATABASE_URL=postgres://joist:local@localhost:5435/esm node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
-    "codegen": "node ../../codegen && graphql-codegen --config graphql-codegen.mjs",
-    "test": "NODE_OPTIONS=--experimental-vm-modules jest --runInBand --logHeapUsage"
+    "migrate": "DATABASE_URL=postgres://joist:local@localhost/esm ../../../run.sh node-pg-migrate up --decamelize=false --migrations-dir=./migrations",
+    "codegen": "../../../run.sh node ../../codegen && graphql-codegen --config graphql-codegen.mjs",
+    "test": "NODE_OPTIONS=--experimental-vm-modules ../../../run.sh jest --runInBand --logHeapUsage"
   },
   "dependencies": {
     "joist-graphql-resolver-utils": "workspace:*",

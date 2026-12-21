@@ -10,8 +10,8 @@
     "directory": "packages/tests/bun-sql-pg"
   },
   "scripts": {
-    "codegen": "node ../../codegen",
-    "test-skip": "NODE_OPTIONS=--experimental-vm-modules jest --runInBand --logHeapUsage"
+    "codegen": "../../../run.sh node ../../codegen",
+    "test-skip": "NODE_OPTIONS=--experimental-vm-modules ../../../run.sh jest --runInBand --logHeapUsage"
   },
   "dependencies": {
     "bun-types": "^1.4.5",

@@ -6,13 +6,13 @@ import pg from "pg";
 import postgres from "postgres";
 
 const pool = new pg.Pool({
-  connectionString: "postgres://joist:local@localhost:5435/joist",
+  connectionString: "postgres://joist:local@localhost/joist",
   max: 4,
   pipeline: true,
 });
 const knex: Knex = createKnex(pool);
 
-const sql = postgres("postgres://joist:local@localhost:5435/joist", { max: 4 });
+const sql = postgres("postgres://joist:local@localhost/joist", { max: 4 });
 
 async function main() {
   await knex.raw("select flush_database()");

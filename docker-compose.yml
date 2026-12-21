@@ -3,8 +3,11 @@ services:
     build:
       context: ./
       dockerfile: db.dockerfile
+    # Compose names the project after the working copy's directory, so each working copy gets its own db container.
+    # Two containers can't publish the same host port, so let Docker pick a free one.
+    # run.sh looks up that port and passes it to commands as PGPORT.
     ports:
-      - 5435:5432
+      - "5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d joist -h 127.0.0.1"]
       interval: 1s

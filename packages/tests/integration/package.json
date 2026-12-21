@@ -9,14 +9,14 @@
     "directory": "packages/tests/integration"
   },
   "scripts": {
-    "benchmark-field-access": "DATABASE_URL=postgres://joist:local@localhost:5435/joist_stock PLUGINS= node --expose-gc --import tsx -r tsconfig-paths/register benchmark-field-access.ts",
-    "migrate": "DECAMELIZE=false env-cmd tsx ../../migration-utils",
+    "benchmark-field-access": "DATABASE_URL=postgres://joist:local@localhost/joist_stock PLUGINS= ../../../run.sh node --expose-gc --import tsx -r tsconfig-paths/register benchmark-field-access.ts",
+    "migrate": "DECAMELIZE=false ../../../run.sh env-cmd tsx ../../migration-utils",
     "test": "concurrently --kill-others-on-fail --names stock,lazy,postgrejs,lazy-preloading \"yarn test-stock\" \"yarn test-lazy\" \"yarn test-postgrejs\" \"yarn test-lazy-preloading\"",
-    "test-stock": "TEST_VARIANT=stock DATABASE_URL=postgres://joist:local@localhost:5435/joist_stock JOIST_DRIVER=pg JOIST_ROW_DATA=0 PLUGINS= jest --runInBand --logHeapUsage",
-    "test-postgrejs": "TEST_VARIANT=postgrejs DATABASE_URL=postgres://joist:local@localhost:5435/joist_postgrejs JOIST_DRIVER=postgrejs JOIST_ROW_DATA=1 PLUGINS= jest --runInBand --logHeapUsage",
-    "test-lazy": "TEST_VARIANT=lazy DATABASE_URL=postgres://joist:local@localhost:5435/joist_lazy JOIST_DRIVER=pg JOIST_ROW_DATA=1 PLUGINS= jest --runInBand --logHeapUsage",
-    "test-lazy-preloading": "TEST_VARIANT=lazy-preloading DATABASE_URL=postgres://joist:local@localhost:5435/joist_lazy_preloading JOIST_DRIVER=pg JOIST_ROW_DATA=1 PLUGINS=join-preloading jest --runInBand --logHeapUsage",
-    "codegen": "env-cmd tsx ../../codegen && graphql-codegen --config graphql-codegen.mjs",
+    "test-stock": "TEST_VARIANT=stock DATABASE_URL=postgres://joist:local@localhost/joist_stock JOIST_DRIVER=pg JOIST_ROW_DATA=0 PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-postgrejs": "TEST_VARIANT=postgrejs DATABASE_URL=postgres://joist:local@localhost/joist_postgrejs JOIST_DRIVER=postgrejs JOIST_ROW_DATA=1 PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-lazy": "TEST_VARIANT=lazy DATABASE_URL=postgres://joist:local@localhost/joist_lazy JOIST_DRIVER=pg JOIST_ROW_DATA=1 PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-lazy-preloading": "TEST_VARIANT=lazy-preloading DATABASE_URL=postgres://joist:local@localhost/joist_lazy_preloading JOIST_DRIVER=pg JOIST_ROW_DATA=1 PLUGINS=join-preloading ../../../run.sh jest --runInBand --logHeapUsage",
+    "codegen": "../../../run.sh env-cmd tsx ../../codegen && graphql-codegen --config graphql-codegen.mjs",
     "docker:up": "docker compose up -d db",
     "docker:reset": "docker compose exec db ./reset.sh"
   },

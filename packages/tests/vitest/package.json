@@ -9,9 +9,9 @@
     "directory": "packages/tests/vitest"
   },
   "scripts": {
-    "migrate": "env-cmd tsx ../../migration-utils",
-    "test": "vitest run",
-    "codegen": "env-cmd tsx ../../codegen"
+    "migrate": "../../../run.sh env-cmd tsx ../../migration-utils",
+    "test": "../../../run.sh vitest run",
+    "codegen": "../../../run.sh env-cmd tsx ../../codegen"
   },
   "dependencies": {
     "joist-orm": "workspace:*"

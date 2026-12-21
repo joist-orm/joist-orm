@@ -14,7 +14,7 @@ import { newEntityManager, testDriver } from "./src/testEm";
  * no SQL runs, but `testEm` still needs a `DATABASE_URL`.
  *
  * yarn exec tsdown && cd packages/tests/integration && \
- *   DATABASE_URL=postgres://joist:local@localhost:5435/joist_stock PLUGINS= \
+ *   DATABASE_URL=postgres://joist:local@localhost/joist_stock PLUGINS= \
  *   node --import tsx -r tsconfig-paths/register benchmark-relation-get.ts
  */
 async function main(): Promise<void> {

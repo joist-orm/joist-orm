@@ -20,6 +20,16 @@ describe("Author", () => {
     expect(a2.id).toEqual("00000000-0000-0000-000a-000000000001");
   });
 
+  it("finds an author created with an explicit untagged id", async () => {
+    // Given an author created with its untagged uuid already chosen
+    const em = newEntityManager();
+    const a1 = em.create(Author, { id: "30000000-0000-0000-0000-000000000000", firstName: "a1" });
+    // When we look the author up by its tagged id
+    const found = em.getEntity("a:30000000-0000-0000-0000-000000000000");
+    // Then we get the created author
+    expect(found).toBe(a1);
+  });
+
   it("can generate random uuids", async () => {
     const em = newEntityManager({ idAssigner: new RandomUuidAssigner() });
     const a1 = newAuthor(em);

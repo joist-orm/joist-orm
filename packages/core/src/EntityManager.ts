@@ -36,6 +36,7 @@ import { JoinRows, type ManyToManyLike } from "src/flush/JoinRows.ts";
 import type { PendingChange } from "src/flush/PendingChanges.ts";
 import { checkReadDrift } from "src/flush/ReadDrift.ts";
 import { type JoinRowTodo, Todo, combineJoinRows, createTodos, getTodo } from "src/flush/Todo.ts";
+import { IdentityMap } from "src/IdentityMap.ts";
 import {
   CustomCollection,
   CustomReference,
@@ -352,7 +353,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   readonly #maybePendingFlushEntities: Set<Entity> = new Set();
   // Indexes the currently loaded entities by their tagged database ids and stable client ids (i.e. `a#1`). This fixes
   // real-world performance issues where identity lookups scanning `#entities` were an `O(n^2)`.
-  readonly #entitiesById: Map<string, Entity> = new Map();
+  readonly #entitiesById = new IdentityMap<Entity>();
   readonly #entitiesByTag: Map<string, Entity[]> = new Map();
   // Provides field-based indexing for entity types with >1000 entities to optimize findWithNewOrChanged
   readonly #indexManager = new IndexManager();
@@ -1422,9 +1423,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               case "poly": {
                 if (f.kind === "m2o" && f.derived) return undefined;
                 const existingIdOrEntity = getField(entity, f.fieldName);
-                const target = (
-                  isEntity(existingIdOrEntity) ? existingIdOrEntity : this.#getEntity(existingIdOrEntity)
-                ) as Entity | undefined;
+                const target =
+                  // Check undefined b/c an unset m2o has no id to look up, and `IdentityMap.get` requires a string
+                  (
+                    isEntity(existingIdOrEntity) || existingIdOrEntity === undefined
+                      ? existingIdOrEntity
+                      : this.#getEntity(existingIdOrEntity)
+                  ) as Entity | undefined;
                 // Defer relations within the cloned subgraph because setting a clone field before remapping can update
                 // its other side, and that update is not fixed up later. Even for o2m collections that are fixed up,
                 // briefly attaching a cloned child to its source parent would queue reactions on the source parent.
@@ -1471,7 +1476,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           // What's the existing entity? Have we cloned it?
           const existingIdOrEntity = getField(clone, fieldName);
           // Use O(1) lookup via #entitiesById Map instead of O(N) .find() scan
-          const existing = isEntity(existingIdOrEntity) ? existingIdOrEntity : this.#getEntity(existingIdOrEntity);
+          const existing =
+            // Check undefined b/c an unset m2o has no id to look up, and `IdentityMap.get` requires a string
+            isEntity(existingIdOrEntity) || existingIdOrEntity === undefined
+              ? existingIdOrEntity
+              : this.#getEntity(existingIdOrEntity);
           // If we didn't find a loaded entity for this value, assume that it a) itself is not being cloned,
           // and b) we don't need to bother telling it about the newly cloned entity
           if (existing) {
@@ -2761,12 +2770,15 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     const count = rowData.rowCount;
     const entities = new Array(count);
+    // Look up each row's entity through the type's own entities, which can use the number in the row
+    // instead of hashing the tagged id (see `IdentityMap.ofType`).
+    const loaded = this.#entitiesById.ofType(maybeBaseMeta);
     for (let i = 0; i < count; i++) {
       const id = rowData.get(i, "id");
       const taggedId =
         id === undefined || id === null ? fail("No id column was available") : keyToTaggedId(maybeBaseMeta, id)!;
       // See if this is already in our UoW
-      let entity = this.#getEntity(taggedId) as T;
+      let entity = loaded.get(id, taggedId) as unknown as T;
       if (!entity) {
         // Look for __class from the driver telling us which subtype to instantiate
         const meta = findConcreteMeta(maybeBaseMeta, rowData, i);
@@ -2776,9 +2788,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
-        // Seed the id to share the identity-map key string and skip the id serde on first read
+        // Seed the id to skip the id serde on first read. For a string-keyed id, this also shares
+        // the string with the identity map.
         instanceData.data["id"] = taggedId;
-        this.#doRegister(entity as any, taggedId, meta, true);
+        // We just looked this id up and found no entity, so add it without a duplicate check
+        loaded.set(id, taggedId, entity as any);
+        this.#doRegister(entity as any, meta);
       } else if (overwriteExisting) {
         // Usually if the entity already exists, we don't write over it, but in this case we assume that
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
@@ -3436,13 +3451,25 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const data = getInstanceData(entity);
     data.clientId = clientId;
 
-    // #doRegister indexes explicit IDs before setOpts runs. Validate the tag and normalize `a:1`
+    // The block below indexes an explicit id before setOpts runs. Validate the tag and normalize `a:1`
     // to `a1` so the duplicate check catches an author already registered under `a1`.
     if (meta.idType === "tagged-string" && typeof fields.id === "string" && isTaggedId(fields.id)) {
       const id = tagId(meta, fields.id);
       if (id !== fields.id) fields = { ...fields, id };
     }
-    this.#doRegister(entity as any, fields.id);
+    // Add a created entity to the identity map under its client id and its explicit id, and fail if
+    // another instance already has that id. Hydration adds its own entities (see `hydrateFromRowData`).
+    this.#entitiesById.set(clientId, entity as any);
+    // The caller may pass `fields.id` as a number or an untagged string, i.e. 7 for a type with number
+    // ids. Tag it, i.e. to `a:7`, because the identity map's keys are always tagged ids.
+    const taggedId = tagId(meta, fields.id);
+    if (taggedId) {
+      if (this.#getEntity(taggedId) !== undefined) {
+        throw new Error(`Entity ${entity} has a duplicate instance already loaded`);
+      }
+      this.#entitiesById.set(taggedId, entity as any);
+    }
+    this.#doRegister(entity as any);
 
     // api will be undefined during getFakeInstance
     const api = getEmInternalApi(this);
@@ -3487,18 +3514,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
   }
 
-  /** Registers a newly-instantiated entity with our EntityManager; only called by #doCreate and hydrate. */
-  #doRegister(entity: Entity, id?: string, meta?: EntityMetadata, skipDuplicateCheck: boolean = false): void {
+  /**
+   * Registers a newly-instantiated entity with our EntityManager; only called by #doCreate and hydrate.
+   *
+   * This does not add the entity to `#entitiesById`, because each caller adds it under its own ids.
+   */
+  #doRegister(entity: Entity, meta?: EntityMetadata): void {
     // Keep our indexes up to date...
-    const maybeId = id ?? entity.idTaggedMaybe;
-    if (maybeId) {
-      if (!skipDuplicateCheck && this.#getEntity(maybeId) !== undefined) {
-        throw new Error(`Entity ${entity} has a duplicate instance already loaded`);
-      }
-      this.#entitiesById.set(maybeId, entity);
-    }
-    const clientId = getInstanceData(entity).clientId;
-    if (clientId) this.#entitiesById.set(clientId, entity);
     getInstanceData(entity).entityIndex = this.#entitiesArray.length;
     this.#entitiesArray.push(entity);
 

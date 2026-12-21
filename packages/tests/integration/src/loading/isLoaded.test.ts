@@ -43,6 +43,27 @@ describe("isLoaded", () => {
   });
 
   describe("with an object hint", () => {
+    it.each(["isLoaded", "populate"])(
+      "%s skips checking individual collection members for an empty hint",
+      async (operation) => {
+        // Given an author with two loaded books
+        await insertAuthor({ first_name: "Ann" });
+        await insertBook({ author_id: 1, title: "First" });
+        await insertBook({ author_id: 1, title: "Second" });
+        const em = newEntityManager();
+        const author = await em.load(Author, "1", "books");
+        // And we track iteration on a copy because Joist freezes the loaded books
+        const books = [...author.books.get];
+        const iterator = jest.spyOn(books, Symbol.iterator);
+        jest.spyOn(author.books, "get", "get").mockReturnValue(books);
+        // When the caller asks for just the books
+        if (operation === "isLoaded") isLoaded(author, { books: {} });
+        else await em.populate(author, { books: {} });
+        // Then Joist never starts iterating over the books
+        expect(iterator).not.toHaveBeenCalled();
+      },
+    );
+
     it("returns true if all relations are loaded", async () => {
       await insertAuthor({ first_name: "a" });
       await insertBook({ author_id: 1, title: "t" });

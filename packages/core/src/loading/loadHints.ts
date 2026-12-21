@@ -19,7 +19,7 @@ import type {
 } from "src/relations/index.ts";
 import type { LoadedOneToOneReference } from "src/relations/OneToOneReference.ts";
 import type { OptsOf } from "src/typeMap.ts";
-import { type MaybePromise, type NullOrDefinedOr, fail } from "src/utils.ts";
+import { type MaybePromise, type NullOrDefinedOr, fail, hasAnyKey } from "src/utils.ts";
 
 const deepLoad = Symbol();
 type DeepLoadHint<T extends Entity> = NestedLoadHint<T> & { [deepLoad]: true };
@@ -217,6 +217,7 @@ export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hin
       if (relation.isLoaded) {
         const result = relation.get;
         if (Array.isArray(result)) {
+          if (isEmptyHint(nestedHint)) continue;
           for (const entity of result) {
             if (!isLoaded(entity, nestedHint)) return false;
           }
@@ -260,6 +261,7 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
       if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
       const result = relation.get;
       if (Array.isArray(result)) {
+        if (isEmptyHint(nestedHint)) continue;
         for (const entity of result) {
           if (!isLoadedForPopulate(entity, nestedHint as LoadHint<typeof entity>)) return false;
         }
@@ -317,3 +319,15 @@ export type RelationsIn<T extends Entity> = SubType<T, Relation<any, any>>;
 
 // https://medium.com/dailyjs/typescript-create-a-condition-based-subset-types-9d902cea5b8c
 type SubType<T, C> = Pick<T, { [K in keyof T]: T[K] extends C ? K : never }[keyof T]>;
+
+/**
+ * Returns true when the hint requests no relations on the collection's members.
+ * Check after `.get` so Joist still enforces visibility and evaluates derived properties.
+ *
+ * I.e. checking `{ author: { books: {} } }` for 100 books by one author would otherwise
+ * repeat 100 empty checks for each book.
+ */
+function isEmptyHint(hint: unknown): boolean {
+  if (Array.isArray(hint)) return hint.length === 0;
+  return typeof hint === "object" && hint !== null && !hasAnyKey(hint);
+}

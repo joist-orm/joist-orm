@@ -1,5 +1,5 @@
 import { loadPgMetadata } from "joist-codegen/pgMetadata";
-import { defaultValue, getMetadata, isNewEntity } from "joist-orm";
+import { PropertyImpl, defaultValue, getMetadata, isNewEntity } from "joist-orm";
 import { newPgConnectionConfig } from "joist-utils";
 import { Client } from "pg";
 import {
@@ -577,6 +577,30 @@ describe("Author", () => {
     expect(await a1.numberOfBooks2.load()).toEqual(0);
     const a2 = await em.populate(a1, "numberOfBooks2");
     expect(a2.numberOfBooks2.get).toEqual(0);
+  });
+
+  it("shares the load hint for a reactive property across authors", () => {
+    // Given two authors with the same reactive book count property
+    const em = newEntityManager();
+    const first = newAuthor(em).numberOfBooks2;
+    const second = newAuthor(em).numberOfBooks2;
+    if (!(first instanceof PropertyImpl && second instanceof PropertyImpl)) throw new Error("Expected properties");
+    // When Joist gets the load hint for the first author's book count
+    const hint = first.loadHint;
+    // Then Joist reuses that hint for the second author's book count
+    expect(second.loadHint).toBe(hint);
+  });
+
+  it("leaves other authors' book counts unloaded when one author loads theirs", async () => {
+    // Given two authors whose books have yet to load
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    const em = newEntityManager();
+    const [ann, bob] = await em.loadAll(Author, ["a:1", "a:2"]);
+    // When Ann loads her book count
+    await ann.numberOfBooks2.load();
+    // Then Bob's book count is still unloaded
+    expect(bob.numberOfBooks2.isLoaded).toBe(false);
   });
 
   it("can preload async properties", async () => {

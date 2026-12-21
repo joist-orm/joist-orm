@@ -66,8 +66,8 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
   #loadPromise: any;
 
   readonly #entity: T;
-  #hint: H | undefined;
-  #reactiveHint: ReactiveHint<T> | undefined;
+  readonly #hint: H | undefined;
+  readonly #reactiveHint: ReactiveHint<T> | undefined;
   constructor(
     entity: T,
     private fieldName: string,
@@ -93,11 +93,12 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements
   }
 
   get loadHint(): H {
-    if (!this.#hint) {
-      // Would be nice to statically (but lazily?) cache this...
-      this.#hint = convertToLoadHint(getMetadata(this.#entity), this.#reactiveHint as any) as H;
-    }
-    return this.#hint;
+    // Only `hasProperty` supplies a load hint. `hasReactiveProperty` leaves `#hint` undefined
+    // so every instance uses the shared cache below, even after the first conversion.
+    if (this.#hint !== undefined) return this.#hint;
+    const meta = getMetadata(this.#entity);
+    const cache = meta.config.__data.cachedReactiveLoadHints;
+    return (cache[this.fieldName] ??= convertToLoadHint(meta, this.#reactiveHint!));
   }
 
   get reactiveHint(): ReactiveHint<T> | undefined {

@@ -278,7 +278,31 @@ type NumericId = { tag: string; delimiter: string; keyStart: number };
  * Returns undefined for raw keys and unknown formats. Throws if the tag belongs to a different entity than `meta` expects.
  */
 function parseNumericId(id: string, meta?: HasTagName): NumericId | undefined {
-  // I.e. `book:001` and `book001` both have tagEnd = 4. Their keys start at 5 and 4, respectively.
+  const tagEnd = lettersEnd(id);
+  const keyStart = slugKeyStart(id, tagEnd);
+  if (keyStart === -1) return undefined;
+  const tag = id.slice(0, tagEnd);
+  if (meta && tag !== meta.tagName) {
+    throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
+  }
+  return { tag, delimiter: id.slice(tagEnd, keyStart), keyStart };
+}
+
+/**
+ * Returns where the key of a tagged id starts, i.e. 2 for `b:123` and 4 for the slug `book123`.
+ *
+ * Returns -1 if `id` is not a tagged id in the current or legacy format, i.e. for a client id.
+ * This function does not validate the key, i.e. `b:` returns 2. The one exception is when slugs or
+ * a legacy delimiter are configured: then the key must be all digits, or this returns -1.
+ */
+export function taggedKeyStart(id: string): number {
+  if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) return slugKeyStart(id, lettersEnd(id));
+  const delimiterIndex = id.indexOf(tagDelimiter);
+  return delimiterIndex <= 0 ? -1 : delimiterIndex + tagDelimiter.length;
+}
+
+/** Returns the length of the leading ASCII letters of `id`, which is where a slug's tag ends. */
+function lettersEnd(id: string): number {
   // Count leading ASCII letters: A–Z (65–90) and a–z (97–122).
   let tagEnd = 0;
   while (tagEnd < id.length) {
@@ -287,7 +311,17 @@ function parseNumericId(id: string, meta?: HasTagName): NumericId | undefined {
     if (!isLetter) break;
     tagEnd++;
   }
-  if (tagEnd === 0) return undefined;
+  return tagEnd;
+}
+
+/**
+ * Returns where the key of `id` starts. Returns -1 unless `id` is a tag, followed by the current
+ * or legacy delimiter, followed by one or more digits. `tagEnd` is `lettersEnd(id)`.
+ *
+ * I.e. `book:001` and `book001` both have tagEnd = 4. Their keys start at 5 and 4, respectively.
+ */
+function slugKeyStart(id: string, tagEnd: number): number {
+  if (tagEnd === 0) return -1;
 
   // The key must contain at least one ASCII digit (48–57).
   let keyStart = id.length;
@@ -296,16 +330,18 @@ function parseNumericId(id: string, meta?: HasTagName): NumericId | undefined {
     if (code < 48 || code > 57) break;
     keyStart--;
   }
-  if (keyStart === id.length) return undefined;
+  if (keyStart === id.length) return -1;
 
   // Scanning from both ends isolates the exact delimiter, even if one delimiter is a prefix of the other.
-  const delimiter = tagEnd === keyStart ? "" : id.slice(tagEnd, keyStart);
-  if (delimiter !== (tagDelimiter ?? "") && delimiter !== legacyTagDelimiter) return undefined;
-  const tag = id.slice(0, tagEnd);
-  if (meta && tag !== meta.tagName) {
-    throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
-  }
-  return { tag, delimiter, keyStart };
+  // I.e. for `book:001`, the delimiter is `:`, and it must equal the current or the legacy delimiter exactly.
+  const delimiterLength = keyStart - tagEnd;
+  const delimiter = tagDelimiter ?? "";
+  const isCurrent = delimiterLength === delimiter.length && id.startsWith(delimiter, tagEnd);
+  const isLegacy =
+    legacyTagDelimiter !== undefined &&
+    delimiterLength === legacyTagDelimiter.length &&
+    id.startsWith(legacyTagDelimiter, tagEnd);
+  return isCurrent || isLegacy ? keyStart : -1;
 }
 
 /** Reuses current IDs and copies legacy keys as text to preserve leading zeros and bigint precision. */

@@ -697,6 +697,46 @@ describe("EntityManager", () => {
     expect(a1.firstName).toEqual("a1");
   });
 
+  it("finds a hydrated author by its tagged id", async () => {
+    // Given an author row with a positive integer id, which the identity map keys by number
+    const em = newEntityManager();
+    const [a1] = em.hydrate(Author, [{ id: 5, first_name: "a1" }]);
+    // When we look the author up by its tagged id
+    const found = em.getEntity("a:5");
+    // Then we get the hydrated author
+    expect(found).toBe(a1);
+  });
+
+  it("finds a hydrated author with a negative id by its tagged id", async () => {
+    // Given an author row with a negative id, which the identity map cannot key by number
+    const em = newEntityManager();
+    const [a1] = em.hydrate(Author, [{ id: -5, first_name: "a1" }]);
+    // When we look the author up by its tagged id
+    const found = em.getEntity("a:-5");
+    // Then we get the hydrated author
+    expect(found).toBe(a1);
+  });
+
+  it("finds a hydrated author by its tagged id when the driver returns the id as a string", async () => {
+    // Given an author row whose id is a string of digits, as drivers return a bigint
+    const em = newEntityManager();
+    const [a1] = em.hydrate(Author, [{ id: "5", first_name: "a1" }]);
+    // When we look the author up by its tagged id
+    const found = em.getEntity("a:5");
+    // Then we get the hydrated author
+    expect(found).toBe(a1);
+  });
+
+  it("reuses a hydrated author when a later row has the same id as a string", async () => {
+    // Given an author hydrated from a row with a numeric id
+    const em = newEntityManager();
+    const [a1] = em.hydrate(Author, [{ id: 5, first_name: "a1" }]);
+    // When another query returns the same id as a string
+    const [a1b] = em.hydrate(Author, [{ id: "5", first_name: "a1" }]);
+    // Then we get the same author instead of a second instance
+    expect(a1b).toBe(a1);
+  });
+
   it("can hydrate into an existing instance", async () => {
     await insertAuthor({ first_name: "a1" });
     const em = newEntityManager();

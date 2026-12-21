@@ -19,6 +19,16 @@ describe("Author", () => {
     expect(a2.id).toEqual(2);
   });
 
+  it("finds an author created with an explicit number id", async () => {
+    // Given an author created with its id already chosen
+    const em = newEntityManager();
+    const a1 = em.create(Author, { id: 7, firstName: "a1" });
+    // When we look the author up by its tagged id
+    const found = em.getEntity("a:7");
+    // Then we get the created author
+    expect(found).toBe(a1);
+  });
+
   it("can load entities number ids", async () => {
     await insertAuthor({ first_name: "a1" });
     const em = newEntityManager();

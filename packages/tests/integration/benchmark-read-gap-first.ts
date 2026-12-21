@@ -109,10 +109,19 @@ function pollute(): void {
   }
 }
 
+/**
+ * Returns `id` as the driver would return it: a number for an `int` column.
+ *
+ * Set `BENCH_BIGINT=1` to get a string instead, as for a `bigint` column.
+ */
+function dbId(id: number): number | string {
+  return process.env.BENCH_BIGINT === "1" ? String(id) : id;
+}
+
 function makeChildRows(size: number, parentColumn: string): Record<string, unknown>[] {
   return Array.from({ length: size }, (_, i) => ({
-    id: i + 1,
-    [parentColumn]: i + 1,
+    id: dbId(i + 1),
+    [parentColumn]: dbId(i + 1),
     created_at: new Date("2020-01-01T00:00:00.000Z"),
     updated_at: new Date("2020-01-02T00:00:00.000Z"),
   }));
@@ -120,7 +129,7 @@ function makeChildRows(size: number, parentColumn: string): Record<string, unkno
 
 function makeAuthorRows(size: number): Record<string, unknown>[] {
   return Array.from({ length: size }, (_, i) => ({
-    id: i + 1,
+    id: dbId(i + 1),
     first_name: `a${i}`,
     created_at: new Date("2020-01-01T00:00:00.000Z"),
     updated_at: new Date("2020-01-02T00:00:00.000Z"),
@@ -129,9 +138,9 @@ function makeAuthorRows(size: number): Record<string, unknown>[] {
 
 function makeBookRows(size: number): Record<string, unknown>[] {
   return Array.from({ length: size }, (_, i) => ({
-    id: i + 1,
+    id: dbId(i + 1),
     title: `b${i}`,
-    author_id: i + 1,
+    author_id: dbId(i + 1),
     created_at: new Date("2020-01-01T00:00:00.000Z"),
     updated_at: new Date("2020-01-02T00:00:00.000Z"),
   }));

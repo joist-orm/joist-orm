@@ -99,10 +99,10 @@ export class IsLoadedCache {
    * `em.refresh()` also forces a reload of relations that were already loaded.
    */
   resetOnForceReload(relation: { isLoaded: boolean; hasBeenSet?: boolean }): void {
-    if (this.#naiveCache.size === 0) return;
+    if (this.#smartDirtySets === 0 && this.#naiveDirtySets === 0) return;
     // A pending set() makes .get readable even before the collection loads its database rows.
     if (!relation.isLoaded && !relation.hasBeenSet) return;
-    this.#resetNaive();
+    this.resetOnUntrackedChange();
   }
 
   /**
@@ -112,6 +112,28 @@ export class IsLoadedCache {
    */
   resetOnUntrackedChange(): void {
     this.#resetNaive();
+    if (this.#smartDirtySets === 0) return;
+
+    // We don't know which fields changed, so reset all cached checks and notify the application.
+    // I.e. refreshing an author's books can add a book whose tags haven't loaded yet.
+    // Start a fresh cache before calling `onInvalidate` so callbacks can register new checks.
+    const cache = this.#smartCache;
+    this.#smartCache = {};
+    this.#smartDirtySets = 0;
+    // Reset every entry in the old cache before rethrowing the first callback error.
+    const errors: unknown[] = [];
+    for (const fields of Object.values(cache)) {
+      for (const targets of Object.values(fields)) {
+        for (const target of targets) {
+          try {
+            target.resetIsLoaded();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+      }
+    }
+    if (errors.length > 0) throw errors[0];
   }
 
   /** Clears caches whose dependencies Joist cannot track individually. */

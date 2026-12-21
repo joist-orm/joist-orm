@@ -12,8 +12,7 @@ import { remove } from "src/utils.ts";
 
 /** An alias for creating `OneToManyLargeCollection`s. */
 export function hasLargeMany<T extends Entity, U extends Entity>(): LargeCollection<T, U> {
-  return lazyField((entity: T, fieldName) => {
-    const lo2m = getMetadata(entity).allFields[fieldName] as LargeOneToManyField;
+  return lazyField((entity: T, _fieldName, lo2m: LargeOneToManyField) => {
     const Relation = hasVisibilityHook(entity) ? PluginOneToManyLargeCollection : OneToManyLargeCollection;
     return new Relation<T, U>(entity, lo2m);
   });

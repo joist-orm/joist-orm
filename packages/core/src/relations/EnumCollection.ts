@@ -61,8 +61,7 @@ export interface LoadedEnumCollection<T extends Entity, E> extends EnumCollectio
 
 /** An alias for creating `EnumCollection`s. */
 export function hasEnumCollection<T extends Entity, E>(): EnumCollection<T, E> {
-  return lazyField((entity: T, fieldName) => {
-    const field = getMetadata(entity).allFields[fieldName] as ManyToManyEnumField;
+  return lazyField((entity: T, _fieldName, field: ManyToManyEnumField) => {
     return new EnumCollectionImpl<T, E>(entity, field);
   });
 }

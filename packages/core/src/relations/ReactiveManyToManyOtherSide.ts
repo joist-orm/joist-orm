@@ -33,8 +33,7 @@ export function hasReactiveManyToManyOtherSide<T extends Entity, U extends Entit
   T,
   U
 > {
-  return lazyField((entity: T, fieldName) => {
-    const m2m = getMetadata(entity).allFields[fieldName] as ManyToManyField;
+  return lazyField((entity: T, _fieldName, m2m: ManyToManyField) => {
     const Relation = hasVisibilityHook(entity) ? PluginReactiveManyToManyOtherSide : ReactiveManyToManyOtherSideImpl;
     return new Relation<T, U>(entity, m2m);
   });

@@ -1,6 +1,6 @@
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook, sameEntity } from "src/EntityManager.ts";
-import { type EntityMetadata, type ManyToOneField, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts";
 import { getField, setField } from "src/fields.ts";
 import {
   BaseEntity,
@@ -29,8 +29,7 @@ import { maybeAdd, maybeRemove } from "src/utils.ts";
 
 /** An alias for creating `ManyToOneReference`s. */
 export function hasOne<T extends Entity, U extends Entity, N extends never | undefined>(): ManyToOneReference<T, U, N> {
-  return lazyField((entity: T, fieldName) => {
-    const m2o = getMetadata(entity).allFields[fieldName] as ManyToOneField;
+  return lazyField((entity: T, _fieldName, m2o: ManyToOneField) => {
     const Relation = hasVisibilityHook(entity) ? PluginManyToOneReference : ManyToOneReferenceImpl;
     return new Relation<T, U, N>(entity, m2o);
   });

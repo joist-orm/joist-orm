@@ -43,8 +43,7 @@ export function hasReactiveManyToMany<T extends Entity, U extends Entity, const 
   hint: H,
   fn: (entity: Reacted<T, H>) => readonly MaybeReactedEntity<U>[],
 ): ReactiveManyToMany<T, U> {
-  return lazyField((entity: T, fieldName) => {
-    const m2m = getMetadata(entity).allFields[fieldName] as ManyToManyField;
+  return lazyField((entity: T, _fieldName, m2m: ManyToManyField) => {
     const Relation = hasReactiveReadHook(entity) ? PluginReactiveManyToMany : ReactiveManyToManyImpl;
     return new Relation<T, U, H>(entity, m2m, hint, fn);
   });

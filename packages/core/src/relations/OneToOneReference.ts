@@ -13,7 +13,6 @@ import {
   ensureNotDeleted,
   getEmInternalApi,
   getInstanceData,
-  getMetadata,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
@@ -30,8 +29,7 @@ declare const OneToOne: unique symbol;
 
 /** An alias for creating `OneToOneReference`s. */
 export function hasOneToOne<T extends Entity, U extends Entity>(): OneToOneReference<T, U> {
-  return lazyField((entity: T, fieldName) => {
-    const o2o = getMetadata(entity).allFields[fieldName] as OneToOneField;
+  return lazyField((entity: T, _fieldName, o2o: OneToOneField) => {
     const Relation = hasVisibilityHook(entity) ? PluginOneToOneReference : OneToOneReferenceImpl;
     return new Relation<T, U>(entity, o2o);
   });

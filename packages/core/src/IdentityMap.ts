@@ -1,6 +1,6 @@
 import { type Entity } from "src/Entity.ts";
 import { type EntityMetadata, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
-import { taggedIdPrefix, taggedKeyStart } from "src/keys.ts";
+import { keyToTaggedId, taggedIdPrefix, taggedKeyStart } from "src/keys.ts";
 
 /**
  * An EntityManager's loaded entities, by id.
@@ -66,9 +66,10 @@ export class IdentityMap<E extends Entity> {
    */
   ofType(meta: EntityMetadata): EntitiesOfType<E> {
     const baseMeta = getBaseMeta(meta);
-    if (!hasNumericIds(baseMeta)) return new EntitiesOfType(this.#byString);
+    if (!hasNumericIds(baseMeta)) return new EntitiesOfType(baseMeta, this.#byString);
     const prefix = taggedIdPrefix(baseMeta);
-    return new NumericEntitiesOfType(this.#byPrefix.get(prefix) ?? this.#addPrefix(prefix), this.#byString);
+    const byNumber = this.#byPrefix.get(prefix) ?? this.#addPrefix(prefix);
+    return new NumericEntitiesOfType(baseMeta, byNumber, this.#byString);
   }
 
   /**
@@ -103,24 +104,46 @@ export class IdentityMap<E extends Entity> {
 /**
  * One type's entities in an `IdentityMap`, by the id in a database row; see `IdentityMap.ofType`.
  *
- * `get` and `set` take the row's id both as the driver returned it and as a tagged id, i.e. 123 and
- * `b:123`. This class is for types with `uuid` or `text` ids, so it only uses the tagged id.
+ * `get` and `set` take the row's id as the driver returned it. This class is for types with `uuid`
+ * or `text` ids, so it builds the tagged id, i.e. `a:<uuid>`, and uses that as the key.
  */
 export class EntitiesOfType<E extends Entity> {
+  readonly #baseMeta: EntityMetadata;
   readonly #byString: Map<string, E>;
+  /** The last row id that we built a tagged id for, and that tagged id; see `#taggedIdOf`. */
+  #lastDbId: unknown = undefined;
+  #lastTaggedId = "";
 
-  constructor(byString: Map<string, E>) {
+  constructor(baseMeta: EntityMetadata, byString: Map<string, E>) {
+    this.#baseMeta = baseMeta;
     this.#byString = byString;
   }
 
   /** Returns the entity for a row's id. */
-  get(_dbId: unknown, taggedId: string): E | undefined {
-    return this.#byString.get(taggedId);
+  get(dbId: unknown): E | undefined {
+    return this.#byString.get(this.#taggedIdOf(dbId));
   }
 
-  /** Adds `entity` under a row's id. */
-  set(_dbId: unknown, taggedId: string, entity: E): void {
+  /**
+   * Adds `entity` under a row's id.
+   *
+   * Returns the tagged id if we built it as the key, i.e. for a `uuid` id, and undefined if we used the number.
+   */
+  set(dbId: unknown, entity: E): string | undefined {
+    const taggedId = this.#taggedIdOf(dbId);
     this.#byString.set(taggedId, entity);
+    return taggedId;
+  }
+
+  /** Returns the tagged id for a row's id, i.e. `a:<uuid>`. */
+  #taggedIdOf(dbId: unknown): string {
+    // Hydration calls `get` and then `set` for each new row. Reuse the string that `get` built, so
+    // that `set` neither builds nor hashes it again.
+    if (dbId !== this.#lastDbId) {
+      this.#lastDbId = dbId;
+      this.#lastTaggedId = keyToTaggedId(this.#baseMeta, dbId as string | number)!;
+    }
+    return this.#lastTaggedId;
   }
 }
 
@@ -133,20 +156,21 @@ export class EntitiesOfType<E extends Entity> {
 class NumericEntitiesOfType<E extends Entity> extends EntitiesOfType<E> {
   readonly #byNumber: Map<number, E>;
 
-  constructor(byNumber: Map<number, E>, byString: Map<string, E>) {
-    super(byString);
+  constructor(baseMeta: EntityMetadata, byNumber: Map<number, E>, byString: Map<string, E>) {
+    super(baseMeta, byString);
     this.#byNumber = byNumber;
   }
 
-  override get(dbId: unknown, taggedId: string): E | undefined {
+  override get(dbId: unknown): E | undefined {
     const key = maybeNumericKey(dbId);
-    return key !== -1 ? this.#byNumber.get(key) : super.get(dbId, taggedId);
+    return key !== -1 ? this.#byNumber.get(key) : super.get(dbId);
   }
 
-  override set(dbId: unknown, taggedId: string, entity: E): void {
+  override set(dbId: unknown, entity: E): string | undefined {
     const key = maybeNumericKey(dbId);
-    if (key !== -1) this.#byNumber.set(key, entity);
-    else super.set(dbId, taggedId, entity);
+    if (key === -1) return super.set(dbId, entity);
+    this.#byNumber.set(key, entity);
+    return undefined;
   }
 }
 

@@ -1,6 +1,6 @@
 import { type Entity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
-import { checkBeforeGetField, getField, isFieldSet, setField } from "src/fields.ts";
+import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
 import {
   type EntityMetadata,
   type ManyToOneField,
@@ -116,8 +116,7 @@ export class ReactiveReferenceImpl<
   extends AbstractRelationImpl<T, U>
   implements ReactiveReference<T, U, N>, IsLoadedCachable
 {
-  readonly #fieldName: keyof T & string;
-  readonly #otherMeta: EntityMetadata;
+  readonly #field: ManyToOneField;
   #state: RRState<U, N>;
   // #isLoaded doesn't necessary care if we're ref-mode or full-mode, it's just
   // whether a caller can call `.get` and not have it blow up.
@@ -134,9 +133,7 @@ export class ReactiveReferenceImpl<
     private fn: (entity: Reacted<T, H>) => MaybeReactedEntity<U> | N,
   ) {
     super(entity);
-    // Minimizing changes until the other PR lands...
-    this.#fieldName = field.fieldName as keyof T & string;
-    this.#otherMeta = field.otherMetadata();
+    this.#field = field;
     this.#state = new RRUnloadedState<U, N>(this);
     // We can be initialized with [entity | id | undefined], and if it's entity or id, then setImpl
     // will set loaded appropriately; but if we're initialized undefined, then mark loaded here
@@ -181,7 +178,7 @@ export class ReactiveReferenceImpl<
       return Promise.resolve(current as U | N);
     }
     return (this.#loadPromise ??= this.entity.em
-      .load(this.#otherMeta.cstr, current)
+      .load(this.otherMeta.cstr, current)
       .then((loaded) => {
         this.markLoaded(loaded);
         return loaded;
@@ -303,7 +300,7 @@ export class ReactiveReferenceImpl<
   }
 
   get fieldValue(): U | N {
-    return getField(this.entity, this.fieldName);
+    return getFieldByMetadata(this.entity, this.#field);
   }
 
   get getWithDeleted(): U | N {
@@ -421,7 +418,7 @@ export class ReactiveReferenceImpl<
 
   // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
   current(opts?: { withDeleted?: boolean }): U | string | N {
-    const current = getField(this.entity, this.fieldName);
+    const current = getFieldByMetadata(this.entity, this.#field);
     if (current !== undefined && isEntity(current)) {
       return this.filterDeleted(current as U, opts?.withDeleted === true);
     }
@@ -429,11 +426,11 @@ export class ReactiveReferenceImpl<
   }
 
   get fieldName(): string {
-    return this.#fieldName;
+    return this.#field.fieldName;
   }
 
   public get otherMeta(): EntityMetadata<U> {
-    return (getMetadata(this.entity).allFields[this.#fieldName] as ManyToOneField).otherMetadata();
+    return this.#field.otherMetadata();
   }
 
   public get hasBeenSet(): boolean {
@@ -463,7 +460,7 @@ export class ReactiveReferenceImpl<
   }
 
   private get isCascadeDelete(): boolean {
-    return isCascadeDelete(this, this.#fieldName);
+    return isCascadeDelete(this, this.fieldName);
   }
 
   /**
@@ -502,7 +499,7 @@ class PluginReactiveReference<
   N extends never | undefined,
 > extends ReactiveReferenceImpl<T, U, H, N> {
   /**
-   * Unlike a cached ReactiveField, a cached reference returns its target without calling `getField`.
+   * A cached reference returns its target without reading the stored field, so its hooks would never run.
    * Check access to the reference before resolving it, then check the target's visibility for the caller.
    */
   override get get(): U | N {

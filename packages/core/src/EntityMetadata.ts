@@ -151,6 +151,11 @@ export type Field = (
   | OneToOneField
   | PolymorphicField
 ) & {
+  /**
+   * The index in `fieldReadIndexes`. Relations can reuse it instead of looking up the name.
+   * `configureMetadata` sets it only on stored fields in `allFields`. The originals in `fields` lack it.
+   */
+  readIndex?: number;
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;
 };

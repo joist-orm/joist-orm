@@ -38,8 +38,25 @@ import { fail } from "src/utils.ts";
  * The field name is a string because ORM internals already know the field's type.
  */
 export function getField(entity: Entity, fieldName: string, isInternal = false): any {
-  const instanceData = getInstanceData(entity);
-  const index = instanceData.metadata.fieldReadIndexes[fieldName];
+  return getFieldByIndex(entity, getInstanceData(entity), fieldName, undefined, isInternal);
+}
+
+/** Returns the current value with the same read hooks as `getField`, reusing the relation's field index. */
+export function getFieldByMetadata(entity: Entity, field: Field): any {
+  return getFieldByIndex(entity, getInstanceData(entity), field.fieldName, field.readIndex, false);
+}
+
+/** Returns the current value and runs read hooks only if the field is cold. */
+function getFieldByIndex(
+  entity: Entity,
+  instanceData: InstanceData,
+  fieldName: string,
+  readIndex: number | undefined,
+  isInternal: boolean,
+): any {
+  // Reads by name and manually constructed references using `meta.fields` lack the cached index from `allFields`.
+  const index = readIndex ?? instanceData.metadata.fieldReadIndexes[fieldName];
+  // Bit operations treat undefined as zero. If field zero were warm, we'd skip this field's hooks.
   if (typeof index !== "number") fail(`Unknown field ${instanceData.metadata.type}.${fieldName}`);
   // Return warm values here so reads by name don't run the hooks again.
   if ((getFieldReadWord(entity, index >>> 5) & (1 << (index & 31))) !== 0) {
@@ -52,7 +69,7 @@ export function getField(entity: Entity, fieldName: string, isInternal = false):
  * Returns a cold field's value for a generated getter. Codegen knows the index and the getter
  * already checked the warm bit, so we skip both steps here.
  *
- * Other callers should use `getField` to look up the index by name. A mismatched index could
+ * Other callers should use `getField` or `getFieldByMetadata`. A mismatched index could
  * cache another column's value under `fieldName` and let that other field's getter skip its read hooks.
  */
 export function getColdField(entity: Entity, fieldName: string, index: number): any {
@@ -375,7 +392,7 @@ function readField(
   }
 
   const { em, metadata } = instanceData;
-  // Once the field is warm, both generated getters and getField skip this plugin lookup.
+  // Once the field is warm, generated getters and getFieldByIndex skip this plugin lookup.
   const plugins = getEmInternalApi(em).pluginManager;
   const isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
 

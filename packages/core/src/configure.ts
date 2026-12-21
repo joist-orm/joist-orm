@@ -320,7 +320,11 @@ function hookUpBaseTypeAndSubTypes(metas: EntityMetadata[]): void {
     // The family shares indexes, but only SmallPublisher has `city`. Publisher and LargePublisher
     // both have undefined at that index.
     const fields = [];
-    for (const [name, index] of Object.entries(m.fieldReadIndexes)) fields[index] = m.allFields[name];
+    for (const [name, index] of Object.entries(m.fieldReadIndexes)) {
+      const field = m.allFields[name];
+      if (field) field.readIndex = index;
+      fields[index] = field;
+    }
     m.fieldsByIndex = fields;
   }
 }

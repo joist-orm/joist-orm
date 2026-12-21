@@ -93,7 +93,7 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
     Object.fromEntries(
       properties.map(([fieldName, value]) => [
         fieldName,
-        value instanceof LazyRelation ? value.create(instance, fieldName) : value,
+        value instanceof LazyRelation ? value.create(instance, fieldName, meta.allFields[fieldName]) : value,
       ]),
     ),
   );

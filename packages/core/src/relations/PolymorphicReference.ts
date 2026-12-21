@@ -27,9 +27,9 @@ export function hasOnePolymorphic<
   U extends Entity,
   N extends never | undefined,
 >(): PolymorphicReference<T, U, N> {
-  return lazyField((entity: T, fieldName) => {
+  return lazyField((entity: T, fieldName, field: PolymorphicField) => {
     const Relation = hasVisibilityHook(entity) ? PluginPolymorphicReference : PolymorphicReferenceImpl;
-    return new Relation<T, U, N>(entity, fieldName as keyof T & string);
+    return new Relation<T, U, N>(entity, fieldName as keyof T & string, field);
   });
 }
 
@@ -89,9 +89,10 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   constructor(
     entity: T,
     public fieldName: keyof T & string,
+    field: PolymorphicField,
   ) {
     super(entity);
-    this.field = getMetadata(entity).allFields[this.fieldName] as PolymorphicField;
+    this.field = field;
     if (getInstanceData(entity).isOrWasNew) {
       this._isLoaded = true;
     }

@@ -79,8 +79,7 @@ export function hasReactiveReference<
   const H extends ReactiveHint<T>,
   N extends never | undefined,
 >(hint: H, fn: (entity: Reacted<T, H>) => MaybeReactedEntity<U> | N): ReactiveReference<T, U, N> {
-  return lazyField((entity: T, fieldName) => {
-    const m2o = getMetadata(entity).allFields[fieldName] as ManyToOneField;
+  return lazyField((entity: T, _fieldName, m2o: ManyToOneField) => {
     const Relation = hasReactiveReadHook(entity) ? PluginReactiveReference : ReactiveReferenceImpl;
     return new Relation<T, U, H, N>(entity, m2o, hint, fn);
   });

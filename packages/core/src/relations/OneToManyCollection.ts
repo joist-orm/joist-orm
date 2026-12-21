@@ -31,8 +31,7 @@ import { compareValues } from "src/utils.ts";
 
 /** An alias for creating `OneToManyCollection`s. */
 export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> {
-  return lazyField((entity: T, fieldName) => {
-    const field = getMetadata(entity).allFields[fieldName] as OneToManyField;
+  return lazyField((entity: T, _fieldName, field: OneToManyField) => {
     // Metadata discovery also constructs relations, using an entity without an EM.
     const Relation = hasVisibilityHook(entity) ? PluginOneToManyCollection : OneToManyCollection;
     return new Relation<T, U>(entity, field);

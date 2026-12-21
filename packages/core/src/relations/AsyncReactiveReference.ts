@@ -66,9 +66,8 @@ export function hasAsyncReactiveReference<
 ): ReactiveReference<T, U, N> {
   // Merge the hints once per field, instead of once per entity
   let mergedHint: ReactiveHint<any> | undefined;
-  return lazyField((entity: T, fieldName) => {
+  return lazyField((entity: T, _fieldName, m2o: ManyToOneField) => {
     const hint = (mergedHint ??= mergeHints(loadHint, reactiveHint));
-    const m2o = getMetadata(entity).allFields[fieldName] as ManyToOneField;
     const Relation = hasReactiveReadHook(entity) ? PluginAsyncReactiveReference : AsyncReactiveReferenceImpl;
     return new Relation<T, U, H1, N>(entity, m2o, loadHint, hint, fn);
   });

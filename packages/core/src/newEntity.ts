@@ -1,7 +1,7 @@
 import { BaseEntity } from "src/BaseEntity.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager } from "src/EntityManager.ts";
-import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { getLazyFields } from "src/getProperties.ts";
 import { fail, hasAnyKey } from "src/utils.ts";
 
@@ -52,11 +52,15 @@ function newAllocator(cstr: EntityConstructor<any>): Allocator {
 
 function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
   let transientFieldsValue: any = {};
-  for (const [fieldName, value] of getLazyFields(getMetadata(cstr))) {
+  const meta = getMetadata(cstr);
+  for (const [fieldName, value] of getLazyFields(meta)) {
     if (value instanceof LazyRelation) {
+      // Look up the field here, once per entity type. The `has...` callbacks used to look it up
+      // themselves, and the getter runs a callback each time an entity first reads the relation.
+      const field = meta.allFields[fieldName];
       Object.defineProperty(cstr.prototype, fieldName, {
         get(this: any) {
-          return ((this.__relations ??= {})[fieldName] ??= value.create(this, fieldName));
+          return ((this.__relations ??= {})[fieldName] ??= value.create(this, fieldName, field));
         },
       });
     } else if (fieldName === "transientFields") {
@@ -89,8 +93,14 @@ function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
  *
  * But at runtime we actually want this to be a `LazyRelation` that can be rewritten
  * into a getter, and only invoked when the relation is actually accessed.
+ *
+ * The callback also receives the `field` for `fieldName` from `allFields`. Callers narrow `F` to
+ * their own field kind, i.e. `hasOne` declares `field: ManyToOneField`. We do not check `F`, and
+ * custom relations like `hasOneThrough` are not in `allFields`, so they receive `undefined`.
  */
-export function lazyField<T extends Entity, R>(fn: (entity: T, fieldName: string) => R): R {
+export function lazyField<T extends Entity, R, F = Field | undefined>(
+  fn: (entity: T, fieldName: string, field: F) => R,
+): R {
   return new LazyRelation(fn) as R;
 }
 
@@ -115,13 +125,17 @@ export function resolveOtherMeta(entity: Entity, fieldName: string): EntityMetad
 
 /** Wraps `has...` relation constructors in an easily-identifiable container. */
 export class LazyRelation<T extends Entity> {
-  #fn: (entity: T, fieldName: string) => any;
-  constructor(fn: (entity: T, fieldName: string) => any) {
+  #fn: (entity: T, fieldName: string, field: any) => any;
+  constructor(fn: (entity: T, fieldName: string, field: any) => any) {
     this.#fn = fn;
   }
 
-  /** Called by our getters to lazily create the relation on first access. */
-  create(entity: T, fieldName: string) {
-    return this.#fn(entity, fieldName);
+  /**
+   * Creates the relation for `entity`; our getters and `getProperties` call this on first access.
+   *
+   * `field` is the entry for `fieldName` in `allFields`; see `lazyField`.
+   */
+  create(entity: T, fieldName: string, field: Field | undefined) {
+    return this.#fn(entity, fieldName, field);
   }
 }

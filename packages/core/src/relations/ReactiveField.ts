@@ -77,10 +77,8 @@ export function hasReactiveField<T extends Entity, const H extends ReactiveHint<
 ): ReactiveField<T, V> {
   // Lazy field definitions are built per concrete type; all its instances share this named slot.
   let evaluation: EvaluationSlot | undefined;
-  return lazyField((entity: T, fieldName) => {
-    const meta = getMetadata(entity);
-    const field = meta.allFields[fieldName] as PrimitiveField;
-    evaluation ??= new EvaluationSlot(`${meta.type}.${fieldName}`);
+  return lazyField((entity: T, fieldName, field: PrimitiveField) => {
+    evaluation ??= new EvaluationSlot(`${getMetadata(entity).type}.${fieldName}`);
     const Relation = hasReactiveReadHook(entity) ? PluginReactiveField : ReactiveFieldImpl;
     return new Relation(entity, field, hint, fn, evaluation, opts?.onInvalidate);
   });

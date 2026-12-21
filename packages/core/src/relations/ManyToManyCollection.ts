@@ -32,8 +32,7 @@ import { maybeAdd, maybeRemove, remove } from "src/utils.ts";
 
 /** An alias for creating `ManyToManyCollections`s. */
 export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<T, U> {
-  return lazyField((entity: T, fieldName) => {
-    const m2m = getMetadata(entity).allFields[fieldName] as ManyToManyField;
+  return lazyField((entity: T, _fieldName, m2m: ManyToManyField) => {
     const Relation = hasVisibilityHook(entity) ? PluginManyToManyCollection : ManyToManyCollection;
     return new Relation<T, U>(entity, m2m);
   });

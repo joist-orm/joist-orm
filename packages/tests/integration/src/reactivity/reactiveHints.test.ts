@@ -365,6 +365,15 @@ describe("reactiveHints", () => {
       expect(convertToLoadHint(getMetadata(BookReview), { isPublic_ro: {} })).toStrictEqual({ isPublic: {} });
     });
 
+    it("preserves a related entity's reactive method in the load hint", () => {
+      // Given a book that depends on its author's taggedBooksWithTitle method
+      const hint = { author: "taggedBooksWithTitle" } as const;
+      // When Joist determines what the book needs to load
+      const loadHint = convertToLoadHint<Book>(getMetadata(Book), hint);
+      // Then the load hint names taggedBooksWithTitle directly
+      expect(loadHint).toEqual({ author: { taggedBooksWithTitle: {} } });
+    });
+
     it("works with reactive fields through polys with concrete relations", () => {
       expect(convertToLoadHint(getMetadata(Comment), { parent: { tags: "name" } })).toEqual({
         parent: {

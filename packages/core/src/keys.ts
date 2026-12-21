@@ -125,17 +125,12 @@ export function taggedIdPrefix(meta: Pick<HasTagName, "tagName">): string {
 /** Fails if any keys are untagged; internal batch-loader keys must always be tagged. */
 export function assertIdsAreTagged(keys: readonly string[]): void {
   for (const key of keys) {
-    const isTagged =
-      legacyTagDelimiter !== undefined || tagDelimiter === undefined
-        ? isTaggedId(key)
-        : key.indexOf(tagDelimiter) !== -1;
-    if (!isTagged) throw new Error(`Key ${key} is missing a tag`);
+    if (taggedKeyStart(key) === -1) throw new Error(`Key ${key} is missing a tag`);
   }
 }
 
-// For a slug-only yes/no check, test is faster than extracting the tag and key.
-const validSlugId = /^[a-z]+\d+$/i;
-const uuidIshId = /[0-9a-z-]+/i;
+// Anchored, so that one stray character anywhere in the key fails the check
+const uuidIshId = /^[0-9a-z-]+$/i;
 
 /** Returns whether `id` is tagged and a probably-correct value. */
 export function isTaggedId(id: string | number): boolean;
@@ -147,8 +142,7 @@ export function isTaggedId(metaOrId: string | number | HasTagName, id?: string):
     return false;
   } else if (typeof metaOrId === "string") {
     // string overload
-    if (legacyTagDelimiter !== undefined) return !!parseNumericId(metaOrId);
-    return tagDelimiter === undefined ? validSlugId.test(metaOrId) : hasTagDelimiter(metaOrId);
+    return taggedKeyStart(metaOrId) !== -1;
   } else {
     // meta + string overload
     return isTaggedIdForMeta(metaOrId, id!);
@@ -236,17 +230,17 @@ export function deTagIds(meta: HasTagName, keys: readonly string[]): readonly st
   return deTagged;
 }
 
-/** Removes the tag prefixes so we can use the keys for SQL operations. */
+/**
+ * Removes the tag prefixes so we can use the keys for SQL operations.
+ *
+ * This is unsafe because it does not check each tag against an entity's metadata, like `deTagIds` does.
+ * An id without a tag becomes `undefined`.
+ */
 export function unsafeDeTagIds(keys: readonly string[]): readonly string[] {
   const deTagged = Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
-    if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
-      const match = parseNumericId(keys[i]);
-      deTagged[i] = match ? keys[i].slice(match.keyStart) : undefined;
-    } else {
-      const delimiterIndex = keys[i].indexOf(tagDelimiter);
-      deTagged[i] = delimiterIndex === -1 ? undefined : keys[i].slice(delimiterIndex + tagDelimiter.length);
-    }
+    const keyStart = taggedKeyStart(keys[i]);
+    deTagged[i] = keyStart === -1 ? undefined : keys[i].slice(keyStart);
   }
   return deTagged;
 }
@@ -256,13 +250,8 @@ export function tagFromId(id: string): string {
   // Client IDs use # regardless of the configured database-ID delimiter.
   const hash = id.indexOf(clientIdTag);
   if (hash !== -1) return id.slice(0, hash);
-  if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
-    return parseNumericId(id)?.tag ?? fail(`Unknown tagged id format: "${id}"`);
-  }
-  const delimiterIndex = id.indexOf(tagDelimiter);
-  return delimiterIndex > 0 && delimiterIndex + tagDelimiter.length < id.length
-    ? id.slice(0, delimiterIndex)
-    : fail(`Unknown tagged id format: "${id}"`);
+  if (taggedKeyStart(id) === -1) fail(`Unknown tagged id format: "${id}"`);
+  return id.slice(0, taggedTagEnd(id));
 }
 
 /** Returns the metadata needed to format an id. */
@@ -291,14 +280,24 @@ function parseNumericId(id: string, meta?: HasTagName): NumericId | undefined {
 /**
  * Returns where the key of a tagged id starts, i.e. 2 for `b:123` and 4 for the slug `book123`.
  *
- * Returns -1 if `id` is not a tagged id in the current or legacy format, i.e. for a client id.
- * This function does not validate the key, i.e. `b:` returns 2. The one exception is when slugs or
- * a legacy delimiter are configured: then the key must be all digits, or this returns -1.
+ * Returns -1 if `id` is not a tagged id in the current or legacy format, i.e. for a client id, or
+ * for `:123` or `b:`, which lack a tag or a key.
+ *
+ * This function only checks that the key is not empty, i.e. `b:xyz` returns 2. The one exception is
+ * when slugs or a legacy delimiter are configured: then the key must be all digits, or this returns -1.
  */
 export function taggedKeyStart(id: string): number {
   if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) return slugKeyStart(id, lettersEnd(id));
   const delimiterIndex = id.indexOf(tagDelimiter);
-  return delimiterIndex <= 0 ? -1 : delimiterIndex + tagDelimiter.length;
+  const keyStart = delimiterIndex + tagDelimiter.length;
+  return delimiterIndex <= 0 || keyStart >= id.length ? -1 : keyStart;
+}
+
+/** Returns where the tag of a tagged id ends, i.e. 1 for `b:123`. Only call this if `taggedKeyStart(id)` is not -1. */
+function taggedTagEnd(id: string): number {
+  // With slugs or a legacy delimiter, we cannot tell which delimiter this id uses, but its tag is
+  // always letters, so count those instead
+  return tagDelimiter === undefined || legacyTagDelimiter !== undefined ? lettersEnd(id) : id.indexOf(tagDelimiter);
 }
 
 /** Returns the length of the leading ASCII letters of `id`, which is where a slug's tag ends. */
@@ -352,14 +351,12 @@ function formatNumericId(id: string, match: NumericId): string {
 
 /** Returns whether `id` has the tag and database id shape required by `meta`. */
 function isTaggedIdForMeta(meta: HasTagName, id: string): boolean {
-  if (tagDelimiter === undefined || legacyTagDelimiter !== undefined) {
-    return parseNumericId(id)?.tag === meta.tagName;
-  }
-  const delimiterIndex = id.indexOf(tagDelimiter);
-  if (delimiterIndex === -1) return false;
-  const tag = id.slice(0, delimiterIndex);
-  const untaggedId = id.slice(delimiterIndex + tagDelimiter.length);
-  if (meta.tagName !== tag) return false;
+  const keyStart = taggedKeyStart(id);
+  if (keyStart === -1) return false;
+  if (taggedTagEnd(id) !== meta.tagName.length || !id.startsWith(meta.tagName)) return false;
+
+  // A slug or legacy id's key is always digits, which passes every check below
+  const untaggedId = id.slice(keyStart);
   switch (meta.idDbType) {
     case "int":
     case "bigint":
@@ -371,11 +368,4 @@ function isTaggedIdForMeta(meta: HasTagName, id: string): boolean {
     default:
       return assertNever(meta.idDbType);
   }
-}
-
-/** Returns whether `id` has a non-empty tag and value separated by the configured delimiter. */
-function hasTagDelimiter(id: string): boolean {
-  if (tagDelimiter === undefined) return false;
-  const delimiterIndex = id.indexOf(tagDelimiter);
-  return delimiterIndex > 0 && delimiterIndex + tagDelimiter.length < id.length;
 }

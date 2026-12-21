@@ -126,6 +126,11 @@ export interface EntityMetadata<T extends Entity = any> {
   subTypesByStiValue?: ReadonlyMap<unknown, EntityMetadata>;
   /** Codegen-assigned family-wide field ordinals, shared by metadata and generated first-read guards. */
   readonly fieldReadIndexes: Readonly<Record<string, number>>;
+  /**
+   * The entries of `allFields` by read index, so cold reads can skip a lookup by name.
+   * `configureMetadata` leaves an entry undefined when only other types in the family have that field.
+   */
+  fieldsByIndex?: readonly (Field | undefined)[];
   /** Codegen-assigned number of first-read words to initialize on each entity in this inheritance family. */
   readonly fieldReadWordCount: number;
   /** The lazy STI discriminator column name, i.e. `Task.metadata.stiDiscriminatorColumnName`. */

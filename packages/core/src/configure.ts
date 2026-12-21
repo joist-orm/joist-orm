@@ -315,6 +315,13 @@ function hookUpBaseTypeAndSubTypes(metas: EntityMetadata[]): void {
   for (const m of metas) {
     m.baseSelfMetas = [...m.baseTypes, m];
     m.baseSelfAndSubMetas = [...m.baseTypes, m, ...m.subTypes];
+
+    // Index `allFields` after inheritance so each type uses its own serde and read-lock policy.
+    // The family shares indexes, but only SmallPublisher has `city`. Publisher and LargePublisher
+    // both have undefined at that index.
+    const fields = [];
+    for (const [name, index] of Object.entries(m.fieldReadIndexes)) fields[index] = m.allFields[name];
+    m.fieldsByIndex = fields;
   }
 }
 

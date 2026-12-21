@@ -310,7 +310,7 @@ describe("reactiveRules", () => {
       // Book's "reviewsRuleInvoked", when BookReview.book is immutable field
       { cstr: "Book", name: sm(/Book.ts:\d+/), fields: [], path: [], fn },
       // Book's "numberOfBooks2" rule (this book + other books)
-      { cstr: "Book", name: sm(/Book.ts:\d+/), fields: ["author"], path: [], fn },
+      { cstr: "Book", name: sm(/Book.ts:\d+/), fields: ["author", "reviewer"], path: [], fn },
       {
         cstr: "Book",
         name: sm(/Book.ts:\d+/),

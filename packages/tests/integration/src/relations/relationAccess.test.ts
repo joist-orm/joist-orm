@@ -516,6 +516,24 @@ describe("relationAccess", () => {
     });
   });
 
+  describe("hasReactiveProperty", () => {
+    it("rechecks hidden collection members when trusted code reads isLoaded", async () => {
+      // Given a book with a review whose visibility dependencies are unloaded
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ title: "First", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      // And the caller sees an empty collection because the plugin hides the review
+      const em = newEntityManager();
+      em.addPlugin(new HiddenMemberPlugin("br:1"));
+      const book = await em.load(Book, "b:1", "reviews");
+      void book.commentParentInfo.isLoaded;
+      // When trusted code checks whether the book can count public reviews
+      const loaded = runInTrustedContext(() => book.commentParentInfo.isLoaded);
+      // Then the hidden review still needs its dependencies
+      expect(loaded).toBe(false);
+    });
+  });
+
   describe("ReactiveField", () => {
     it("returns the persisted value when an unloaded dependency is protected", async () => {
       // Given a review whose persisted isPublic is stale

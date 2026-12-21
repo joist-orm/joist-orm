@@ -199,19 +199,18 @@ describe("ReadDrift", () => {
   });
 
   it("read locks sibling entities reached through a reactive property's collection hint", async () => {
-    // Given two books by the same author
+    // Given an author with two books
     await insertAuthor({ first_name: "a1" });
-    // And the author has two persisted books
     await insertBook({ title: "b1", author_id: 1 });
     await insertBook({ title: "b2", author_id: 1 });
     const em = newEntityManager();
-    const book = await em.load(Book, "b:1", { author: "books" });
-    // And a loaded sibling changes outside the EM
+    const book = await em.load(Book, "b:1", { author: "numberOfBooks2" });
+    // And another transaction edits the second book after Joist loaded it for the count
     await knex("books").where("id", 2).update({ updated_at: "2050-01-01" });
-    // When title triggers the numberOfBooks2 rule through author.books
-    book.title = "changed title";
-    // Then the sibling's stale row version is rejected
-    await expect(em.flush()).rejects.toThrow(ReadDriftError);
+    // When the author becomes the first book's reviewer
+    book.reviewer.set(book.author.get);
+    // Then flush detects the stale second book through the author's book count
+    await expect(em.flush()).rejects.toThrow("Read drift: b:2");
   });
 
   it("locks an unchanged author once while successfully writing its book", async () => {

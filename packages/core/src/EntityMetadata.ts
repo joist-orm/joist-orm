@@ -4,12 +4,14 @@ import { getMetadataForType } from "src/configure.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityManager, type MaybeAbstractEntityConstructor, type TimestampFields } from "src/EntityManager.ts";
 import { type EnumMetadata } from "src/EnumMetadata.ts";
+import type { InstanceData } from "src/InstanceData.ts";
 import type { DeepNew } from "src/loading/loadHints.ts";
 import type { SimpleRule } from "src/rules.ts";
 import type { Column, ColumnDescriptors } from "src/serde/columns.ts";
 import type { FieldSerde, PolymorphicKeySerde } from "src/serde/fieldSerde.ts";
 import type { FieldTransitions } from "src/transitions.ts";
 
+/** Returns the `EntityMetadata` for an entity or its constructor, and returns a metadata argument as-is. */
 export function getMetadata<T extends Entity>(entity: T): EntityMetadata<T>;
 export function getMetadata<T extends Entity>(type: MaybeAbstractEntityConstructor<T>): EntityMetadata<T>;
 export function getMetadata<T extends Entity>(meta: EntityMetadata): EntityMetadata;
@@ -17,9 +19,16 @@ export function getMetadata<T extends Entity>(
   param: T | MaybeAbstractEntityConstructor<T> | EntityMetadata,
 ): EntityMetadata {
   if (!param) throw new Error(`Cannot getMetadata of ${param}`);
-  return (
-    typeof param === "function" ? (param as any).metadata : "cstr" in param ? param : getInstanceData(param).metadata
-  ) as EntityMetadata;
+  if (typeof param === "function") return (param as any).metadata;
+  // Ask for the `InstanceData` before testing `"cstr" in param`. An entity has no `cstr`, so V8
+  // walks the entity's whole prototype chain before it answers `false`. That adds up, because every
+  // relation's first access calls us.
+  const instanceData = getInstanceData(param as Entity) as InstanceData | undefined;
+  if (instanceData !== undefined) return instanceData.metadata;
+
+  // Only an entity has an `InstanceData`, so any other valid `param` is already an `EntityMetadata`
+  if (!("cstr" in param)) throw new Error(`Cannot getMetadata of ${param}`);
+  return param;
 }
 
 /** Returns the metadata layer that declares `fieldName`, i.e. `Task.tags` for `TaskOld.tags`. */

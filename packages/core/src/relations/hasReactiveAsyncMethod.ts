@@ -40,7 +40,17 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
 
   /** Loads dependencies without invoking the calculation when called by populate. */
   async load(...args: A): Promise<V> {
-    if (!this.isLoaded) {
+    // Only populate passes the secret. A method argument can also have a `forceReload` property.
+    const first = args[0];
+    const isPopulate = first !== null && typeof first === "object" && AsyncMethodPopulateSecret in first;
+    if (isPopulate && "forceReload" in first && first.forceReload) {
+      try {
+        await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload: true });
+      } finally {
+        // Even a failed reload can replace some dependencies. Let the application clear stale results.
+        this.resetIsLoaded();
+      }
+    } else if (!this.isLoaded) {
       this.loadPromise ??= this.entity.em.populate(this.entity, this.loadHint);
       try {
         await this.loadPromise;
@@ -49,8 +59,6 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
         this.loaded = undefined;
       }
     }
-    const first = args[0];
-    const isPopulate = first !== null && typeof first === "object" && AsyncMethodPopulateSecret in first;
     return isPopulate ? (undefined as V) : this.call(...args);
   }
 

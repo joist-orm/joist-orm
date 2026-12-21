@@ -1,5 +1,6 @@
-import { Author, newAuthor, newBook, newPublisher, newTag } from "src/entities";
-import { insertAuthor, insertBook } from "src/entities/inserts";
+import { convertToLoadHint, getMetadata, isLoaded } from "joist-orm";
+import { Author, Book, newAuthor, newBook, newPublisher, newTag } from "src/entities";
+import { insertAuthor, insertBook, insertBookToTag, insertTag } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("hasAsyncMethod", () => {
@@ -74,6 +75,53 @@ describe("hasAsyncMethod", () => {
     const a1 = await em.load(Author, "a:1", "booksTitles");
     // When we access an async method
     expect(a1.booksTitles.call()).toBe("programming in action");
+  });
+
+  it("loads taggedBooksWithTitle after the method cached `isLoaded` as false", async () => {
+    // Given a book whose author has yet to load the books and their tags
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "Programming" });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1", "author");
+    // And taggedBooksWithTitle caches `false` because the books are still unloaded
+    void book.author.get.taggedBooksWithTitle.isLoaded;
+    // When Joist loads taggedBooksWithTitle through the book
+    const hint = convertToLoadHint<Book>(getMetadata(Book), { author: "taggedBooksWithTitle" });
+    await em.populate(book, hint);
+    // Then the author can filter books by title and tag without another load
+    expect(book.author.get.taggedBooksWithTitle.isLoaded).toBe(true);
+  });
+
+  it("requires another load when the author gains a book with unloaded tags", async () => {
+    // Given a book whose author can filter books by title and tag
+    const em = newEntityManager();
+    const book = newBook(em);
+    const hint = convertToLoadHint<Book>(getMetadata(Book), { author: "taggedBooksWithTitle" });
+    isLoaded(book, hint);
+    // And another author's book has unloaded tags
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "Programming" });
+    const other = await em.load(Book, "b:1");
+    // When the second book moves to the first author
+    other.author.set(book.author.get);
+    // Then taggedBooksWithTitle needs the second book's tags before it can run
+    expect(isLoaded(book, hint)).toBe(false);
+  });
+
+  it("refreshes taggedBooksWithTitle when a forced populate reloads the author's books", async () => {
+    // Given an author who cached an empty list of matching books
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "taggedBooksWithTitle");
+    author.taggedBooksWithTitle.call("Programming", "Featured");
+    // And a direct database insert adds a matching book without notifying the entity manager
+    await insertBook({ author_id: 1, title: "Programming" });
+    await insertTag({ name: "Featured" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    // When Joist reloads the dependencies of taggedBooksWithTitle
+    await em.populate(author, { hint: "taggedBooksWithTitle", forceReload: true });
+    // Then taggedBooksWithTitle includes the new book
+    expect(author.taggedBooksWithTitle.call("Programming", "Featured")).toMatchEntity([{ title: "Programming" }]);
   });
 
   it("invalidates an application cache through another method's primitive dependencies before flush", async () => {

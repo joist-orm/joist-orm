@@ -2775,24 +2775,26 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const loaded = this.#entitiesById.ofType(maybeBaseMeta);
     for (let i = 0; i < count; i++) {
       const id = rowData.get(i, "id");
-      const taggedId =
-        id === undefined || id === null ? fail("No id column was available") : keyToTaggedId(maybeBaseMeta, id)!;
+      if (id === undefined || id === null) fail("No id column was available");
       // See if this is already in our UoW
-      let entity = loaded.get(id, taggedId) as unknown as T;
+      let entity = loaded.get(id) as unknown as T;
       if (!entity) {
         // Look for __class from the driver telling us which subtype to instantiate
         const meta = findConcreteMeta(maybeBaseMeta, rowData, i);
-        // Pass id as a hint that we're in hydrate mode
+        // Pass `isNew: false` because this entity is already in the database
         entity = newEntity(this, asConcreteCstr(meta.cstr), false) as T;
         const instanceData = getInstanceData(entity);
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
-        // Seed the id to skip the id serde on first read. For a string-keyed id, this also shares
-        // the string with the identity map.
-        instanceData.data["id"] = taggedId;
         // We just looked this id up and found no entity, so add it without a duplicate check
-        loaded.set(id, taggedId, entity as any);
+        const taggedId = loaded.set(id, entity as any);
+        // The identity map returns the tagged id only if it built one as its key. Store that as the
+        // entity's `id`, so the first read skips the id serde, which would build a second copy of the
+        // string. Otherwise, do not build the tagged id here. Callers never read the id of many hydrated
+        // entities, i.e. the books that `author.books` loads. When a caller does read an id, the id
+        // serde builds the tagged id from the row then.
+        if (taggedId !== undefined) instanceData.data["id"] = taggedId;
         this.#doRegister(entity as any, meta);
       } else if (overwriteExisting) {
         // Usually if the entity already exists, we don't write over it, but in this case we assume that
@@ -2807,7 +2809,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // (this keeps us from deserializing data out of rows that we don't need).
         const { data } = instanceData;
         const dataKeys = Object.keys(data);
-        // `id` is seeded at hydrate and can never change, so it never needs refreshing
+        // `id` can never change, so it never needs refreshing
         if (dataKeys.length > ("id" in data ? 1 : 0)) {
           const allFields = getMetadata(entity).allFields;
           // For existing entities this is exactly `changes.fieldsWithoutRelations`, minus the proxy allocation

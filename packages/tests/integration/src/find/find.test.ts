@@ -77,9 +77,13 @@ const criticMeta = getMetadata(Critic);
 const taskItemMeta = getMetadata(TaskItem);
 const opts = { softDeletes: "include" } as const;
 
-function parseAndOptimizeFindQuery(...args: Parameters<typeof parseFindQuery>): ReturnType<typeof parseFindQuery> {
-  const query = parseFindQuery(...args);
-  optimizeCollectionJoins(query, args[2]);
+function parseAndOptimizeFindQuery(
+  meta: Parameters<typeof parseFindQuery>[0],
+  filter: Parameters<typeof parseFindQuery>[1],
+  opts?: Parameters<typeof parseFindQuery>[2] & Parameters<typeof optimizeCollectionJoins>[1],
+): ReturnType<typeof parseFindQuery> {
+  const query = parseFindQuery(meta, filter, opts);
+  optimizeCollectionJoins(query, opts);
   return query;
 }
 
@@ -2726,7 +2730,7 @@ describe("em.find", () => {
 
   it("can prune m2o STI subtype only fields", async () => {
     const where = { copiedToTaskNew: { specialNewField: undefined } } satisfies TaskFilter;
-    expect(parseFindQuery(tm, where, { ...opts, pruneJoins: true })).toMatchObject({
+    expect(parseAndOptimizeFindQuery(tm, where, opts)).toMatchObject({
       selects: [`t.*`],
       tables: [{ alias: "t", table: "tasks", join: "primary" }],
       condition: undefined,
@@ -2735,7 +2739,7 @@ describe("em.find", () => {
 
   it("can prune m2o CTI subtype only fields", async () => {
     const where = { publisherLargePublisher: { country: undefined } } satisfies AuthorFilter;
-    expect(parseFindQuery(am, where, { ...opts, pruneJoins: true })).toMatchObject({
+    expect(parseAndOptimizeFindQuery(am, where, opts)).toMatchObject({
       selects: [`a.*`],
       tables: [{ alias: "a", table: "authors", join: "primary" }],
       condition: undefined,
@@ -3232,9 +3236,7 @@ describe("em.find", () => {
 
     it("prunes unused joins", async () => {
       const [a, p, b] = aliases(Author, Publisher, Book);
-      expect(
-        parseFindQuery(am, { as: a, publisher: { as: p }, books: { as: b } }, { ...opts, pruneJoins: true }),
-      ).toEqual({
+      expect(parseAndOptimizeFindQuery(am, { as: a, publisher: { as: p }, books: { as: b } }, opts)).toEqual({
         selects: [`a.*`],
         tables: [{ alias: "a", table: "authors", join: "primary" }],
         orderBys: [expect.anything()],
@@ -3243,7 +3245,7 @@ describe("em.find", () => {
 
     it("prunes nested unused collection aliases", async () => {
       const [b, br] = aliases(Book, BookReview);
-      expect(parseFindQuery(am, { books: { as: b, reviews: { as: br } } }, { ...opts, pruneJoins: true })).toEqual({
+      expect(parseAndOptimizeFindQuery(am, { books: { as: b, reviews: { as: br } } }, opts)).toEqual({
         selects: [`a.*`],
         tables: [{ alias: "a", table: "authors", join: "primary" }],
         orderBys: [{ alias: "a", column: "id", order: "ASC" }],
@@ -3253,26 +3255,26 @@ describe("em.find", () => {
     it("removes nested collection aliases not referenced by conditions", async () => {
       const [a, br] = aliases(Author, BookReview);
       const conditions = { and: [a.firstName.eq("a1")] };
-      expect(
-        parseFindQuery(am, { as: a, books: { reviews: { as: br } } }, { ...opts, conditions, pruneJoins: true }),
-      ).toEqual({
-        selects: [`a.*`],
-        tables: [{ alias: "a", table: "authors", join: "primary" }],
-        condition: {
-          kind: "exp",
-          op: "and",
-          conditions: [
-            {
-              kind: "column",
-              alias: "a",
-              column: "first_name",
-              dbType: "character varying",
-              cond: { kind: "eq", value: "a1" },
-            },
-          ],
+      expect(parseAndOptimizeFindQuery(am, { as: a, books: { reviews: { as: br } } }, { ...opts, conditions })).toEqual(
+        {
+          selects: [`a.*`],
+          tables: [{ alias: "a", table: "authors", join: "primary" }],
+          condition: {
+            kind: "exp",
+            op: "and",
+            conditions: [
+              {
+                kind: "column",
+                alias: "a",
+                column: "first_name",
+                dbType: "character varying",
+                cond: { kind: "eq", value: "a1" },
+              },
+            ],
+          },
+          orderBys: [{ alias: "a", column: "id", order: "ASC" }],
         },
-        orderBys: [{ alias: "a", column: "id", order: "ASC" }],
-      });
+      );
     });
 
     it("keeps pure collection alias id IS NULL conditions as NOT EXISTS", async () => {
@@ -3477,7 +3479,7 @@ describe("em.find", () => {
 
     it("keeps marked aliases", async () => {
       const filter = { publisher: {}, books: {} } satisfies AuthorFilter;
-      expect(parseFindQuery(am, filter, { ...opts, keepAliases: ["b"], pruneJoins: true })).toMatchObject({
+      expect(parseAndOptimizeFindQuery(am, filter, { ...opts, keepAliases: ["b"] })).toMatchObject({
         selects: [`a.*`],
         tables: [
           { alias: "a", table: "authors", join: "primary" },
@@ -3654,7 +3656,7 @@ describe("em.find", () => {
       const authors = await em.find(Author, where);
       expect(authors.length).toEqual(1);
 
-      expect(parseFindQuery(am, where, { softDeletes: "exclude", pruneJoins: true })).toMatchObject({
+      expect(parseAndOptimizeFindQuery(am, where, { softDeletes: "exclude" })).toMatchObject({
         selects: [`a.*`],
         tables: [{ alias: "a", table: "authors", join: "primary" }],
         condition: {

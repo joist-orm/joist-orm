@@ -65,7 +65,6 @@ export function buildQuery<T extends Entity>(
   const parsed = parseFindQuery(meta, where, {
     conditions,
     orderBy,
-    keepAliases,
     softDeletes,
   });
   optimizeCollectionJoins(parsed, { allowMultipleLeftJoins, optimizeJoinsToExists, pruneJoins, keepAliases });

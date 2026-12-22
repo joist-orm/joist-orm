@@ -5,7 +5,7 @@ import {
   getBatchKeyFromGenericStructure,
   queryFilterHash,
 } from "src/dataloaders/findDataLoader.ts";
-import type { Entity, IdType } from "src/Entity.ts";
+import type { Entity } from "src/Entity.ts";
 import {
   type EntityManager,
   type FindCountFilterOptions,
@@ -13,7 +13,13 @@ import {
   getEmInternalApi,
 } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
-import type { FilterAndSettings, FindFilter } from "src/queries/find/EntityFilter.ts";
+import type {
+  ExpressionFilter,
+  FindFilter,
+  FindJoinOptions,
+  FindPaginationOptions,
+  FindParseOptions,
+} from "src/queries/find/EntityFilter.ts";
 import type { GraphQLFilterWithAlias } from "src/queries/find/EntityGraphQLFilter.ts";
 import { type ParsedFindQuery, parseFindQuery } from "src/queries/find/QueryParser.ts";
 import { isQueryProvablyEmpty } from "src/queries/find/QueryVisitor.ts";
@@ -27,22 +33,23 @@ export const findCountOperation = "find-count";
 export function findCountDataLoader<T extends Entity>(
   em: EntityManager,
   type: MaybeAbstractEntityConstructor<T>,
-  filter: FilterAndSettings<T>,
+  where: FindFilter<T> | GraphQLFilterWithAlias<T>,
+  parseOpts: FindParseOptions<T>,
+  findOpts: FindJoinOptions & FindPaginationOptions,
 ): Promise<number> {
-  const { where, ...opts } = filter;
-  if (opts.limit || opts.offset) {
+  if (findOpts.limit || findOpts.offset) {
     throw new Error("Cannot use limit/offset with findCountDataLoader");
   }
 
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, opts);
-  const pendingDeletedIds = appendPendingDeletedIds(em, type, query, meta.idDbType, where, opts);
-  const { findSettings } = em["prepareFind"](meta, findCountOperation, query, { ...opts, checkLimit: false });
+  const query = parseFindQuery(meta, where, parseOpts);
+  appendPendingDeletedIds(em, type, query, meta.idDbType, where, parseOpts.conditions);
+  const { findSettings } = em["prepareFind"](meta, findCountOperation, query, { ...findOpts, checkLimit: false });
   if (isQueryProvablyEmpty(query)) return Promise.resolve(0);
 
   const bindings: any[] = [];
   collectValues(bindings, query);
-  const prepared = { filter, pendingDeletedIds, query, bindings, findSettings };
+  const prepared = { query, bindings, findSettings };
   const batchKey = getBatchKeyFromGenericStructure(meta, query);
 
   return em
@@ -105,7 +112,7 @@ export function findCountDataLoader<T extends Entity>(
         return results;
       },
       // Our filter/order tuple is a complex object, so use a stable cache key to ensure caching works.
-      { cacheKeyFn: (entry) => queryFilterHash(entry) },
+      { cacheKeyFn: queryFilterHash },
     )
     .load(prepared);
 }
@@ -137,13 +144,11 @@ function appendPendingDeletedIds<T extends Entity>(
   type: MaybeAbstractEntityConstructor<T>,
   query: ParsedFindQuery,
   idDbType: "bigint" | "int" | "uuid" | "text",
-  where: FilterAndSettings<T>["where"],
-  opts: Omit<FilterAndSettings<T>, "where">,
-): readonly IdType[] {
-  const pendingDeletedIds = isSelectAllFilter(where, opts.conditions)
-    ? []
-    : getEmInternalApi(em).pendingDeleteIds(type);
-  if (pendingDeletedIds.length === 0) return pendingDeletedIds;
+  where: FindFilter<T> | GraphQLFilterWithAlias<T>,
+  conditions: ExpressionFilter | undefined,
+): void {
+  const pendingDeletedIds = isSelectAllFilter(where, conditions) ? [] : getEmInternalApi(em).pendingDeleteIds(type);
+  if (pendingDeletedIds.length === 0) return;
 
   const primary = query.tables.find((t) => t.join === "primary") ?? fail("No primary");
   const condition = {
@@ -162,5 +167,4 @@ function appendPendingDeletedIds<T extends Entity>(
   } else {
     query.condition = { kind: "exp", op: "and", conditions: [query.condition, condition] };
   }
-  return pendingDeletedIds;
 }

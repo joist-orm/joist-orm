@@ -50,6 +50,10 @@ import {
   FieldLogger,
   type FieldLoggerWatch,
   type FindFilter,
+  type FindJoinOptions,
+  type FindPaginationOptions,
+  type FindParseOptions,
+  type FindSettings,
   type GraphQLFilterOf,
   type GraphQLFilterWithAlias,
   type InstanceData,
@@ -89,6 +93,7 @@ import {
   normalizeTaggedId,
   optimizeCollectionJoins,
   setOpts,
+  splitFindOptions,
   tagId,
   toTaggedId,
 } from "src/index.ts";
@@ -188,15 +193,8 @@ export interface EntityConstructor<T> {
 }
 
 /** Options for the auto-batchable `em.find` queries. */
-export interface FindFilterOptions<T extends Entity> {
-  conditions?: ExpressionFilter;
-  orderBy?: OrderOf<T> | OrderOf<T>[];
-  limit?: number | undefined;
-  offset?: number | undefined;
-  softDeletes?: "include" | "exclude";
-  allowMultipleLeftJoins?: boolean;
-  optimizeJoinsToExists?: boolean;
-}
+export interface FindFilterOptions<T extends Entity>
+  extends FindParseOptions<T>, FindJoinOptions, FindPaginationOptions {}
 
 export interface FindGqlFilterOptions<T extends Entity> extends Omit<FindFilterOptions<T>, "limit" | "offset"> {
   limit?: number | null | undefined;
@@ -204,12 +202,8 @@ export interface FindGqlFilterOptions<T extends Entity> extends Omit<FindFilterO
 }
 
 /** Options for the `findCount`. */
-export interface FindCountFilterOptions<T extends Entity> {
-  conditions?: ExpressionFilter;
-  softDeletes?: "include" | "exclude";
-  allowMultipleLeftJoins?: boolean;
-  optimizeJoinsToExists?: boolean;
-}
+export interface FindCountFilterOptions<T extends Entity>
+  extends Omit<FindParseOptions<T>, "orderBy">, FindJoinOptions {}
 
 /**
  * Constructors for either concrete or abstract entity types.
@@ -651,11 +645,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     this.#assertFindAllowed("find");
     const { populate, ...rest } = options || {};
     const normalized = mergeFindOptions(where, rest);
-    const settings = { where: normalized.where, ...normalized.options };
+    const { parseOpts, findOpts } = splitFindOptions(normalized.options);
     const result = await (
-      hasPaginationSettings(normalized.options)
-        ? findPaginatedDataLoader(this, type, settings, populate)
-        : findDataLoader(this, type, settings, populate)
+      hasPaginationSettings(findOpts)
+        ? findPaginatedDataLoader(this, type, normalized.where, parseOpts, findOpts, populate)
+        : findDataLoader(this, type, normalized.where, parseOpts, findOpts, populate)
     ).catch(function find(err) {
       throw appendStack(err, new Error());
     });
@@ -812,15 +806,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     meta: EntityMetadata,
     operation: FindOperation,
     parsed: ParsedFindQuery,
-    settings: {
-      limit?: number;
-      offset?: number;
-      checkLimit?: boolean;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
+    settings: FindSettings & { checkLimit?: boolean },
   ) {
     const { checkLimit, findSettings } = this.prepareFind(meta, operation, parsed, settings);
     return this.executePreparedFind(meta, operation, parsed, findSettings, checkLimit);
@@ -831,15 +817,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     meta: EntityMetadata,
     operation: FindOperation,
     parsed: ParsedFindQuery,
-    settings: {
-      limit?: number;
-      offset?: number;
-      checkLimit?: boolean;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
+    settings: FindSettings & { checkLimit?: boolean },
   ): Promise<RowData> {
     const { checkLimit, findSettings } = this.prepareFind(meta, operation, parsed, settings);
     return this.executePreparedFindRowData(meta, operation, parsed, findSettings, checkLimit);
@@ -850,14 +828,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     meta: EntityMetadata,
     operation: FindOperation,
     parsed: ParsedFindQuery,
-    findSettings: {
-      limit?: number;
-      offset?: number;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
+    findSettings: FindSettings,
     checkLimit: boolean | undefined,
   ) {
     const { pluginManager } = getEmInternalApi(this);
@@ -882,14 +853,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     meta: EntityMetadata,
     operation: FindOperation,
     parsed: ParsedFindQuery,
-    findSettings: {
-      limit?: number;
-      offset?: number;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
+    findSettings: FindSettings,
     checkLimit: boolean | undefined,
   ): Promise<RowData> {
     const { executeFindRowData } = this.driver;
@@ -924,15 +888,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     meta: EntityMetadata,
     operation: FindOperation,
     parsed: ParsedFindQuery,
-    settings: {
-      limit?: number;
-      offset?: number;
-      checkLimit?: boolean;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
+    settings: FindSettings & { checkLimit?: boolean },
   ) {
     const { checkLimit, ...findSettings } = settings;
     const { pluginManager } = getEmInternalApi(this);
@@ -1074,10 +1030,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   ): Promise<number> {
     this.#assertFindAllowed("findCount");
     const normalized = mergeCountOptions(where, options);
-    const settings = { where: normalized.where, ...normalized.options } as any;
-    let count = await findCountDataLoader(this, type, settings).catch(function findCount(err) {
-      throw appendStack(err, new Error());
-    });
+    const { parseOpts, findOpts } = splitFindOptions<T>(normalized.options);
+    let count = await findCountDataLoader(this, type, normalized.where, parseOpts, findOpts).catch(
+      function findCount(err) {
+        throw appendStack(err, new Error());
+      },
+    );
     // If the user is do "count all", we can adjust the number up/down based on
     // WIP creates/deletes. We can't do this if the WHERE clause is populated b/c
     // then we'd also have to eval each created/deleted entity against the WHERE
@@ -1113,8 +1071,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   ): Promise<string[]> {
     this.#assertFindAllowed("findIds");
     const normalized = mergeCountOptions(where, options);
-    const settings = { where: normalized.where, ...normalized.options };
-    return findIdsDataLoader(this, type, settings).catch(function findIds(err) {
+    const { parseOpts, findOpts } = splitFindOptions<T>(normalized.options);
+    return findIdsDataLoader(this, type, normalized.where, parseOpts, findOpts).catch(function findIds(err) {
       throw appendStack(err, new Error());
     });
   }

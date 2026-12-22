@@ -1,4 +1,4 @@
-import { alias, aliases, getMetadata, parseFindQuery } from "joist-orm";
+import { alias, aliases, getMetadata, optimizeCollectionJoins, parseFindQuery } from "joist-orm";
 import {
   AdvanceStatus,
   Author,
@@ -104,7 +104,9 @@ describe("em.find / cti", () => {
     const where = { publisherLargePublisher: { country: "US" } } satisfies AuthorFilter;
     const authors = await em.find(Author, where);
     expect(authors.length).toBe(1);
-    expect(parseFindQuery(am, where, { softDeletes: "include", pruneJoins: true })).toMatchObject({
+    const parsed = parseFindQuery(am, where, { softDeletes: "include" });
+    optimizeCollectionJoins(parsed);
+    expect(parsed).toMatchObject({
       selects: [`a.*`],
       tables: [
         { alias: "a", table: "authors", join: "primary" },

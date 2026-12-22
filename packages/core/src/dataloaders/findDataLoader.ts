@@ -9,7 +9,12 @@ import { equal, equalArrays } from "src/fields.ts";
 import { buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
-import type { FilterAndSettings } from "src/queries/find/EntityFilter.ts";
+import type {
+  FindFilter,
+  FindJoinOptions,
+  FindPaginationOptions,
+  FindParseOptions,
+} from "src/queries/find/EntityFilter.ts";
 import { opToFn } from "src/queries/find/EntityGraphQLFilter.ts";
 import {
   type ParsedCteClause,
@@ -28,8 +33,7 @@ import { assertNever, fail } from "src/utils.ts";
 
 export const findOperation = "find";
 
-interface PreparedFindEntry<T extends Entity> {
-  filter: FilterAndSettings<T>;
+interface PreparedFindEntry {
   query: ParsedFindQuery;
   bindings: any[];
   findSettings: any;
@@ -39,29 +43,30 @@ interface PreparedFindEntry<T extends Entity> {
 export function findDataLoader<T extends Entity>(
   em: EntityManager,
   type: MaybeAbstractEntityConstructor<T>,
-  filter: FilterAndSettings<T>,
+  where: FindFilter<T>,
+  parseOpts: FindParseOptions<T>,
+  findOpts: FindJoinOptions & FindPaginationOptions,
   hint: LoadHint<T> | undefined,
 ): Promise<T[]> {
-  const { where, ...opts } = filter;
-  if ("limit" in opts || "offset" in opts) {
+  if ("limit" in findOpts || "offset" in findOpts) {
     throw new Error("Cannot use limit/offset with findDataLoader");
   }
 
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, opts);
+  const query = parseFindQuery(meta, where, parseOpts);
   const { checkLimit, findSettings } = em["prepareFind"](meta, findOperation, query, {
-    ...opts,
+    ...findOpts,
     limit: em.entityLimit,
   });
   if (isQueryProvablyEmpty(query)) return Promise.resolve([]);
 
   const bindings: any[] = [];
   collectValues(bindings, query);
-  const prepared = { filter, query, bindings, findSettings, checkLimit } satisfies PreparedFindEntry<T>;
+  const prepared = { query, bindings, findSettings, checkLimit } satisfies PreparedFindEntry;
   const batchKey = getBatchKeyFromGenericStructure(meta, query);
 
   return em
-    .getLoader<PreparedFindEntry<T>, T[]>(
+    .getLoader<PreparedFindEntry, T[]>(
       findOperation,
       // It's unlikely we'll have simultaneous em.finds with the same WHERE clause structure
       // but lots of different load hints, and it'd be complicated to implement the preloading
@@ -170,14 +175,21 @@ export function findDataLoader<T extends Entity>(
 }
 
 /**
- * Returns a stable cache key from the already-parsed query rather than the raw `where`.
+ * Returns a stable cache key for a find loader that already separates queries by `batchKey`.
  *
- * A scope `where` is an opaque proxy that `fastWhereFilterHash` can't serialize — but it doesn't need
- * to: by this point the scope's structure and values are already worked into the `ParsedFindQuery`, so
- * hashing that distinguishes e.g. `Author.adult` (age>=18) from `Author.senior` (age>=65) correctly.
+ * `getBatchKeyFromGenericStructure` serializes the full `ParsedFindQuery` and replaces each
+ * column condition's value with `*`. `collectValues` puts those values into `bindings`.
+ * This function hashes only `bindings` and `findSettings` instead of re-walking the full
+ * query AST, while still distinguishing calls with different settings like `limit`. It also
+ * avoids raw `where` filters, because `fastWhereFilterHash` cannot serialize scope proxies.
+ * If a caller does not separate loaders by `batchKey`, queries with different structures and
+ * the same values collide in the cache.
+ *
+ * I.e. `Author.adult` (`age >= 18`) and `Author.senior` (`age >= 65`) share a `batchKey`.
+ * Their `bindings` (`[18]` and `[65]`) still give them distinct cache keys.
  */
-export function queryFilterHash(entry: { query: ParsedFindQuery; findSettings: object }): any {
-  return whereFilterHash({ query: entry.query, findSettings: entry.findSettings });
+export function queryFilterHash(entry: { bindings: any[]; findSettings: object }): any {
+  return whereFilterHash([entry.bindings, entry.findSettings]);
 }
 
 export function whereFilterHash(where: object): any {

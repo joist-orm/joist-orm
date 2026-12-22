@@ -6,18 +6,62 @@ import { type Scope, isScope, resolveScope } from "src/queries/find/scopes.ts";
 import type { OrderByDirection } from "src/queries/sql/query.ts";
 import type { FieldsOf, FilterOf, OrderOf } from "src/typeMap.ts";
 
-/** Combines a `where` filter with optional `orderBy`, `limit`, and `offset` settings. */
+/**
+ * Stage 1 (`parseFindQuery`) options for `em.find`.
+ *
+ * The find pipeline runs in three stages:
+ * 1. `parseFindQuery` reads `FindParseOptions` and builds a logical `ParsedFindQuery` AST,
+ *    leaving collection filters as ordinary `LEFT JOIN`s so `beforeFind` plugins see a steady shape.
+ * 2. `beforeFind` and `optimizeCollectionJoins` read `FindJoinOptions` (via `FindSettings`).
+ * 3. SQL rendering and drivers read `FindPaginationOptions` (via `FindSettings`).
+ *
+ * `splitFindOptions` separates these parse-time options from `FindSettings` so they never reach
+ * `beforeFind` hooks or `queryFilterHash`.
+ */
+export interface FindParseOptions<T extends Entity = Entity> {
+  conditions?: ExpressionFilter;
+  orderBy?: OrderOf<T> | OrderOf<T>[];
+  softDeletes?: "exclude" | "include";
+}
+
+/**
+ * Stage 2 (`beforeFind` + `optimizeCollectionJoins`) options for `em.find` (see `FindParseOptions`).
+ *
+ * `parseFindQuery` ignores these options and leaves collection filters as `LEFT JOIN`s. After
+ * `beforeFind` runs, `optimizeCollectionJoins` reads them to rewrite collection joins into `EXISTS`
+ * or allow multi-collection fanout joins.
+ */
+export interface FindJoinOptions {
+  allowMultipleLeftJoins?: boolean;
+  optimizeJoinsToExists?: boolean;
+}
+
+/**
+ * Stage 3 (SQL execution) options for `em.find` (see `FindParseOptions`).
+ *
+ * `beforeFind` hooks can inspect or mutate these options before `buildRawQuery` and the driver
+ * emit `LIMIT` and `OFFSET`.
+ */
+export interface FindPaginationOptions {
+  limit?: number | undefined;
+  offset?: number | undefined;
+}
+
+/**
+ * Execution and join options for a parsed find query.
+ *
+ * `beforeFind` hooks may mutate these options before Joist optimizes joins and runs the SQL.
+ */
+export interface FindSettings extends FindJoinOptions, FindPaginationOptions {
+  pruneJoins?: boolean;
+  keepAliases?: string[];
+}
+
+/** Combines a `where` filter with `FindFilterOptions`. */
 export type FilterAndSettings<T extends Entity> = {
   // Either a `{ ... }` EntityFilter or a Scope like `Adult.parent`
   where: FindFilter<T>;
-  conditions?: ExpressionFilter;
-  orderBy?: OrderOf<T> | OrderOf<T>[];
-  limit?: number | undefined;
-  offset?: number | undefined;
-  softDeletes?: "exclude" | "include";
-  allowMultipleLeftJoins?: boolean;
-  optimizeJoinsToExists?: boolean;
-};
+} & FindFilterOptions<T>;
 
 /**
  * An `em.find` `orderBy` direction, i.e. `"ASC"`, or `"DESC NULLS LAST"` to also control where `NULL`s sort.
@@ -132,6 +176,20 @@ export type ExpressionFilter = AndCondition<ExpressionCondition> | OrCondition<E
 
 /** A domain-alias predicate or nested group for em.find and scopes, not SQL table expressions. */
 export type ExpressionCondition = ExpressionFilter | DomainPredicate | UnbrandedPredicate;
+
+/** Splits caller find options into parse-time options (`parseFindQuery`) and post-parse settings (`beforeFind`/SQL). */
+export function splitFindOptions<T extends Entity>(
+  options: FindFilterOptions<T>,
+): { parseOpts: FindParseOptions<T>; findOpts: FindJoinOptions & FindPaginationOptions } {
+  const { conditions, orderBy, softDeletes, ...findOpts } = options;
+  // Compile error if a new key is added to `FindFilterOptions` without routing it to either
+  // `parseOpts` or `FindJoinOptions & FindPaginationOptions`.
+  const _exhaustive: Exclude<keyof typeof findOpts, keyof (FindJoinOptions & FindPaginationOptions)> extends never
+    ? true
+    : never = true;
+  void _exhaustive;
+  return { parseOpts: { conditions, orderBy, softDeletes }, findOpts };
+}
 
 /** Merges root-scope find settings with caller options, letting caller options win. */
 export function mergeFindOptions<T extends Entity>(

@@ -21,6 +21,9 @@ interface Visitor {
  * will replace the original one at that location in the expression.
  *
  * If the visitor returns null, the condition or expression will be removed from the tree.
+ *
+ * Note: `collectBindingsAndBatchKey` mirrors this LIFO traversal order (lateral subqueries pushed
+ * before EXISTS subqueries) so `bindings` slots stay aligned with `collectFindArguments`.
  */
 export function visitConditions(query: ParsedFindQuery, visitor: Visitor): void {
   const todo = [query];

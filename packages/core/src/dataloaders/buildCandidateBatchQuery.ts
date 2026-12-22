@@ -277,10 +277,12 @@ function canSelectWithoutMultiplyingParents(table: ParsedFindQuery["tables"][num
 }
 
 /**
- * Encodes per-call filter arguments as columns of _find and records which filter uses each column.
+ * Encodes per-call filter arguments as columns of `_find` and maps each filter to its columns.
  *
- * The binding positions must follow collectValues' visit order. Unsupported array encodings return
- * undefined so the caller can use regular batching instead of changing the filter's meaning.
+ * Each entry's `bindings` must follow `visitConditions` order (see `collectBindingsAndBatchKey`)
+ * so `collectFindArguments` reads the right slot for each filter. Returns `undefined` when `_find`
+ * cannot encode an array filter without changing its meaning, so the caller falls back to regular
+ * batching.
  */
 function buildFindArguments(
   query: ParsedFindQuery,

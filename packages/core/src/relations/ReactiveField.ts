@@ -1,7 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
-import { checkBeforeGetField, getField, isFieldSet, setField } from "src/fields.ts";
+import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
 import { isLoaded } from "src/index.ts";
 import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
@@ -194,7 +194,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   get fieldValue(): V {
-    return getField(this.entity, this.fieldName);
+    return getFieldByMetadata(this.entity, this.#field);
   }
 
   get isSet() {
@@ -270,9 +270,10 @@ export function isReactiveField(maybeReactiveField: any): maybeReactiveField is 
 }
 
 /**
- * The inherited `.get` reads cached and stored values through `getField` in the caller's context.
- * When it needs a fresh value, it calls `calculate` instead. We check access to the field there
- * before running the calculation in trusted context.
+ * Checks the caller's access before calculating a fresh value in trusted context.
+ *
+ * For cached and stored values, `.get` uses `fieldValue`, which runs read hooks as the caller.
+ * A fresh calculation skips `fieldValue`, so `calculate` must check access itself.
  */
 class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extends ReactiveFieldImpl<T, H, V> {
   protected override calculate(): V {

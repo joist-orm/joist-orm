@@ -1,7 +1,7 @@
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook, sameEntity } from "src/EntityManager.ts";
 import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts";
-import { getField, setField } from "src/fields.ts";
+import { getFieldByMetadata, setField } from "src/fields.ts";
 import {
   BaseEntity,
   NoIdError,
@@ -378,7 +378,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
   current(opts?: { withDeleted?: boolean }): U | TaggedId | N {
-    const current = getField(this.entity, this.fieldName);
+    const current = getFieldByMetadata(this.entity, this.#field);
     if (current !== undefined && isEntity(current)) {
       return this.filterDeleted(current as U, opts);
     }

@@ -1,4 +1,4 @@
-import { pruneUnusedJoins, selectReferencesAlias } from "src/queries/find/QueryParser.pruning.ts";
+import { collectSqlAliases, pruneUnusedJoins } from "src/queries/find/QueryParser.pruning.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 
 describe("QueryParser.pruning", () => {
@@ -86,41 +86,44 @@ describe("QueryParser.pruning", () => {
     });
   });
 
-  describe("selectReferencesAlias", () => {
+  describe("collectSqlAliases", () => {
+    function hasAlias(sql: string, alias: string): boolean {
+      return collectSqlAliases([sql], [{ alias }]).has(alias);
+    }
+
     it("finds simple select references", () => {
-      expect(selectReferencesAlias("a.*", "a")).toBe(true);
-      expect(selectReferencesAlias("a.id as id", "a")).toBe(true);
+      expect(hasAlias("a.*", "a")).toBe(true);
+      expect(hasAlias("a.id as id", "a")).toBe(true);
     });
 
     it("finds quoted select references", () => {
-      expect(selectReferencesAlias('"a".*', "a")).toBe(true);
-      expect(selectReferencesAlias('"book".id as __source_id', "book")).toBe(true);
+      expect(hasAlias('"a".*', "a")).toBe(true);
+      expect(hasAlias('"book".id as __source_id', "book")).toBe(true);
     });
 
     it("finds whole-row select references", () => {
-      expect(selectReferencesAlias("ap", "ap")).toBe(true);
-      expect(selectReferencesAlias('array_agg(row_to_json("ap")) as _permissions', "ap")).toBe(true);
-      expect(selectReferencesAlias("array_agg(row_to_json(ap)) as _permissions", "ap")).toBe(true);
+      expect(hasAlias("ap", "ap")).toBe(true);
+      expect(hasAlias('array_agg(row_to_json("ap")) as _permissions', "ap")).toBe(true);
+      expect(hasAlias("array_agg(row_to_json(ap)) as _permissions", "ap")).toBe(true);
     });
 
     it("finds aliases inside generated CTI expressions", () => {
-      expect(selectReferencesAlias("COALESCE(p_s0.shared_column, p_s1.shared_column) as shared_column", "p_s0")).toBe(
+      expect(hasAlias("COALESCE(p_s0.shared_column, p_s1.shared_column) as shared_column", "p_s0")).toBe(true);
+      expect(hasAlias("CASE WHEN p_s0.id IS NOT NULL THEN 'LargePublisher' ELSE '_' END as __class", "p_s0")).toBe(
         true,
       );
-      expect(
-        selectReferencesAlias("CASE WHEN p_s0.id IS NOT NULL THEN 'LargePublisher' ELSE '_' END as __class", "p_s0"),
-      ).toBe(true);
     });
 
     it("does not match alias prefixes", () => {
-      expect(selectReferencesAlias("p_s0.*", "p")).toBe(false);
-      expect(selectReferencesAlias("book_m2m.id", "book")).toBe(false);
+      expect(hasAlias("p_s0.*", "p")).toBe(false);
+      expect(hasAlias("book_m2m.id", "book")).toBe(false);
     });
 
-    it("does not match aliases inside longer identifiers", () => {
-      expect(selectReferencesAlias("foo.a.id", "a")).toBe(false);
-      expect(selectReferencesAlias('foo_"a".id', "a")).toBe(false);
-      expect(selectReferencesAlias("book_m2m", "book")).toBe(false);
+    it("does not match aliases inside longer identifiers or unclosed quotes", () => {
+      expect(hasAlias("foo.a.id", "a")).toBe(false);
+      expect(hasAlias('foo_"a".id', "a")).toBe(false);
+      expect(hasAlias("book_m2m", "book")).toBe(false);
+      expect(hasAlias('"a', "a")).toBe(false);
     });
   });
 });

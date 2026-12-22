@@ -14,7 +14,6 @@ import { buildUnnestCte } from "src/queries/unnest.ts";
 
 /** One individual em.find call included in this batch of finds with the same query structure. */
 interface FindEntry {
-  query: ParsedFindQuery;
   bindings: unknown[];
 }
 

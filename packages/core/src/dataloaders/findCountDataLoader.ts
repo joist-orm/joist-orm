@@ -1,9 +1,10 @@
+import { collectAndReplaceArgs, createColumnValuesFromPrepared } from "src/dataloaders/findDataLoader.ts";
 import {
-  collectAndReplaceArgs,
-  collectBindingsAndBatchKey,
-  createColumnValuesFromPrepared,
+  type FindBatchEntry,
+  cloneQueryWithBindings,
+  prepareFindForBatch,
   queryFilterHash,
-} from "src/dataloaders/findDataLoader.ts";
+} from "src/dataloaders/prepareFind.ts";
 import type { Entity } from "src/Entity.ts";
 import {
   type EntityManager,
@@ -21,7 +22,6 @@ import type {
 } from "src/queries/find/EntityFilter.ts";
 import type { GraphQLFilterWithAlias } from "src/queries/find/EntityGraphQLFilter.ts";
 import { type ParsedFindQuery, parseFindQuery } from "src/queries/find/QueryParser.ts";
-import { isQueryProvablyEmpty } from "src/queries/find/QueryVisitor.ts";
 import { isScope, isSelectAllFilter, resolveScope } from "src/queries/find/scopes.ts";
 import { kq } from "src/queries/sql/keywords.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
@@ -43,22 +43,21 @@ export function findCountDataLoader<T extends Entity>(
   const meta = getMetadata(type);
   const query = parseFindQuery(meta, where, parseOpts);
   appendPendingDeletedIds(em, type, query, meta.idDbType, where, parseOpts.conditions);
-  const { findSettings } = em["prepareFind"](meta, findCountOperation, query, { ...findOpts, checkLimit: false });
-  if (isQueryProvablyEmpty(query)) return Promise.resolve(0);
-
-  const { bindings, batchKey } = collectBindingsAndBatchKey(meta, query);
-  const prepared = { query, bindings, findSettings };
+  const entry = prepareFindForBatch(em, meta, findCountOperation, query, findOpts);
+  if (!entry) return Promise.resolve(0);
 
   return em
-    .getLoader<typeof prepared, number>(
+    .getLoader<FindBatchEntry, number>(
       findCountOperation,
-      batchKey,
+      entry.prepared.batchKey,
       async (entries) => {
         // We're guaranteed that these queries all have the same structure
+        const { prepared, bindings } = entries[0];
+        const { findSettings } = prepared;
+        const query = cloneQueryWithBindings(prepared.query, bindings);
 
         // Don't bother with the CTE if there's only 1 query (or each query has exactly the same filter values)
         if (entries.length === 1) {
-          const { query, findSettings } = entries[0];
           const primary = query.tables.find((t) => t.join === "primary") ?? fail("No primary");
           query.selects = [`count(distinct ${kq(primary.alias)}.id) as count`];
           query.orderBys = [];
@@ -77,7 +76,6 @@ export function findCountDataLoader<T extends Entity>(
         // ) _data
 
         // Build the list of 'arg1', 'arg2', ... strings
-        const { query, findSettings } = entries[0];
         const args = collectAndReplaceArgs(query, entries);
         const argsColumns = [{ columnName: "tag", dbType: "int" }, ...args.map((a) => a.column)];
 
@@ -111,7 +109,7 @@ export function findCountDataLoader<T extends Entity>(
       // Our filter/order tuple is a complex object, so use a stable cache key to ensure caching works.
       { cacheKeyFn: queryFilterHash },
     )
-    .load(prepared);
+    .load(entry);
 }
 
 /** Merges root-scope count/id settings with caller options, dropping pagination-only settings. */

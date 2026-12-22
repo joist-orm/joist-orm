@@ -262,4 +262,48 @@ describe("CustomCollection", () => {
     // Then the author sees the book without loading the full collection
     expect(booksInMemory.get).toMatchEntity([book]);
   });
+
+  it("preserves unrelated reactive caches when a custom collection mutates external state", async () => {
+    // Given an author with a cached reactive field
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{}] });
+    await em.flush();
+    expect(author.numberOfBooks.get).toBe(1);
+    const calcsBefore = author.transientFields.numberOfBooksCalcInvoked;
+    // And a custom collection that stores featured books outside Joist
+    const featuredBooks: Book[] = [];
+    const featured = CustomCollection.create<Author, Book>(author, {
+      isLoaded: (a) => a.books.isLoaded,
+      load: (a) => a.books.load(),
+      get: () => featuredBooks,
+      add: (_, book) => featuredBooks.push(book),
+    });
+    // When the custom collection adds a book to its external list
+    featured.add(author.books.get[0]);
+    // Then the reactive field reuses its cached value without recalculating
+    expect(author.numberOfBooks.get).toBe(1);
+    expect(author.transientFields.numberOfBooksCalcInvoked).toBe(calcsBefore);
+  });
+
+  it("preserves unrelated reactive caches when force-reloading a custom collection", async () => {
+    // Given an author with a cached reactive field
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{}] });
+    await em.flush();
+    expect(author.numberOfBooks.get).toBe(1);
+    const calcsBefore = author.transientFields.numberOfBooksCalcInvoked;
+    // And a loaded custom collection that stores featured books outside Joist
+    const featuredBooks: Book[] = [];
+    const featured = CustomCollection.create<Author, Book>(author, {
+      isLoaded: () => true,
+      load: async () => {},
+      get: () => featuredBooks,
+    });
+    expect(featured.get).toEqual([]);
+    // When we force-reload the custom collection
+    await featured.load({ forceReload: true });
+    // Then the reactive field reuses its cached value without recalculating
+    expect(author.numberOfBooks.get).toBe(1);
+    expect(author.transientFields.numberOfBooksCalcInvoked).toBe(calcsBefore);
+  });
 });

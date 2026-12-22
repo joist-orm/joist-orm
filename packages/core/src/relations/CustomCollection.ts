@@ -111,12 +111,11 @@ export class CustomCollection<T extends Entity, U extends Entity>
       await (this.loadPromise ??= this.opts
         .load(this.entity, opts)
         .then(() => {
-          // Other custom collections can read this one, including when its data comes from outside Joist.
-          if (opts.forceReload) {
-            getEmInternalApi(this.entity.em).cacheManager.invalidateForceReload({
-              isLoaded: wasLoaded,
-              hasBeenSet: this.#hasBeenSet,
-            });
+          // Other custom collections can read this one, even when its data comes from outside Joist.
+          // Skip the reset when this collection was neither loaded nor set, because other caches
+          // could not have read it yet. Reactive caches stay intact (see `resetAfterMutation`).
+          if (opts.forceReload && (wasLoaded || this.#hasBeenSet)) {
+            getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
           }
           this.resetCache();
           this.#isLoaded = true;
@@ -194,9 +193,14 @@ export class CustomCollection<T extends Entity, U extends Entity>
     this.resetAfterMutation();
   }
 
-  /** Invalidates dependent collections because callbacks can change membership without writing a Joist field. */
+  /**
+   * Clears any-write caches because custom callbacks can change membership without writing a Joist field.
+   *
+   * When a callback writes a Joist field or reloads a relation, Joist clears its reactive caches.
+   * Reactive hints cannot watch a custom collection directly, so other reactive caches stay intact.
+   */
   private resetAfterMutation(): void {
-    getEmInternalApi(this.entity.em).cacheManager.invalidateAll();
+    getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
   }
 
   // these callbacks should be no-ops as they ought to be handled by the underlying relations

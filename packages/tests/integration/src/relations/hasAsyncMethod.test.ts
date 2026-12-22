@@ -290,4 +290,33 @@ describe("hasAsyncMethod", () => {
       JSON.stringify(["second", "Featured"]),
     ]);
   });
+
+  it("preserves cached results when force-reloading an unrelated collection", async () => {
+    // Given an author with cached tagged books and loaded comments
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", ["taggedBooksWithTitle", "comments"]);
+    author.taggedBooksWithTitle.call("Programming", "Featured");
+    // When Joist force-reloads the author's comments, outside `taggedBooksWithTitle`'s reactive hint
+    await em.populate(author, { hint: "comments", forceReload: true });
+    // Then the cached results stay intact
+    expect(author.transientFields.taggedBooks.size).toBe(1);
+  });
+
+  it("invalidates cached results when force-reloading a watched m2m collection", async () => {
+    // Given an author with an untagged book and an empty cached result
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "Programming" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", ["taggedBooksWithTitle", "books"]);
+    author.taggedBooksWithTitle.call("Programming", "Featured");
+    // And another transaction adds the Featured tag to the book
+    await insertTag({ name: "Featured" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    // When Joist force-reloads the book's tags
+    await em.populate(author.books.get[0], { hint: "tags", forceReload: true });
+    // Then `taggedBooksWithTitle` clears its cache and returns the newly tagged book
+    expect(author.transientFields.taggedBooks.size).toBe(0);
+    expect(await author.taggedBooksWithTitle.load("Programming", "Featured")).toMatchEntity([{ title: "Programming" }]);
+  });
 });

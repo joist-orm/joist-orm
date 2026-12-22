@@ -2773,6 +2773,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // Look up each row's entity through the type's own entities, which can use the number in the row
     // instead of hashing the tagged id (see `IdentityMap.ofType`).
     const loaded = this.#entitiesById.ofType(maybeBaseMeta);
+    let refreshedMetas: Set<EntityMetadata> | undefined;
     for (let i = 0; i < count; i++) {
       const id = rowData.get(i, "id");
       if (id === undefined || id === null) fail("No id column was available");
@@ -2801,7 +2802,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
         // First swap out the old row with the new row
         const instanceData = getInstanceData(entity);
-        this.#cacheManager.invalidateAll();
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
@@ -2827,8 +2827,16 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             }
           }
         }
+        (refreshedMetas ??= new Set()).add(instanceData.metadata);
       }
       entities[i] = entity;
+    }
+
+    // Invalidate caches after swapping every row so `onInvalidate` callbacks see the refreshed data
+    // and Joist resets each type only once. Track each row's concrete metadata rather than
+    // `maybeBaseMeta` so Joist also clears caches that watch subtype fields or subtype reactables.
+    if (refreshedMetas) {
+      this.#cacheManager.invalidateEntities(refreshedMetas);
     }
 
     return entities;
@@ -3344,59 +3352,76 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    */
   importEntity<T extends Entity>(original: T): T;
   importEntity<T extends Entity, H extends LoadHint<T>, L extends Loaded<T, H>>(original: L, hint: H): L;
-  importEntity<T extends Entity, H extends LoadHint<T>, L extends Loaded<T, H>>(
-    source: L,
-    hint?: H,
-    normalizedHint?: H,
-  ): L {
+  importEntity<T extends Entity, H extends LoadHint<T>, L extends Loaded<T, H>>(source: L, hint?: H): L {
     if (source.isNewEntity) fail("cannot import new entities");
     if (source.isDeletedEntity) fail("cannot import deleted entities");
     if (source.isDirtyEntity) fail("cannot import dirty entities");
-
-    hint ??= {} as H;
-    if (!normalizedHint) {
-      assertLoaded(source, hint);
-      normalizedHint = deepNormalizeHint(hint) as H;
-    }
-
     if (source.em === this) return source as any;
 
-    const meta = getMetadata(source);
+    hint ??= {} as H;
+    assertLoaded(source, hint);
+    const normalizedHint = deepNormalizeHint(hint);
 
-    let result = this.#entitiesById.get(source.idTagged) as T | undefined;
+    const state = { hasNewEntity: false, relations: new Set<Field>() };
+    const result = this.#importEntity<T>(source, normalizedHint, state);
 
-    if (!result) {
-      const row = createRowFromEntityData(source);
-      result = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]!;
+    // Invalidate once after the whole graph is installed so `onInvalidate` callbacks observe all
+    // imported relations and a throwing callback cannot leave the import half-applied.
+    if (state.relations.size > 0) {
+      this.#cacheManager.invalidateRelations(state.relations);
+    } else if (state.hasNewEntity) {
+      // Even without a load hint, adding a new entity changes what custom collections find in `em.entities`.
+      this.#cacheManager.invalidateAnyWrite();
     }
+    return result as any;
+  }
+
+  /** Recursively imports `source` and its `normalizedHint` relations, recording changes in `state`. */
+  #importEntity<T extends Entity>(
+    source: Entity,
+    normalizedHint: Record<string, any>,
+    state: { hasNewEntity: boolean; relations: Set<Field> },
+  ): T {
+    if (source.isNewEntity) fail("cannot import new entities");
+    if (source.isDeletedEntity) fail("cannot import deleted entities");
+    if (source.isDirtyEntity) fail("cannot import dirty entities");
+    if (source.em === this) return source as T;
+
+    const meta = getMetadata(source);
+    let existing = this.#entitiesById.get(source.idTagged) as T | undefined;
+    if (!existing) {
+      const row = createRowFromEntityData(source);
+      existing = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]! as T;
+      state.hasNewEntity = true;
+    }
+    const result = existing;
 
     for (const [fieldName, subHint] of Object.entries(normalizedHint)) {
       const field = meta.allFields[fieldName];
       const relationOrProp = (result as any)[fieldName];
       if (!field) {
-        let loadHint: H =
+        const loadHint =
           (relationOrProp as any).loadHint ?? fail(`${source}.${fieldName} cannot be imported as it has no loadHint`);
-        this.importEntity<T, H, L>(source, loadHint);
+        this.#importEntity<T>(source, deepNormalizeHint(loadHint), state);
       } else if ("import" in relationOrProp) {
         // Tell our version of the entity (result) to accept/copy the relation state of the source
         relationOrProp.import(
           (source as any)[fieldName],
-          (e: Entity) => (this.importEntity as any)(e, subHint, subHint) as Entity,
+          (e: Entity) => this.#importEntity(e, subHint, state),
           (entities: Entity[]) => {
             if (entities === undefined) return undefined;
-            const result = new Array(entities.length);
+            const mapped = new Array(entities.length);
             for (let i = 0; i < entities.length; i++) {
-              result[i] = (this.importEntity as any)(entities[i], subHint, subHint) as Entity;
+              mapped[i] = this.#importEntity(entities[i], subHint, state);
             }
-            return result;
+            return mapped;
           },
         );
+        state.relations.add(field);
       }
     }
 
-    // Even without a load hint, importing a book changes what a custom collection can find in em.entities.
-    this.#cacheManager.invalidateAll();
-    return result as any;
+    return result;
   }
 
   addPlugin(plugin: Plugin): void {

@@ -152,7 +152,15 @@ export type Field = (
    * `configureMetadata` sets it only on stored fields in `allFields`. The originals in `fields` lack it.
    */
   readIndex?: number;
-  /** Reactive fields, reactions, and caches that depend on this field, including read-only dependencies. */
+  /**
+   * Reactive fields, reactions, and caches that depend on this field, including read-only dependencies.
+   *
+   * Both `ReactionsManager` and `CacheManager` read this list, using different parts of each `Reactable`:
+   * - `ReactionsManager` (async, instance-level at flush) skips `isReadOnly` and `kind === "cache"`,
+   *   and walks `r.path` from the mutated entity to recalculate only connected instances.
+   * - `CacheManager` (sync, type-level on write) skips `kind === "reaction"`, ignores `r.path`,
+   *   and uses `(r.cstr, r.name)` to reset every cached instance of that field in memory.
+   */
   downstream?: readonly Reactable[];
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;

@@ -218,7 +218,7 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   }
 
   set name(name: string | undefined) {
-    setField(this, "name", name);
+    setField(this, 2, name);
   }
 
   abstract readonly numberOfBookReviews: ReactiveField<PublisherGroup, number>;

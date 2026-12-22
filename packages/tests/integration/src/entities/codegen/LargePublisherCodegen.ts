@@ -209,7 +209,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   set sharedColumn(sharedColumn: string | undefined) {
-    setField(this, "sharedColumn", sharedColumn);
+    setField(this, 20, sharedColumn);
   }
 
   get country(): string | undefined {
@@ -217,7 +217,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   set country(country: string | undefined) {
-    setField(this, "country", country);
+    setField(this, 5, country);
   }
 
   get rating(): number {
@@ -225,7 +225,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   set rating(rating: number) {
-    setField(this, "rating", rating);
+    setField(this, 18, rating);
   }
 
   /**

@@ -149,7 +149,7 @@ export abstract class T5AuthorCodegen extends BaseEntity<EntityManager, number, 
   }
 
   set firstName(firstName: string) {
-    setField(this, "firstName", firstName);
+    setField(this, 0, firstName);
   }
 
   /**

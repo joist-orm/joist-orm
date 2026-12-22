@@ -195,7 +195,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set firstName(firstName: string) {
-    setField(this, "firstName", firstName);
+    setField(this, 3, firstName);
   }
 
   get lastName(): string | undefined {
@@ -203,7 +203,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set lastName(lastName: string | undefined) {
-    setField(this, "lastName", lastName);
+    setField(this, 5, lastName);
   }
 
   get delete(): boolean | undefined {
@@ -211,7 +211,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set delete(value: boolean | undefined) {
-    setField(this, "delete", value);
+    setField(this, 1, value);
   }
 
   get createdAt(): Temporal.ZonedDateTime {
@@ -232,7 +232,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set favoriteColors(favoriteColors: Color[]) {
-    setField(this, "favoriteColors", favoriteColors);
+    setField(this, 2, favoriteColors);
   }
 
   get isRed(): boolean {

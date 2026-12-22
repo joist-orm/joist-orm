@@ -212,7 +212,7 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   set name(name: string | undefined) {
-    setField(this, "name", name);
+    setField(this, 5, name);
   }
 
   get createdAt(): Date {
@@ -228,7 +228,7 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   set eagerEmbedding(eagerEmbedding: number[] | undefined) {
-    setField(this, "eagerEmbedding", eagerEmbedding);
+    setField(this, 2, eagerEmbedding);
   }
 
   /**

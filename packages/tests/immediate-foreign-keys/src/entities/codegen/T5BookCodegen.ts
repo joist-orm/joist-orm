@@ -171,7 +171,7 @@ export abstract class T5BookCodegen extends BaseEntity<EntityManager, number, nu
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 2, title);
   }
 
   /**

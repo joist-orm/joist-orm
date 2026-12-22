@@ -212,7 +212,7 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   }
 
   set overview(overview: string | undefined) {
-    setField(this, "overview", overview);
+    setField(this, 3, overview);
   }
 
   get createdAt(): Date {

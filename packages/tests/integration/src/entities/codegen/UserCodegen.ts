@@ -370,7 +370,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 8, name);
   }
 
   get email(): string {
@@ -378,7 +378,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set email(email: string) {
-    setField(this, "email", email);
+    setField(this, 3, email);
   }
 
   get ipAddress(): IpAddress | undefined {
@@ -386,7 +386,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set ipAddress(ipAddress: IpAddress | undefined) {
-    setField(this, "ipAddress", ipAddress);
+    setField(this, 6, ipAddress);
   }
 
   get password(): PasswordValue | undefined {
@@ -394,7 +394,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set password(password: PasswordValue | undefined) {
-    setField(this, "password", password);
+    setField(this, 10, password);
   }
 
   get bio(): string {
@@ -402,7 +402,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set bio(bio: string) {
-    setField(this, "bio", bio);
+    setField(this, 1, bio);
   }
 
   get originalEmail(): string {
@@ -410,7 +410,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set originalEmail(originalEmail: string) {
-    setField(this, "originalEmail", originalEmail);
+    setField(this, 9, originalEmail);
   }
 
   get trialPeriod(): string | undefined {
@@ -418,7 +418,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set trialPeriod(trialPeriod: string | undefined) {
-    setField(this, "trialPeriod", trialPeriod);
+    setField(this, 13, trialPeriod);
   }
 
   get createdAt(): Date {
@@ -434,7 +434,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set passwordHistory(passwordHistory: PasswordValue[] | undefined) {
-    setField(this, "passwordHistory", passwordHistory);
+    setField(this, 11, passwordHistory);
   }
 
   /**

@@ -278,7 +278,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set firstName(firstName: string) {
-    setField(this, "firstName", firstName);
+    setField(this, 3, firstName);
   }
 
   get lastName(): string | undefined {
@@ -286,7 +286,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set lastName(lastName: string | undefined) {
-    setField(this, "lastName", lastName);
+    setField(this, 5, lastName);
   }
 
   get birthday(): Temporal.PlainDate {
@@ -294,7 +294,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set birthday(birthday: Temporal.PlainDate) {
-    setField(this, "birthday", birthday);
+    setField(this, 0, birthday);
   }
 
   get childrenBirthdays(): Temporal.PlainDate[] {
@@ -302,7 +302,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set childrenBirthdays(childrenBirthdays: Temporal.PlainDate[]) {
-    setField(this, "childrenBirthdays", childrenBirthdays);
+    setField(this, 1, childrenBirthdays);
   }
 
   get maybeBirthdays(): Temporal.PlainDate[] | undefined {
@@ -310,7 +310,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set maybeBirthdays(maybeBirthdays: Temporal.PlainDate[] | undefined) {
-    setField(this, "maybeBirthdays", maybeBirthdays);
+    setField(this, 6, maybeBirthdays);
   }
 
   get timestamp(): Temporal.PlainDateTime {
@@ -318,7 +318,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set timestamp(timestamp: Temporal.PlainDateTime) {
-    setField(this, "timestamp", timestamp);
+    setField(this, 12, timestamp);
   }
 
   get timestamps(): Temporal.PlainDateTime[] {
@@ -326,7 +326,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set timestamps(timestamps: Temporal.PlainDateTime[]) {
-    setField(this, "timestamps", timestamps);
+    setField(this, 13, timestamps);
   }
 
   get maybeTimestamps(): Temporal.PlainDateTime[] | undefined {
@@ -334,7 +334,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set maybeTimestamps(maybeTimestamps: Temporal.PlainDateTime[] | undefined) {
-    setField(this, "maybeTimestamps", maybeTimestamps);
+    setField(this, 8, maybeTimestamps);
   }
 
   get time(): Temporal.PlainTime | undefined {
@@ -342,7 +342,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set time(time: Temporal.PlainTime | undefined) {
-    setField(this, "time", time);
+    setField(this, 9, time);
   }
 
   get times(): Temporal.PlainTime[] {
@@ -350,7 +350,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set times(times: Temporal.PlainTime[]) {
-    setField(this, "times", times);
+    setField(this, 11, times);
   }
 
   get maybeTimes(): Temporal.PlainTime[] | undefined {
@@ -358,7 +358,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set maybeTimes(maybeTimes: Temporal.PlainTime[] | undefined) {
-    setField(this, "maybeTimes", maybeTimes);
+    setField(this, 7, maybeTimes);
   }
 
   get timeToMicros(): Temporal.PlainTime | undefined {
@@ -366,7 +366,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set timeToMicros(timeToMicros: Temporal.PlainTime | undefined) {
-    setField(this, "timeToMicros", timeToMicros);
+    setField(this, 10, timeToMicros);
   }
 
   get createdAt(): Temporal.ZonedDateTime {

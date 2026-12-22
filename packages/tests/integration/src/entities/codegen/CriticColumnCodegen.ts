@@ -178,7 +178,7 @@ export abstract class CriticColumnCodegen extends BaseEntity<EntityManager, stri
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 3, name);
   }
 
   get createdAt(): Date {

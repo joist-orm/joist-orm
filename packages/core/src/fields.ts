@@ -129,15 +129,10 @@ export function isFieldSet(entity: Entity, fieldName: string): boolean {
 }
 
 /**
- * Sets the current value of `fieldName`, this is an internal method that should
- * only be called by the code-generated setters.
- *
- * We skip any typing like `fieldName: keyof T` because this method should only be
- * called by trusted codegen anyway.
- *
- * Returns `true` if the value was changed, or `false` if it was a noop.
+ * Sets a field and returns whether its value changed. Generated setters supply the family-wide
+ * index. Dynamic callers and older generated setters can still pass the field name.
  */
-export function setField(entity: Entity, fieldName: string, newValue: any): boolean {
+export function setField(entity: Entity, nameOrIndex: string | number, newValue: any): boolean {
   ensureNotDeleted(entity, "pending");
   const instanceData = getInstanceData(entity);
   const { em } = instanceData;
@@ -147,10 +142,12 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
   // If we're flushing, only allow writes from hooks
   api.checkWritesAllowed();
 
-  const { data, originalData, flushedData } = instanceData;
+  const { data, originalData, flushedData, metadata } = instanceData;
+  const field =
+    typeof nameOrIndex === "number" ? metadata.fieldsByIndex![nameOrIndex]! : metadata.allFields[nameOrIndex];
+  const { fieldName } = field;
 
   // Do string sanitization
-  const field = instanceData.metadata.allFields[fieldName];
   if (field.kind === "primitive" && field.type === "string" && field.sanitize !== false) {
     newValue = cleanStringValue(newValue);
   }

@@ -168,7 +168,7 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 1, title);
   }
 
   /**

@@ -421,7 +421,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 15, name);
   }
 
   get latitude(): number | undefined {
@@ -429,7 +429,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set latitude(latitude: number | undefined) {
-    setField(this, "latitude", latitude);
+    setField(this, 13, latitude);
   }
 
   get longitude(): number | undefined {
@@ -437,7 +437,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set longitude(longitude: number | undefined) {
-    setField(this, "longitude", longitude);
+    setField(this, 14, longitude);
   }
 
   get hugeNumber(): number | undefined {
@@ -445,7 +445,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set hugeNumber(hugeNumber: number | undefined) {
-    setField(this, "hugeNumber", hugeNumber);
+    setField(this, 11, hugeNumber);
   }
   /**
    * Example of a reactive query.
@@ -458,7 +458,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set deletedAt(deletedAt: Date | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 7, deletedAt);
   }
   /**
    * Example of a ReactiveField reacting to ReactiveReferences (where a.favoriteBook is a unique).
@@ -481,7 +481,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set baseSyncDefault(baseSyncDefault: string) {
-    setField(this, "baseSyncDefault", baseSyncDefault);
+    setField(this, 2, baseSyncDefault);
   }
 
   get baseAsyncDefault(): string {
@@ -489,7 +489,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set baseAsyncDefault(baseAsyncDefault: string) {
-    setField(this, "baseAsyncDefault", baseAsyncDefault);
+    setField(this, 1, baseAsyncDefault);
   }
 
   get createdAt(): Date {
@@ -510,7 +510,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set rating(rating: number | undefined) {
-    setField(this, "rating", rating);
+    setField(this, 18, rating);
   }
 
   get size(): PublisherSize | undefined {
@@ -522,7 +522,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set size(size: PublisherSize | undefined) {
-    setField(this, "size", size);
+    setField(this, 21, size);
   }
 
   get isSizeSmall(): boolean {
@@ -542,7 +542,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set status(status: PublisherStatus | undefined) {
-    setField(this, "status", status);
+    setField(this, 23, status);
   }
 
   get isDraft(): boolean {
@@ -562,7 +562,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   set type(type: PublisherType) {
-    setField(this, "type", type);
+    setField(this, 25, type);
   }
 
   get isTypeSmall(): boolean {

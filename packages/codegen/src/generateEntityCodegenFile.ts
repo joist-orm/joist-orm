@@ -930,7 +930,7 @@ function createPrimitives(
       // same access level and currently we're leaving the getter as public.
       setter = code`
         protected set${pascalCase(fieldName)}(${paramName}: ${fieldType}${maybeOptional}) {
-          ${setField}(this, "${fieldName}", ${paramName});
+          ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, ${paramName});
         }
       `;
     } else if (p.derived) {
@@ -943,7 +943,7 @@ function createPrimitives(
           if (value) {
             ${SSAssert}(value, ${p.superstruct});
           }
-          ${setField}(this, "${fieldName}", value);
+          ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, value);
         }
       `;
     } else if (p.zodSchema) {
@@ -952,16 +952,16 @@ function createPrimitives(
       setter = code`
         set ${fieldName}(value: ${Zod}.input<typeof ${p.zodSchema}>${maybeOptional}) {
           if (value) {
-            ${setField}(this, "${fieldName}", ${p.zodSchema}.parse(value));
+            ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, ${p.zodSchema}.parse(value));
           } else {
-            ${setField}(this, "${fieldName}", value);
+            ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, value);
           }
         }
       `;
     } else {
       setter = code`
         set ${fieldName}(${paramName}: ${fieldType}${maybeOptional}) {
-          ${setField}(this, "${fieldName}", ${paramName});
+          ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, ${paramName});
         }
       `;
     }
@@ -1011,7 +1011,7 @@ function createRegularEnums(
       } else {
         setter = code`
           set ${fieldName}(${fieldName}: ${enumType}${maybeOptional}) {
-            ${setField}(this, "${fieldName}", ${fieldName});
+            ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, ${fieldName});
           }
         `;
       }
@@ -1053,7 +1053,7 @@ function createArrayEnums(
      `;
       const setter = code`
         set ${fieldName}(${fieldName}: ${enumType}[]) {
-          ${setField}(this, "${fieldName}", ${fieldName});
+          ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, ${fieldName});
         }
       `;
 
@@ -1089,7 +1089,7 @@ function createPgEnums(
      `;
     const setter = code`
         set ${fieldName}(${fieldName}: ${enumType}${maybeOptional}) {
-          ${setField}(this, "${fieldName}", ${fieldName});
+          ${setField}(this, ${fieldIndex(readIndexes, fieldName)}, ${fieldName});
         }
       `;
 
@@ -1415,10 +1415,15 @@ export function getIdType(config: Config) {
 
 /** Generates a getter that calls getColdField only while the field is cold. */
 function fieldReadExpression(indexes: ReadonlyMap<string, number>, fieldName: string): Code {
-  const index = indexes.get(fieldName) ?? fail(`Missing first-read index for ${fieldName}`);
+  const index = fieldIndex(indexes, fieldName);
   // Each word holds 32 warm bits. Pass the index to getColdField so markReadField sets the bit we test here.
   // I.e. index 33 uses __readFields1 and a mask of 2.
   const bit = 1 << (index & 31);
   const word = index < 32 ? "__readFields" : `__readFields${index >>> 5}`;
   return code`(this.${word} & ${bit}) !== 0 ? this.__values.${fieldName} : ${getColdField}(this, "${fieldName}", ${index})`;
+}
+
+/** Generated getters and setters use the same index across an inheritance family. */
+function fieldIndex(indexes: ReadonlyMap<string, number>, fieldName: string): number {
+  return indexes.get(fieldName) ?? fail(`Missing field index for ${fieldName}`);
 }

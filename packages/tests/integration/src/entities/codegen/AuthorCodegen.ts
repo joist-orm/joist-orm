@@ -638,7 +638,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set firstName(firstName: string) {
-    setField(this, "firstName", firstName);
+    setField(this, 11, firstName);
   }
 
   get lastName(): string | undefined {
@@ -646,7 +646,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set lastName(lastName: string | undefined) {
-    setField(this, "lastName", lastName);
+    setField(this, 18, lastName);
   }
 
   get ssn(): string | undefined {
@@ -654,7 +654,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set ssn(ssn: string | undefined) {
-    setField(this, "ssn", ssn);
+    setField(this, 33, ssn);
   }
   /**
    * Implements the business logic for a (synchronous) persisted derived value.
@@ -680,7 +680,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set isPopular(isPopular: boolean | undefined) {
-    setField(this, "isPopular", isPopular);
+    setField(this, 17, isPopular);
   }
 
   get age(): number | undefined {
@@ -688,7 +688,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set age(age: number | undefined) {
-    setField(this, "age", age);
+    setField(this, 1, age);
   }
 
   get graduated(): Date | undefined {
@@ -696,7 +696,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set graduated(graduated: Date | undefined) {
-    setField(this, "graduated", graduated);
+    setField(this, 12, graduated);
   }
 
   get nickNames(): string[] | undefined {
@@ -704,7 +704,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set nickNames(nickNames: string[] | undefined) {
-    setField(this, "nickNames", nickNames);
+    setField(this, 22, nickNames);
   }
 
   abstract readonly nickNamesUpper: ReactiveField<Author, string[] | undefined>;
@@ -714,7 +714,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   protected setWasEverPopular(wasEverPopular: boolean | undefined) {
-    setField(this, "wasEverPopular", wasEverPopular);
+    setField(this, 36, wasEverPopular);
   }
 
   get isFunny(): boolean {
@@ -722,7 +722,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set isFunny(isFunny: boolean) {
-    setField(this, "isFunny", isFunny);
+    setField(this, 16, isFunny);
   }
   /**
    * Example of a ReactiveField that uses a recursive parent relation.
@@ -743,7 +743,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
     if (value) {
       assert(value, address);
     }
-    setField(this, "address", value);
+    setField(this, 0, value);
   }
 
   get businessAddress(): z.output<typeof AddressSchema> | undefined {
@@ -752,9 +752,9 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
 
   set businessAddress(value: z.input<typeof AddressSchema> | undefined) {
     if (value) {
-      setField(this, "businessAddress", AddressSchema.parse(value));
+      setField(this, 3, AddressSchema.parse(value));
     } else {
-      setField(this, "businessAddress", value);
+      setField(this, 3, value);
     }
   }
 
@@ -766,7 +766,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
     if (value) {
       assert(value, quotes);
     }
-    setField(this, "quotes", value);
+    setField(this, 29, value);
   }
 
   get numberOfAtoms(): bigint | undefined {
@@ -774,7 +774,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set numberOfAtoms(numberOfAtoms: bigint | undefined) {
-    setField(this, "numberOfAtoms", numberOfAtoms);
+    setField(this, 24, numberOfAtoms);
   }
 
   get deletedAt(): Date | undefined {
@@ -782,7 +782,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set deletedAt(deletedAt: Date | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 7, deletedAt);
   }
 
   abstract readonly numberOfPublicReviews: ReactiveField<Author, number | undefined>;
@@ -803,7 +803,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set certificate(certificate: Uint8Array | undefined) {
-    setField(this, "certificate", certificate);
+    setField(this, 4, certificate);
   }
 
   get createdAt(): Date {
@@ -841,7 +841,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set favoriteColors(favoriteColors: Color[]) {
-    setField(this, "favoriteColors", favoriteColors);
+    setField(this, 9, favoriteColors);
   }
 
   get isRed(): boolean {
@@ -861,7 +861,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set favoriteShape(favoriteShape: FavoriteShape | undefined) {
-    setField(this, "favoriteShape", favoriteShape);
+    setField(this, 10, favoriteShape);
   }
 
   get isCircle(): boolean {

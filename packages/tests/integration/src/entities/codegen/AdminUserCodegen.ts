@@ -151,7 +151,7 @@ export abstract class AdminUserCodegen extends User implements Entity {
   }
 
   set role(role: string) {
-    setField(this, "role", role);
+    setField(this, 12, role);
   }
 
   /**

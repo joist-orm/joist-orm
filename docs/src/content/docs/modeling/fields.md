@@ -10,7 +10,7 @@ Fields are the primitive columns in your domain model, so all of the (non-foreig
 For these columns, Joist automatically adds getters & setters to your domain model, i.e. an `authors.first_name` column will have getters & setters added to `AuthorCodegen.ts`:
 
 ```ts
-// Simplified generated code. The actual getter also caches reads.
+// Simplified example. Generated getters cache reads, and generated setters pass a numeric field index.
 class AuthorCodegen {
   get firstName(): string {
     return getField(this, "firstName");

@@ -191,7 +191,7 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 2, name);
   }
 
   get createdAt(): Date {

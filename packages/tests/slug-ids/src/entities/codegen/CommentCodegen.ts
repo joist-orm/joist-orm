@@ -176,7 +176,7 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   }
 
   set text(text: string) {
-    setField(this, "text", text);
+    setField(this, 3, text);
   }
 
   get createdAt(): Date {

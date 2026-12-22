@@ -225,7 +225,7 @@ export abstract class BookAdvanceCodegen extends BaseEntity<EntityManager, strin
   }
 
   set status(status: AdvanceStatus) {
-    setField(this, "status", status);
+    setField(this, 4, status);
   }
 
   get isPending(): boolean {

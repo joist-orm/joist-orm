@@ -181,7 +181,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, stri
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 4, title);
   }
 
   get createdAt(): Date {
@@ -201,7 +201,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, stri
   }
 
   set status(status: BookStatus) {
-    setField(this, "status", status);
+    setField(this, 3, status);
   }
 
   get isDraft(): boolean {

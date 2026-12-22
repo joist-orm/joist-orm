@@ -169,7 +169,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 2, title);
   }
 
   /**

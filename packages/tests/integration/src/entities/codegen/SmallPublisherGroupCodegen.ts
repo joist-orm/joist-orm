@@ -156,7 +156,7 @@ export abstract class SmallPublisherGroupCodegen extends PublisherGroup implemen
   }
 
   set smallName(smallName: string | undefined) {
-    setField(this, "smallName", smallName);
+    setField(this, 5, smallName);
   }
 
   /**

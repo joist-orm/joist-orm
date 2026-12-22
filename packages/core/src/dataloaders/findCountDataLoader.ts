@@ -3,6 +3,7 @@ import {
   type FindBatchEntry,
   cloneQueryWithBindings,
   prepareFindForBatch,
+  prepareFindFromFilter,
   queryFilterHash,
 } from "src/dataloaders/prepareFind.ts";
 import type { Entity } from "src/Entity.ts";
@@ -41,9 +42,18 @@ export function findCountDataLoader<T extends Entity>(
   }
 
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, parseOpts);
-  appendPendingDeletedIds(em, type, query, meta.idDbType, where, parseOpts.conditions);
-  const entry = prepareFindForBatch(em, meta, findCountOperation, query, findOpts);
+  let entry: FindBatchEntry | undefined;
+  // Use `prepareFindFromFilter` only while this EM has no pending deletes. When this EM has pending deletes,
+  // `appendPendingDeletedIds` adds an outer `id != ALL(...)` condition that changes both the SQL
+  // shape and outer-WHERE binding positions (which come before `EXISTS` subqueries in `visitConditions`),
+  // so fall back to `parseFindQuery` + `prepareFindForBatch` (which still hits `preparedFindCache`).
+  if (!getEmInternalApi(em).hasAnyDeletes()) {
+    entry = prepareFindFromFilter(em, meta, findCountOperation, where, parseOpts, findOpts);
+  } else {
+    const query = parseFindQuery(meta, where, parseOpts);
+    appendPendingDeletedIds(em, type, query, meta.idDbType, where, parseOpts.conditions);
+    entry = prepareFindForBatch(em, meta, findCountOperation, query, findOpts);
+  }
   if (!entry) return Promise.resolve(0);
 
   return em

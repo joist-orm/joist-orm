@@ -2,7 +2,6 @@ import { groupBy } from "joist-utils";
 import { getConstructorFromTaggedId, getMetadataForTable } from "src/configure.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityMetadata, type Field, getBaseMeta } from "src/EntityMetadata.ts";
-import { keyToNumber, maybeResolveReferenceToId } from "src/keys.ts";
 import { ConditionBuilder } from "src/queries/ConditionBuilder.ts";
 import { type ConditionInput, predicateBrand } from "src/queries/conditions.ts";
 import { filterSoftDeletes, lazyExcludedSelects, stiSubtypeFilter } from "src/queries/entityQueryUtils.ts";
@@ -596,19 +595,13 @@ export function parseFindQuery(meta: EntityMetadata, filter: any, opts: FindPars
           }
         } else if (f) {
           const otherMeta = field.otherMetadata();
-          const column: any = {
-            columnName: field.columnNames[1],
-            dbType: otherMeta.idDbType,
-            mapToDb(value: any) {
-              return value === null ? value : keyToNumber(otherMeta, maybeResolveReferenceToId(value));
-            },
-          };
+          const idColumn = otherMeta.fields["id"].serde!.columns[0];
           targetCb.addSimpleCondition({
             kind: "column",
             alias: ja,
             column: field.columnNames[1],
             dbType: otherMeta.idDbType,
-            cond: mapToDb(column, f),
+            cond: mapToDb(idColumn, f),
           });
         }
       } else if (field.kind === "m2mEnum") {

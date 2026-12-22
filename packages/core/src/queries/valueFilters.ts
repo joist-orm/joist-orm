@@ -89,7 +89,7 @@ export function parseEntityFilter(_meta: EntityMetadata, filter: any): ParsedEnt
     // and convert them over here before getting into parseValueFilter.
     const subFilter = {} as any;
     for (const [key, value] of Object.entries(filter)) {
-      if (value && typeof value === "object" && !isEntity(value) && !isPlainObject(value) && "idTaggedMaybe" in value) {
+      if (isReferenceLike(value)) {
         subFilter[key] = value.idTaggedMaybe === undefined ? [] : value.idTaggedMaybe;
       } else {
         subFilter[key] = value;
@@ -264,8 +264,15 @@ export function makeLike(search: any | undefined): any {
   return search ? `%${search.replace(/\s+/g, "%")}%` : undefined;
 }
 
+/** Returns true for non-entity class instances (such as Joist references) that expose `idTaggedMaybe`. */
+export function isReferenceLike(value: unknown): value is { idTaggedMaybe: string | undefined } {
+  return (
+    value !== null && typeof value === "object" && !isEntity(value) && !isPlainObject(value) && "idTaggedMaybe" in value
+  );
+}
+
 /** Returns true for values that should be treated like an omitted filter. */
-function shouldPruneValueFilter(key: unknown, value: unknown): boolean {
+export function shouldPruneValueFilter(key: unknown, value: unknown): boolean {
   if (value === undefined) return true;
   return value === false && key !== "eq" && key !== "ne";
 }

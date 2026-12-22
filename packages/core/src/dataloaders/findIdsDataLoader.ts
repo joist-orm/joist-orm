@@ -2,7 +2,7 @@ import { collectAndReplaceArgs, createColumnValuesFromPrepared } from "src/datal
 import {
   type FindBatchEntry,
   cloneQueryWithBindings,
-  prepareFindForBatch,
+  prepareFindFromFilter,
   queryFilterHash,
 } from "src/dataloaders/prepareFind.ts";
 import type { Entity } from "src/Entity.ts";
@@ -15,7 +15,7 @@ import type {
   FindPaginationOptions,
   FindParseOptions,
 } from "src/queries/find/EntityFilter.ts";
-import { type ParsedFindQuery, parseFindQuery } from "src/queries/find/QueryParser.ts";
+import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { kq } from "src/queries/sql/keywords.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
 import { fail } from "src/utils.ts";
@@ -34,8 +34,10 @@ export function findIdsDataLoader<T extends Entity>(
   }
 
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, parseOpts);
-  const entry = prepareFindForBatch(em, meta, findIdsOperation, query, { ...findOpts, limit: undefined });
+  const entry = prepareFindFromFilter(em, meta, findIdsOperation, where, parseOpts, {
+    ...findOpts,
+    limit: undefined,
+  });
   if (!entry) return Promise.resolve([]);
 
   return em

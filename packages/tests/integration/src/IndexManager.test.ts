@@ -1,7 +1,19 @@
 import { getEmInternalApi } from "joist-orm";
 import { newEntityManager } from "src/testEm";
 
-import { Author, Book, newAuthor, newBook, newPublisher } from "./entities";
+import {
+  AdminUser,
+  Author,
+  Book,
+  SmallPublisher,
+  newAdminUser,
+  newAuthor,
+  newBook,
+  newLargePublisher,
+  newPublisher,
+  newSmallPublisher,
+  newUser,
+} from "./entities";
 import { zeroTo } from "./utils";
 
 const indexThreshold = 500;
@@ -187,5 +199,53 @@ describe("IndexManager", () => {
     const foundPub2 = await em.findWithNewOrChanged(Author, { publisher: publisher2 });
     expect(foundPub1.length).toBe(1000); // 1100 - 100 = 1000
     expect(foundPub2.length).toBe(100);
+  });
+
+  it("finds existing publishers by a field unique to their subtype", () => {
+    // Given large publishers alone reach the shared indexing threshold for both publisher subtypes
+    const em = newEntityManager();
+    zeroTo(indexThreshold).forEach(() => newLargePublisher(em));
+    // And a small publisher in Denver
+    const publisher = newSmallPublisher(em, { city: "Denver" });
+    // When we search for small publishers in Denver
+    const publishers = em.filterEntities(SmallPublisher, { city: "Denver" });
+    // Then the first search finds the small publisher
+    expect(publishers).toMatchEntity([publisher]);
+  });
+
+  it("finds entities by the new value when a subtype-specific field changes", () => {
+    // Given large publishers alone reach the shared indexing threshold for both publisher subtypes
+    const em = newEntityManager();
+    zeroTo(indexThreshold).forEach(() => newLargePublisher(em));
+    // And a small publisher in Denver
+    const publisher = newSmallPublisher(em, { city: "Denver" });
+    // And we search for small publishers in Austin so Joist indexes their cities before the move
+    em.filterEntities(SmallPublisher, { city: "Austin" });
+    // When the publisher moves to Austin
+    publisher.city = "Austin";
+    // Then the next search finds the publisher
+    expect(em.filterEntities(SmallPublisher, { city: "Austin" })).toMatchEntity([publisher]);
+  });
+
+  it("matches inherited arrays by value below the indexing threshold", () => {
+    // Given a single admin with an empty password history
+    const em = newEntityManager();
+    const admin = newAdminUser(em, { passwordHistory: [] });
+    // When we search with a separate empty array
+    const admins = em.filterEntities(AdminUser, { passwordHistory: [] });
+    // Then the search finds the admin
+    expect(admins).toMatchEntity([admin]);
+  });
+
+  it("matches inherited arrays by value when the first search targets a subtype", () => {
+    // Given one fewer user than the indexing threshold
+    const em = newEntityManager();
+    zeroTo(indexThreshold - 1).forEach(() => newUser(em));
+    // And we add an admin with an empty password history to reach the indexing threshold
+    const admin = newAdminUser(em, { passwordHistory: [] });
+    // When the first search asks for admins with an empty history
+    const admins = em.filterEntities(AdminUser, { passwordHistory: [] });
+    // Then the search matches the admin by the contents of the array
+    expect(admins).toMatchEntity([admin]);
   });
 });

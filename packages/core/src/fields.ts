@@ -190,7 +190,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   // "Un-dirty" our originalData if newValue is reverting to originalData
   if (fieldName in originalData) {
     if (fieldValueEquals(field, originalData[fieldName], newValue)) {
-      indexManager.maybeUpdateFieldIndex(entity, fieldName, currentValue, newValue);
+      indexManager.maybeUpdateFieldIndex(entity, field, currentValue, newValue);
 
       pluginManager.beforeSetField(entity, fieldName, newValue);
       data[fieldName] = newValue;
@@ -229,7 +229,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   fieldLogger.logSet(entity, fieldName, newValue);
   rm.queueDownstreamReactables(entity, field);
 
-  indexManager.maybeUpdateFieldIndex(entity, fieldName, currentValue, newValue);
+  indexManager.maybeUpdateFieldIndex(entity, field, currentValue, newValue);
 
   pluginManager.beforeSetField(entity, fieldName, newValue);
   data[fieldName] = newValue;

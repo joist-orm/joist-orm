@@ -3,17 +3,9 @@ import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { normalizeFieldId } from "src/fields.ts";
 import { type ManyToOneReference, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
-import { groupBy } from "src/utils.ts";
 
 type FieldValue = any;
-type FieldName = string;
 type EntityTag = string;
-type FieldIndexEntry = {
-  field: Field;
-  index: FieldIndex;
-  /** Tracks how far into the EM's list-per-tag array this field index has been lazily populated. */
-  indexedCount: number;
-};
 const emptySet = new Set<Entity>();
 
 // The test reproducing a n^2 with n=500 went from 100ms to 50ms if indexed
@@ -23,12 +15,13 @@ export const indexThreshold = 500;
  * IndexManager provides field-based indexing for entity queries to avoid O(n) linear scans of `em.entities`.
  *
  * Key features:
- * - Only indexes entity types with >1000 entities to avoid overhead for small datasets
+ * - Builds indexes on demand once the EM holds at least `indexThreshold` entities of a base type
+ *   and its subtypes combined. I.e. 499 large publishers and one small publisher count as 500 publishers.
  * - Supports dual indexing for m2o/poly fields (by ID for saved, by instance for unsaved)
  * - Automatically maintains indexes when fields are updated via setField()
  */
 export class IndexManager {
-  readonly #indexes: Map<EntityTag, Map<FieldName, FieldIndexEntry>> = new Map();
+  readonly #indexes = new Map<EntityTag, FieldIndex[]>();
 
   /** @return if we should index entities of this type/count. */
   shouldIndexType(entityCount: number): boolean {
@@ -40,38 +33,12 @@ export class IndexManager {
     return this.#indexes.has(tagName);
   }
 
-  /** Enables indexing for an entity type and builds indexes for the requested fields. */
-  enableIndexingForType<T extends Entity>(meta: EntityMetadata<T>, entities: T[], where: object): void {
-    const { tagName } = meta;
-    if (!this.#indexes.has(tagName)) {
-      this.#indexes.set(tagName, new Map());
-    }
-
-    const fieldNames = Object.keys(where);
-    const fieldIndexes = this.#indexes.get(tagName)!;
-    const missingFieldNames = fieldNames.filter((fieldName) => !fieldIndexes.has(fieldName));
-    if (missingFieldNames.length === 0) return;
-
-    // If subtypes are involved, group by each subtype
-    if (meta.baseType || meta.subTypes.length > 0) {
-      [...groupBy(entities, (e) => getMetadata(e)).entries()].forEach(([meta, entities]) => {
-        this.addEntitiesToIndex(meta, entities, missingFieldNames);
-      });
-    } else {
-      this.addEntitiesToIndex(meta, entities, missingFieldNames);
-    }
-  }
-
   /** Updates indexes when a field value changes. */
-  maybeUpdateFieldIndex(entity: Entity, fieldName: string, oldValue: any, newValue: any): void {
+  maybeUpdateFieldIndex(entity: Entity, field: Field, oldValue: any, newValue: any): void {
     // Fast return for the common case, which is no indexing
     if (this.#indexes.size === 0) return;
 
-    const meta = getMetadata(entity);
-    const fieldIndexes = this.#indexes.get(meta.tagName);
-    if (!fieldIndexes) return; // Type not indexed
-
-    const fieldIndex = fieldIndexes.get(fieldName)?.index;
+    const fieldIndex = this.#indexes.get(getMetadata(entity).tagName)?.[field.readIndex!];
     if (!fieldIndex) return; // Field is not indexed
 
     fieldIndex.remove(oldValue, entity);
@@ -85,19 +52,27 @@ export class IndexManager {
    * the caller applies its own subtype/deleted filtering while building the final array.
    */
   findMatching<T extends Entity>(meta: EntityMetadata<T>, entities: T[], where: any): ReadonlySet<T> {
-    const { tagName } = meta;
-    if (!this.#indexes.has(tagName)) {
-      throw new Error(`${meta.type} is not indexed`);
+    let fieldIndexes = this.#indexes.get(meta.tagName);
+    if (!fieldIndexes) {
+      fieldIndexes = [];
+      this.#indexes.set(meta.tagName, fieldIndexes);
     }
-    const fieldIndexes = this.#indexes.get(tagName)!;
     // Start with all entities of the 1st condition, then intersect (AND) each subsequent field in `where`
     let candidates: Set<Entity> | undefined;
     for (const [fieldName, value] of Object.entries(where)) {
-      this.indexUnindexedEntities(entities, fieldName);
-      const entry = fieldIndexes.get(fieldName);
+      const field = meta.allFields[fieldName];
+      // Only stored fields have index entries. If any condition has no candidates, the AND filter is empty.
+      if (field?.readIndex === undefined) {
+        candidates = emptySet;
+        break;
+      }
+      // A CTI subtype's columns omit inherited fields. Use the field's serde so searches compare
+      // inherited arrays by value, i.e. AdminUser.passwordHistory.
+      const index = (fieldIndexes[field.readIndex] ??= new FieldIndex(field.serde?.columns[0]?.isArray ?? false));
+      if (index.indexedOffset !== entities.length) index.addNewEntities(entities, field);
       // filterEntities passes the caller's where clause directly to the index, bypassing entityMatches.
       // Without normalization, { author: "a:1" } misses books indexed under `a1`.
-      const fieldCandidates = entry?.index.get(normalizeFieldId(entry.field, value));
+      const fieldCandidates = index.get(normalizeFieldId(field, value));
       if (!candidates) {
         candidates = fieldCandidates ?? emptySet; // This is the 1st clause
       } else {
@@ -111,52 +86,11 @@ export class IndexManager {
     }
     return candidates as unknown as ReadonlySet<T>;
   }
-
-  // `entities` should all be of the exact same subtype
-  private addEntitiesToIndex(meta: EntityMetadata, entities: Entity[], fieldNames: string[]): void {
-    const { tagName } = meta;
-    const indexes = this.#indexes.get(tagName)!;
-    // Iterate over each field so we can do a shared fieldIndex lookup
-    for (const fieldName of fieldNames) {
-      const field = meta.allFields[fieldName];
-      if (!field) continue;
-      let entry = indexes.get(fieldName);
-      if (!entry) {
-        entry = { field, index: new FieldIndex(meta.columns[fieldName]?.isArray ?? false), indexedCount: 0 };
-        indexes.set(fieldName, entry);
-      }
-      for (const entity of entities) {
-        // Deleted entities never match, and reading a flushed one's relations throws
-        if (entity.isDeletedEntity) continue;
-        const value = getFieldValue(entity, fieldName, entry.field);
-        entry.index.add(value, entity);
-      }
-      entry.indexedCount = entities.length;
-    }
-  }
-
-  /** Lazily indexes newly-registered entities only for fields that are queried. */
-  private indexUnindexedEntities<T extends Entity>(entities: T[], fieldName: string): void {
-    const first = entities[0];
-    if (first === undefined) return;
-
-    const meta = getMetadata(first);
-    const entry = this.#indexes.get(meta.tagName)?.get(fieldName);
-    if (entry === undefined || entry.indexedCount === entities.length) return;
-
-    for (let i = entry.indexedCount; i < entities.length; i++) {
-      const entity = entities[i];
-      if (entity.isDeletedEntity) continue;
-      const value = getFieldValue(entity, fieldName, entry.field);
-      entry.index.add(value, entity);
-    }
-    entry.indexedCount = entities.length;
-  }
 }
 
 // Use the same field access pattern as entityMatches
-function getFieldValue(entity: Entity, fieldName: string, field: Field): any {
-  const fn = fieldName as keyof Entity;
+function getFieldValue(entity: Entity, field: Field): any {
+  const fn = field.fieldName as keyof Entity;
   switch (field.kind) {
     case "primaryKey":
       return entity.idTaggedMaybe;
@@ -188,11 +122,29 @@ function getFieldValue(entity: Entity, fieldName: string, field: Field): any {
  * - relations not having loaded their instances yet
  */
 class FieldIndex {
+  /** The next query resumes at this position in the EM's entity list. */
+  indexedOffset = 0;
   readonly #valueToEntities = new Map<FieldValue, Set<Entity>>();
   // Keep serialized arrays separate so their keys cannot collide with scalar string values.
   readonly #arrayToEntities = new Map<string, Set<Entity>>();
 
   constructor(private readonly isArray: boolean) {}
+
+  /** Adds new entities to this field's index when a query first needs them. */
+  addNewEntities(entities: Entity[], field: Field): void {
+    for (let i = this.indexedOffset; i < entities.length; i++) {
+      const entity = entities[i];
+      // Deleted entities never match. After a flush, Joist throws if we read their relations.
+      if (entity.isDeletedEntity) continue;
+      // Skip subtypes that lack this field, or we'd index them under undefined.
+      // I.e. the EM keeps all publishers in one list, but only small publishers have a city.
+      const concrete = getMetadata(entity).fieldsByIndex![field.readIndex!];
+      if (concrete) this.add(getFieldValue(entity, concrete), entity);
+    }
+    // Skipped entities still occupy positions in the list. Counting only indexed entities
+    // would make the next query scan some of the same entities again.
+    this.indexedOffset = entities.length;
+  }
 
   /** @return entities that have `value` as their current value for this field. */
   get(value: any): Set<Entity> | undefined {

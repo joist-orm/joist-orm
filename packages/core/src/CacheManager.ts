@@ -1,5 +1,7 @@
+import type { Reactable } from "src/config.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
+import { fail } from "src/utils.ts";
 
 /** A relation or property that caches state in memory and clears it when `CacheManager` invalidates it. */
 export interface Cacheable {
@@ -55,7 +57,7 @@ export class CacheManager {
     // Clear any-write caches first so an `onInvalidate` callback reads fresh collections
     // and throwing callbacks cannot leave collections stale.
     // A collection can also depend on a scalar field, e.g. books ordered by title.
-    this.#resetAnyWriteCaches();
+    this.invalidateAnyWrite();
     // Walk `field.downstream` to reset only the reactive caches that depend on this field.
     if (this.#reactiveDirtySets > 0) {
       const errors = this.#resetReactiveCaches(field);
@@ -72,7 +74,7 @@ export class CacheManager {
   invalidateDelete(meta: EntityMetadata): void {
     // Even an entity with only scalar fields can disappear from a custom collection
     // because custom collections run callbacks that can read any field.
-    this.#resetAnyWriteCaches();
+    this.invalidateAnyWrite();
     if (this.#reactiveDirtySets > 0) {
       // Walk only owning and join-table relations (`m2o`, `poly`, `m2m`, `m2mEnum`), because Joist
       // attaches downstream reactables there instead of on inverse `o2m`/`o2o` fields. We skip scalar
@@ -90,18 +92,53 @@ export class CacheManager {
   }
 
   /**
-   * Invalidates caches when a reload replaces data on an already-loaded relation.
+   * Clears any-write caches and reactive caches that depend on a relation when a reload replaces its loaded data.
    *
    * I.e. `author.reviews` uses `hasManyThrough` to collect reviews from all of the author's books.
    * If another transaction adds a review, reloading `book.reviews` must invalidate `author.reviews`
    * so the next read includes it.
    */
-  invalidateForceReload(relation: { isLoaded: boolean; hasBeenSet?: boolean }): void {
+  invalidateForceReload(relation: {
+    entity: Entity;
+    fieldName: string;
+    isLoaded: boolean;
+    hasBeenSet?: boolean;
+  }): void {
     if (this.#reactiveDirtySets === 0 && this.#anyWriteCaches.size === 0) return;
     // Other caches cannot read an unloaded, unset relation, so loading it cannot make them stale.
     // A pending `set()` makes `.get` readable even before the collection loads its database rows.
     if (!relation.isLoaded && !relation.hasBeenSet) return;
-    this.invalidateAll();
+    this.invalidateAnyWrite();
+    if (this.#reactiveDirtySets === 0) return;
+
+    const meta = getMetadata(relation.entity);
+    const field = meta.allFields[relation.fieldName];
+    if (!field) fail(`Unknown relation field ${meta.type}.${relation.fieldName} in invalidateForceReload`);
+
+    let errors: unknown[] | undefined;
+    if (field.kind === "o2m" || field.kind === "o2o") {
+      // Joist attaches downstream reactables for inverse relations on the owning side's field.
+      // I.e. caches that watch `Author.books` live on `Book.author`.
+      errors = this.#resetReactiveCachesForSubtypes(field.otherMetadata(), field.otherFieldName, errors);
+    } else if (field.kind === "m2m") {
+      // Reloading join rows can change membership on both sides of the many-to-many relation.
+      // `field` is already on `relation.entity`'s concrete type, so only the other side needs a subtype walk.
+      const seen = new Set<Reactable>();
+      errors = this.#resetReactiveCaches(field, errors, seen);
+      errors = this.#resetReactiveCachesForSubtypes(field.otherMetadata(), field.otherFieldName, errors, seen);
+    } else if (field.kind === "m2mEnum") {
+      errors = this.#resetReactiveCaches(field, errors);
+    } else {
+      fail(`Unsupported field kind ${field.kind} for ${meta.type}.${field.fieldName} in invalidateForceReload`);
+    }
+    if (errors) throw errors[0];
+  }
+
+  /** Clears any-write caches when a change cannot affect reactive hints, leaving reactive caches intact. */
+  invalidateAnyWrite(): void {
+    if (this.#anyWriteCaches.size === 0) return;
+    for (const target of this.#anyWriteCaches) target.resetCache();
+    this.#anyWriteCaches.clear();
   }
 
   /**
@@ -110,15 +147,37 @@ export class CacheManager {
    * I.e. `em.refresh()` can change `Book.deletedAt` without reloading collections that contain the book.
    */
   invalidateAll(): void {
-    this.#resetAnyWriteCaches();
+    this.invalidateAnyWrite();
     this.#resetAllReactiveCaches();
   }
 
-  /** Clears all registered any-write caches. */
-  #resetAnyWriteCaches(): void {
-    if (this.#anyWriteCaches.size === 0) return;
-    for (const target of this.#anyWriteCaches) target.resetCache();
-    this.#anyWriteCaches.clear();
+  /** Clears reactive caches for `fieldName` on `meta` and every subtype that inherits it. */
+  #resetReactiveCachesForSubtypes(
+    meta: EntityMetadata,
+    fieldName: string,
+    errors?: unknown[],
+    seen?: Set<Reactable>,
+  ): unknown[] | undefined {
+    // `configure.ts` flattens reactables downward (`base -> subtype`) b/c this works great for firing
+    // reactions on a specific entity, i.e. `lp:1` is a `LargePublisher`, and its `field.downstream`s
+    // don't want to see `SmallPublisher` fields.
+    //
+    // However, here we're in a collection of potentially heterogeneous entities, and `field.otherMetadata()`
+    // is the base type `Publisher`, but we might have both intermixed `SmallPublisher`s and `LargePublisher`s
+    // so we need to look into subtypes for any applicable reactions.
+    //
+    // We don't technically check which specific large/small publishers the relation had, because this
+    // cache invalidation is overall a cheap thing to over-invalidate.
+    //
+    // Subtypes copy base reactables, so track visited ones in `seen` to avoid clearing fresh `onInvalidate` caches.
+    if (!seen && meta.subTypes.length > 0) seen = new Set();
+    const field = meta.allFields[fieldName];
+    if (field) errors = this.#resetReactiveCaches(field, errors, seen);
+    for (const subMeta of meta.subTypes) {
+      const subField = subMeta.allFields[fieldName];
+      if (subField) errors = this.#resetReactiveCaches(subField, errors, seen);
+    }
+    return errors;
   }
 
   /** Clears every registered reactive cache when Joist cannot tell which fields changed. */
@@ -154,7 +213,7 @@ export class CacheManager {
    *
    * Returns any `onInvalidate` errors instead of throwing so callers finish resetting all fields first.
    */
-  #resetReactiveCaches(field: Field, errors?: unknown[]): unknown[] | undefined {
+  #resetReactiveCaches(field: Field, errors?: unknown[], seen?: Set<Reactable>): unknown[] | undefined {
     if (!field.downstream) return errors;
     // Include `r.isReadOnly` entries here. Marking a dependency `_ro` means `ReactionsManager` won't
     // trigger a flush-time recalc, but `CacheManager` still clears the in-memory cache so if the field
@@ -165,6 +224,10 @@ export class CacheManager {
       if (this.#reactiveDirtySets === 0) return errors;
       // A reaction runs a callback during flush and has no cached value to reset.
       if (r.kind === "reaction") continue;
+      if (seen) {
+        if (seen.has(r)) continue;
+        seen.add(r);
+      }
       // I.e. we changed `Author.firstName`, and this reactable on `Book` depends on it.
       const otherMeta = getMetadata(r.cstr);
       // Find any registered cache entries for this entity tag and field name.
@@ -197,7 +260,7 @@ export class CacheManager {
         }
         if (derivedFields) {
           for (const derivedField of derivedFields) {
-            errors = this.#resetReactiveCaches(derivedField, errors);
+            errors = this.#resetReactiveCaches(derivedField, errors, seen);
           }
         }
       }

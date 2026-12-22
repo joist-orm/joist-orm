@@ -1,7 +1,7 @@
 import type { Reactable } from "src/config.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi, invokeRule } from "src/EntityManager.ts";
-import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { NoIdError } from "src/index.ts";
 import { type ReactionLogger, globalLogger, noopReactionLogger } from "src/logging/ReactionLogger.ts";
 import { followReverseHint } from "src/reactivity/reactiveHints.ts";
@@ -139,17 +139,11 @@ export class ReactionsManager {
     }
   }
 
-  /**
-   * Queue all downstream reactive fields that depend on `fieldName` as a source field.
-   *
-   * This method can be synchronous b/c we internally queue the `Reactable` reverse
-   * indexes on the given source `fieldName`, and don't crawl/walk back to the downstream
-   * entities/fields until `recalcPendingReactables` is called.
-   */
-  queueDownstreamReactables(entity: Entity, fieldName: string): void {
-    // Use the reverse index of Reactables that configureMetadata sets up
-    for (const r of this.getReactablesByField(entity, fieldName)) {
-      if (r.kind === "cache") continue;
+  /** Queues reactions and reactive fields that need to run because this field changed. */
+  queueDownstreamReactables(entity: Entity, field: Field): void {
+    if (!field.downstream) return;
+    for (const r of field.downstream) {
+      if (r.kind === "cache" || this.skipReadOnly(entity, r)) continue;
       // We always queue the reactable/entity, even if we're mid-flush or even mid-recalc, to avoid:
       // - firstName is changed from a1 to a2
       // - this triggers firstName's reactable to `Author.initials` to be queued
@@ -158,17 +152,21 @@ export class ReactionsManager {
       // - if we skip re-queuing firstName's reactables, we will miss that initials needs
       //   its `.load()` called again so that it's `setField` marks `initials` as
       //   dirty, otherwise it will be left out of any INSERTs/UPDATEs.
+      // Setters stay synchronous because recalcPendingReactables finds the affected entities later.
       this.getPending(r).todo.add(entity);
       this.#needsRecalc[r.kind] = true;
-      this.logger.logQueued(entity, fieldName, r);
+      this.logger.logQueued(entity, field.fieldName, r);
     }
   }
 
-  /** Dequeues reactivity on `fieldName`, i.e. if it's no longer dirty. */
-  dequeueDownstreamReactables(entity: Entity, fieldName: string): void {
-    // Use the reverse index of Reactables that configureMetadata sets up
-    for (const r of this.getReactablesByField(entity, fieldName)) {
-      if (r.kind === "cache") continue;
+  /**
+   * Cancels pending work when its only source field reverts.
+   * If the reactable already ran, queues it again to use the restored value.
+   */
+  dequeueDownstreamReactables(entity: Entity, field: Field): void {
+    if (!field.downstream) return;
+    for (const r of field.downstream) {
+      if (r.kind === "cache" || this.skipReadOnly(entity, r)) continue;
       const pending = this.getPending(r);
       if (pending.done.has(entity)) {
         // Ironically, if we've already run this reactable, asking to dequeue probably means
@@ -547,13 +545,9 @@ export class ReactionsManager {
     return getEmInternalApi(this.em).isMerging(entity) ? meta.reactablesIncludingReadOnly! : meta.reactables!;
   }
 
-  private getReactablesByField(entity: Entity, fieldName: string): readonly Reactable[] {
-    const meta = getMetadata(entity);
-    const byField = getEmInternalApi(this.em).isMerging(entity)
-      ? meta.reactablesIncludingReadOnlyByField!
-      : meta.reactablesByField!;
-    // Most fields have no reactables, so return a shared empty array instead of allocating one per set
-    return byField.get(fieldName) ?? noReactables;
+  /** Skips read-only dependencies outside merges. See `getReactables` for the merge exception. */
+  private skipReadOnly(entity: Entity, r: Reactable): boolean {
+    return r.isReadOnly && !getEmInternalApi(this.em).isMerging(entity);
   }
 }
 
@@ -583,6 +577,3 @@ function groupIntoEntityWaves<T extends { entity: Entity }>(batch: readonly T[])
   }
   return waves;
 }
-
-/** A shared frozen array for fields with no downstream reactables. */
-const noReactables: readonly Reactable[] = Object.freeze([]);

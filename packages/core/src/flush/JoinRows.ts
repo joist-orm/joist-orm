@@ -1,6 +1,12 @@
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
-import { type EntityMetadata, getBaseAndSelfMetas } from "src/EntityMetadata.ts";
+import {
+  type EntityMetadata,
+  type ManyToManyEnumField,
+  type ManyToManyField,
+  getBaseAndSelfMetas,
+  getMetadata,
+} from "src/EntityMetadata.ts";
 import type { EnumMetadata } from "src/EnumMetadata.ts";
 import type { JoinRowTodo } from "src/flush/Todo.ts";
 import { keyToNumber, keyToTaggedId } from "src/keys.ts";
@@ -35,6 +41,9 @@ export type ManyToManyLike = {
   hasJoinTableId: boolean;
 };
 
+/** Only collections that change join rows need the owner's field to trigger reactions. */
+type WritableManyToMany = ManyToManyLike & { readonly field: ManyToManyField | ManyToManyEnumField };
+
 /** The value of a join row's column: an `Entity`, or an enum's numeric id for `EnumCollection`s. */
 export type JoinColumnValue = Entity | number;
 
@@ -59,7 +68,7 @@ export class JoinRows {
   }
 
   /** Adds a new join row to this table. */
-  addNew(m2m: ManyToManyLike, e1: Entity, e2: JoinColumnValue): void {
+  addNew(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
     if (!e1) throw new Error(`Cannot add a m2m row with an entity that is ${e1}`);
     if (!e2) throw new Error(`Cannot add a m2m row with an entity that is ${e2}`);
     const existing = this.index.get(m2m, e1, e2);
@@ -80,7 +89,7 @@ export class JoinRows {
   }
 
   /** Adds a new remove to this table. */
-  addRemove(m2m: ManyToManyLike, e1: Entity, e2: JoinColumnValue): void {
+  addRemove(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
     const existing = this.index.get(m2m, e1, e2);
     if (existing) {
       if (!existing.persisted) {
@@ -336,11 +345,11 @@ export class JoinRows {
    * The owning entity (`e1`) always reacts; the "other" side only reacts when it is an entity,
    * since enum other-sides have no `em`/reverse-field to keep in sync.
    */
-  #reactToChange(m2m: ManyToManyLike, e1: Entity, e2: JoinColumnValue): void {
+  #reactToChange(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
     const { em } = this.m2m.entity;
     const api = getEmInternalApi(e1.em);
     api.isLoadedCache.resetIsLoaded(e1, m2m.fieldName);
-    this.rm.queueDownstreamReactables(e1, m2m.fieldName);
+    this.rm.queueDownstreamReactables(e1, m2m.field);
     if (getBaseAndSelfMetas(e1).some((meta) => meta.config.__data.touchOnChange.has(m2m.fieldName))) {
       em.touch(e1);
     }
@@ -348,7 +357,7 @@ export class JoinRows {
       const other = e2 as Entity;
       const otherFieldName = m2m.otherFieldName!;
       api.isLoadedCache.resetIsLoaded(other, otherFieldName);
-      this.rm.queueDownstreamReactables(other, otherFieldName);
+      this.rm.queueDownstreamReactables(other, getMetadata(other).allFields[otherFieldName]);
       if (getBaseAndSelfMetas(other).some((meta) => meta.config.__data.touchOnChange.has(otherFieldName))) {
         em.touch(other);
       }

@@ -208,6 +208,10 @@ export class EnumCollectionImpl<T extends Entity, E>
     this.resetIsLoaded();
   }
 
+  get field(): ManyToManyEnumField {
+    return this.#field;
+  }
+
   get fieldName(): string {
     return this.#field.fieldName;
   }

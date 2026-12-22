@@ -4151,15 +4151,15 @@ function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, n
     const { updatedAt } = todo.metadata.timestampFields ?? {};
     if (updatedAt) {
       for (const e of todo.updates) {
-        // We avoid going through `setField` because in unit tests, it might detect that our
-        // bump's timestamp isn't actually different from the current value, and skip treating
-        // it has changed. This is technically true, but this will break the oplock SQL generation,
-        // so force the field to be dirty.
+        // A todo can group several subtypes. Use each entity's field to include its subtype's reactions.
         const orm = getInstanceData(e);
+        const field = orm.metadata.allFields[updatedAt];
+        // The clock can return the same timestamp twice. `setField` skips equal values, so mark the
+        // field dirty ourselves to save the original timestamp for optimistic locking.
         orm.markFieldDirty(updatedAt, getField(e, updatedAt, true));
-        const serde = todo.metadata.fields[updatedAt].serde as TimestampSerde<unknown>;
+        const serde = field.serde as TimestampSerde<unknown>;
         orm.data[updatedAt] = serde.mapFromNow(now);
-        rm.queueDownstreamReactables(e, updatedAt);
+        rm.queueDownstreamReactables(e, field);
       }
     }
   }

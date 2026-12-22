@@ -2,7 +2,7 @@ import { BaseEntity } from "src/BaseEntity.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
 import { isEntityStateField } from "src/InstanceData.ts";
 import { LazyRelation } from "src/newEntity.ts";
-import { fail, partition } from "src/utils.ts";
+import { fail } from "src/utils.ts";
 
 /**
  * Returns the relations in `meta`, both those defined in the codegen file + any user-defined `CustomReference`s.
@@ -21,8 +21,7 @@ import { fail, partition } from "src/utils.ts";
  * checks.
  */
 export function getProperties(meta: EntityMetadata): Record<string, any> {
-  // If meta is an STI subtype, give it a different key
-  const key = meta.stiDiscriminatorValue ? `${meta.tableName}:${meta.stiDiscriminatorValue}` : meta.tableName;
+  const key = propertiesKey(meta);
   if (propertiesCache[key]) {
     return propertiesCache[key];
   }
@@ -53,17 +52,21 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
   // instance-level fields (of which only the special `transientFields` is expected/allowed).
   // Skip the ORM's own state, i.e. `__values`. Every entity has these plain fields, and without this
   // filter we would reject them as invalid class fields.
-  const [relationFields, otherFields] = partition(
-    Object.entries(instance).filter(([fieldName]) => !isEntityStateField(fieldName)),
-    ([, value]) => value instanceof LazyRelation,
-  );
-
-  // Enforce transientFields usage
-  const invalidFields = otherFields.filter(([fieldName]) => fieldName !== "transientFields");
+  const relationFields: [string, LazyRelation<any>][] = [];
+  let transientFieldsValue: Record<string, any> | undefined;
+  const invalidFields: string[] = [];
+  for (const [fieldName, value] of Object.entries(instance)) {
+    if (isEntityStateField(fieldName)) continue;
+    if (value instanceof LazyRelation) {
+      relationFields.push([fieldName, value]);
+    } else if (fieldName === "transientFields") {
+      transientFieldsValue = value as Record<string, any>;
+    } else {
+      invalidFields.push(fieldName);
+    }
+  }
   if (invalidFields.length > 0) {
-    throw new Error(
-      `${meta.type} has invalid class fields, ${invalidFields.map(([k]) => k).join(", ")} should go in transientFields`,
-    );
+    throw new Error(`${meta.type} has invalid class fields, ${invalidFields.join(", ")} should go in transientFields`);
   }
 
   const properties = [
@@ -82,10 +85,9 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
       }),
   ];
 
-  // Keep one version with the relations still lazy, solely for `newEntity`
-  // (technically newEntity will only ask for this once-per-cstr, so a cache is kind of over-kill,
-  // but creating it here, right before we `relationCstr.create`, is a convenient spot).
-  lazyFields[key] = [...relationFields, ...otherFields];
+  // CacheSlots assigns slots to these factories before newEntity installs them as prototype getters.
+  lazyFields[key] = relationFields;
+  transientFields[key] = transientFieldsValue;
 
   // But expose to everyone else the concrete/constructed relations
   Object.assign(
@@ -115,22 +117,29 @@ const afterGetPropertiesInstancePrototypeProxy = new Proxy(
   { get: () => fail("Cannot use 'this' in a property callback") },
 );
 
-/**
- * Returns the `LazyRelation`s (...and transientField) for `meta`.
- *
- * Should only be used by `newEntity` while moving relations to the prototype.
- */
-export function getLazyFields(meta: EntityMetadata): [string, LazyRelation<any> | object][] {
+/** Returns the `LazyRelation` factories for this entity type. */
+export function getLazyFields(meta: EntityMetadata): [string, LazyRelation<any>][] {
   getProperties(meta); // We populate the lazyFields during getProperties
-  const key = meta.stiDiscriminatorValue ? `${meta.tableName}:${meta.stiDiscriminatorValue}` : meta.tableName;
-  return lazyFields[key];
+  return lazyFields[propertiesKey(meta)];
+}
+
+/** Returns the default `transientFields` object for this entity type, if defined. */
+export function getTransientFields(meta: EntityMetadata): Record<string, any> | undefined {
+  getProperties(meta);
+  return transientFields[propertiesKey(meta)];
 }
 
 export class UnknownProperty {}
 const unknown = new UnknownProperty();
 
 const propertiesCache: Record<string, any> = {};
-const lazyFields: Record<string, any> = {};
+const lazyFields: Record<string, [string, LazyRelation<any>][]> = {};
+const transientFields: Record<string, Record<string, any> | undefined> = {};
+
+function propertiesKey(meta: EntityMetadata): string {
+  // If meta is an STI subtype, give it a different key
+  return meta.stiDiscriminatorValue ? `${meta.tableName}:${meta.stiDiscriminatorValue}` : meta.tableName;
+}
 
 // These are keys we codegen into `AuthorCodegen` files to get the best typing
 // experience, but really should be treated as BaseEntity keys that we don't

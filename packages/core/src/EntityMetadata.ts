@@ -72,6 +72,10 @@ export interface EntityMetadata<T extends Entity = any> {
   /** Whether this type is abstract (cannot be instantiated directly). */
   ctiAbstract?: boolean;
   tagName: string;
+  /** Cache slots to reset when an entity of this type is deleted (union of its relation fields' slots). */
+  deleteCacheSlots?: readonly number[];
+  /** Cache slots to reset when refresh/hydration overwrites a row (union of its stored fields' slots). */
+  overwriteCacheSlots?: readonly number[];
   fields: Record<string, Field>;
   /** Physical storage descriptors, without CTI base columns; STI metadata shares its base table. */
   columns: ColumnDescriptors;
@@ -152,16 +156,12 @@ export type Field = (
    * `configureMetadata` sets it only on stored fields in `allFields`. The originals in `fields` lack it.
    */
   readIndex?: number;
-  /**
-   * Reactive fields, reactions, and caches that depend on this field, including read-only dependencies.
-   *
-   * Both `ReactionsManager` and `CacheManager` read this list, using different parts of each `Reactable`:
-   * - `ReactionsManager` (async, instance-level at flush) skips `isReadOnly` and `kind === "cache"`,
-   *   and walks `r.path` from the mutated entity to recalculate only connected instances.
-   * - `CacheManager` (sync, type-level on write) skips `kind === "reaction"`, ignores `r.path`,
-   *   and uses `(r.cstr, r.name)` to reset every cached instance of that field in memory.
-   */
+  /** Instance-level work: at flush, ReactionsManager follows each path from the entity that changed. */
   downstream?: readonly Reactable[];
+  /** Type-level work: on write, CacheManager resets these slots across all instances, including read-only dependencies. */
+  cacheSlots?: readonly number[];
+  /** Cache slots to reset when this relation is force-reloaded or imported (includes the other side's slots). */
+  relationCacheSlots?: readonly number[];
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;
 };

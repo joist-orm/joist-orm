@@ -1,3 +1,4 @@
+import { CacheSlots } from "src/CacheSlots.ts";
 import { clientIdTag } from "src/clientIds.ts";
 import { type Reactable, setAfterMetadataLocked, setBooted } from "src/config.ts";
 import { AsyncDefault } from "src/defaults.ts";
@@ -353,6 +354,7 @@ function copyAsyncDefaults(metas: EntityMetadata[]): void {
 
 // Now hook up our reactivity
 function reverseIndexReactivity(metas: EntityMetadata[]): void {
+  const slots = new CacheSlots();
   for (const meta of metas) {
     // Look for reactive validation rules to reverse
     for (const { name, hint, fn } of meta.config.__data.rules) {
@@ -414,25 +416,10 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
       }
     }
 
-    // Register `hasReactiveAsyncMethod` and `hasReactiveProperty` hints as cache reactables.
-    // When a watched field changes, `CacheManager` resets cached `isLoaded` flags, clears cached `.get` values,
-    // and runs any `onInvalidate` hook.
+    // Methods and properties need synchronous invalidation but have no work to queue at flush.
     for (const [name, prop] of Object.entries(getProperties(meta))) {
       if (!(prop instanceof ReactiveAsyncMethodImpl || prop instanceof ReactivePropertyImpl)) continue;
-      for (const { kind, entity, path, fields } of reverseReactiveHint(meta.cstr, meta.cstr, prop.reactiveHint)) {
-        // Flush needs a root target for new entities even when the hint watches no fields on the root.
-        // Skip empty targets here because cache invalidation starts at a changed field.
-        if (fields.length === 0) continue;
-        getMetadata(entity).config.__data.reactables.push({
-          kind: "cache",
-          cstr: meta.cstr,
-          isReadOnly: kind === "read-only",
-          name,
-          path,
-          fields,
-          runOnce: false,
-        });
-      }
+      slots.indexReactiveHint(meta, name, reverseReactiveHint(meta.cstr, meta.cstr, prop.reactiveHint));
     }
 
     // Look for ReactiveFields, ReactiveReferences, & ReactiveManyToManys to reverse
@@ -455,6 +442,7 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
       // if we don't actually have a property/loadHint available.
       if (ap?.reactiveHint) {
         const reversals = reverseReactiveHint(meta.cstr, meta.cstr, ap.reactiveHint);
+        slots.indexReactiveHint(meta, field.fieldName, reversals);
         for (const { kind, entity, path, fields } of reversals) {
           getMetadata(entity).config.__data.reactables.push({
             kind: ap instanceof AsyncReactiveFieldImpl ? "query" : "populate",
@@ -469,6 +457,7 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
       }
     }
   }
+  slots.install(metas);
 }
 
 /**

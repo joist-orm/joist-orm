@@ -194,8 +194,6 @@ export class ReactivePropertyImpl<T extends Entity, H extends ReactiveHint<T>, V
   }
 
   protected registerCache(): void {
-    // `configure.ts` registers `reactiveHint` as a cache reactable,
-    // so `CacheManager` resets this property only when a watched field changes.
     getEmInternalApi(this.entity.em).cacheManager.register(this);
   }
 }

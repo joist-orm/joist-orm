@@ -125,7 +125,8 @@ export function entityMatches<T extends Entity>(entity: T, opts: Partial<OptsOf<
       case "enum":
         return entity[fn] === value;
       case "primitive":
-        if (meta.columns[fieldName]?.isArray) {
+        // Use the field's serde for inherited arrays, as in IndexManager.findMatching.
+        if (field.serde.columns[0].isArray) {
           const current = entity[fn];
           return Array.isArray(current) && Array.isArray(value) ? equalArrays(current, value) : current === value;
         } else if (field.citext) {

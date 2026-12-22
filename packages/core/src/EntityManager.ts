@@ -3151,7 +3151,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
     // IndexManager tracks canonical membership by array position; a filtered view must not seed or reuse it.
     if (!this.#hasVisibilityHook && this.#indexManager.shouldIndexType(entities.length)) {
-      this.#indexManager.enableIndexingForType(meta, entities, where);
       // Build the final array in one pass, still filtering `instanceof cstr` to handle subtyping
       const result: T[] = [];
       for (const e of this.#indexManager.findMatching(meta, entities, where)) {

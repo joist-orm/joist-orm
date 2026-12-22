@@ -60,7 +60,7 @@ export class RunPlugin extends Plugin {
   #syncEntityData(entityTodos: Record<string, Todo>) {
     const { em } = this;
     const api = getEmInternalApi(em);
-    const { isLoadedCache } = api;
+    const { cacheManager } = api;
     Object.values(entityTodos).forEach((todo) => {
       todo.inserts.forEach((newEntity) => {
         const row = createRowFromEntityData(newEntity, { preferOriginalData: false });
@@ -92,7 +92,7 @@ export class RunPlugin extends Plugin {
 
           // Writing to oldData bypasses setField's cache reset. The isolated EM already ran reactions,
           // so reset the caches here and leave the test entity clean.
-          isLoadedCache.resetIsLoaded(field);
+          cacheManager.invalidateField(field);
         }
       });
       todo.deletes.forEach((newEntity) => {
@@ -145,16 +145,6 @@ export class RunPlugin extends Plugin {
             const originalOther = originalId ? api.getEntity(originalId) : undefined;
             if (originalOther) maybePreloadOtherSide(em, r.fieldName, oldEntity, originalOther, true);
           });
-        // If the entity was soft-deleted, then we need to clear out the caches for any o2m collections that contain it
-        if ("deletedAt" in newEntity && (newEntity as any).changes.deletedAt.hasChanged) {
-          getReferences(oldEntity).forEach((r) => {
-            const other = r.isSet ? api.getEntity(r.idTaggedMaybe) : undefined;
-            if (other) {
-              const otherSide = getOtherSide(r.fieldName, oldEntity, other);
-              if (otherSide instanceof OneToManyCollection) otherSide.resetIsLoaded();
-            }
-          });
-        }
       });
       todo.deletes.forEach((newEntity) => {
         const oldEntity = api.getEntity(newEntity.idTagged)!;
@@ -328,10 +318,6 @@ function maybePreloadOtherSide(
   // unordered (since it's just a single entity)
   getEmInternalApi(em).setPreloadedRelation(other.idTagged, otherSide.fieldName, otherEntities);
   otherSide.preload();
-  // This method is confusingly name, what it actually does is clear out the sorted caches that m2m uses to avoid
-  // sorting on every `.get` call.  Since we just preloaded the collection with new data, we know these caches need to
-  // be cleared
-  if (otherSide instanceof OneToManyCollection) otherSide.resetIsLoaded();
 }
 
 /**
@@ -392,7 +378,7 @@ function processJoinRows(
       // Replace any completed deletion tombstone when a later run re-adds the same membership.
       joinRows.removePreloadedRow(oldM2m, oldEntity, oldOther);
       if (add) joinRows.addPreloadedRow(oldM2m, row.id, oldEntity, oldOther);
-      api.isLoadedCache.resetIsLoaded(oldM2m.field);
+      api.cacheManager.invalidateField(oldM2m.field);
 
       // A persisted, unloaded collection may have other members we do not know about. Keep it unloaded;
       // its next load will read the full membership from the database instead of publishing a partial list.

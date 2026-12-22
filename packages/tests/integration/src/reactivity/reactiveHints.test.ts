@@ -263,7 +263,7 @@ describe("reactiveHints", () => {
     ]);
   });
 
-  it("skips read-only o2m children and grand-children", () => {
+  it("emits read-only targets for read-only o2m children and grandchildren", () => {
     expect(
       reverse(Author, Author, {
         // o2m -> another o2m, we shouldn't see `update` hints for either of these
@@ -275,9 +275,9 @@ describe("reactiveHints", () => {
     ).toEqual([
       { entity: "Author", fields: [], path: [] },
       { entity: "Author", kind: "read-only", fields: ["firstName"], path: [] },
-      // Ensure that `author` is here to do IsLoadedCache invalidation
+      // Include `author` so `CacheManager` clears the cache when `Book.author` changes.
       { entity: "Book", kind: "read-only", fields: ["author", "deletedAt"], path: ["author"] },
-      // Ensure that `book` is here to do IsLoadedCache invalidation
+      // Include `book` so `CacheManager` clears the cache when `BookReview.book` changes.
       { entity: "BookReview", kind: "read-only", fields: ["book"], path: ["book", "author"] },
       { entity: "Comment", kind: "read-only", fields: ["parent", "text"], path: ["parent@Author"] },
     ]);

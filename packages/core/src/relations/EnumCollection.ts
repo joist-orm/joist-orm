@@ -1,4 +1,5 @@
 import { enumCollectionBatchLoader } from "src/batchloaders/enumCollectionBatchLoader.ts";
+import type { Cacheable } from "src/CacheManager.ts";
 import { type EnumMetadata } from "src/EnumMetadata.ts";
 import {
   type Entity,
@@ -68,7 +69,7 @@ export function hasEnumCollection<T extends Entity, E>(): EnumCollection<T, E> {
 
 export class EnumCollectionImpl<T extends Entity, E>
   extends AbstractRelationImpl<T, E[]>
-  implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike
+  implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike, Cacheable
 {
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
@@ -158,13 +159,13 @@ export class EnumCollectionImpl<T extends Entity, E>
     }
     if (!this.#get) {
       this.#get = Object.freeze(this.#codesFor(this.entity)) as E[];
-      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+      getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     }
     return this.#get;
   }
 
   /** Clear the cached, sorted codes without unloading the collection. */
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#get = undefined;
   }
 
@@ -182,7 +183,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   setFromOpts(codes: E[]): void {
     this.#loaded = true;
-    this.resetIsLoaded();
+    this.resetCache();
     for (const code of codes ?? []) this.add(code);
   }
 
@@ -205,7 +206,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   async cleanupOnEntityDeleted(): Promise<void> {
     // The db cascade-deletes our join rows, so just drop any pending in-memory changes for us.
     this.#joinRows.removeAllFor(this.columnName, this.entity);
-    this.resetIsLoaded();
+    this.resetCache();
   }
 
   get field(): ManyToManyEnumField {

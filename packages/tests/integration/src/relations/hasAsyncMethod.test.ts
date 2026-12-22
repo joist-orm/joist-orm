@@ -142,9 +142,54 @@ describe("hasAsyncMethod", () => {
     // Then Joist reports the failure after clearing Bob's results
     expect(() => em.hydrate(Author, rows, { overwriteExisting: true })).toThrow("Failed to clear Ann's results");
     // `hydrate` bypasses `setField`, so Joist can't tell which fields changed and calls
-    // `resetOnUntrackedChange()` for the whole EM. Even after Ann's callback throws, Joist still
+    // `invalidateAll()` for the whole EM. Even after Ann's callback throws, Joist still
     // calls `onInvalidate` for Bob's `taggedBooksWithTitle`, which clears `bob.transientFields.taggedBooks`.
     expect(bob.transientFields.taggedBooks.size).toBe(0);
+  });
+
+  it("clears other caches before rethrowing an onInvalidate error during a field update", async () => {
+    // Given two authors with cached lists of matching books
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ author_id: 1, title: "Programming" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", ["taggedBooksWithTitle", "books"]);
+    const bob = await em.load(Author, "a:2", "taggedBooksWithTitle");
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    bob.taggedBooksWithTitle.call("Programming", "Featured");
+    // And the application fails to clear Ann's results
+    jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementationOnce(() => {
+      throw new Error("Failed to clear Ann's results");
+    });
+    // When a watched book field changes
+    const book = ann.books.get[0];
+    // Then Joist reports the failure after clearing Bob's results
+    expect(() => {
+      book.title = "Updated";
+    }).toThrow("Failed to clear Ann's results");
+    // `CacheManager` resets every registered `Author.taggedBooksWithTitle` when `Book.title` changes,
+    // so Joist still clears Bob's results even after Ann's callback throws.
+    expect(bob.transientFields.taggedBooks.size).toBe(0);
+  });
+
+  it("clears collection caches before running onInvalidate during a field update", async () => {
+    // Given an author with a book and a cached list of matching books
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "Programming" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", ["taggedBooksWithTitle", "books"]);
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    // And the author's books collection has cached its visible members
+    expect(ann.books.get).toHaveLength(1);
+    // And onInvalidate reads the author's books collection
+    let visibleBooksInCallback: number | undefined;
+    jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementationOnce(() => {
+      visibleBooksInCallback = ann.books.get.length;
+    });
+    // When we soft-delete the author's book
+    ann.books.get[0].deletedAt = new Date();
+    // Then onInvalidate sees the updated books collection without the soft-deleted book
+    expect(visibleBooksInCallback).toBe(0);
   });
 
   it("calls onInvalidate once when a forced reload refreshes a method and its dependencies", async () => {

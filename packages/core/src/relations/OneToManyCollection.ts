@@ -1,4 +1,5 @@
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
+import type { Cacheable } from "src/CacheManager.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { getStoredField, isSoftDeleted } from "src/fields.ts";
@@ -18,7 +19,6 @@ import {
   normalizeTaggedId,
   sameEntity,
 } from "src/index.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
@@ -40,7 +40,7 @@ export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> 
 
 export class OneToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements Collection<T, U>, IsLoadedCachable
+  implements Collection<T, U>, Cacheable
 {
   readonly #field: OneToManyField;
   #state: O2MState<T, U>;
@@ -111,7 +111,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#state.isLoaded;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#getSorted = undefined;
     this.#allSorted = undefined;
   }
@@ -135,7 +135,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (this.#getSorted !== undefined) return this.#getSorted;
     this.#getSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: false })) as U[];
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     return this.#getSorted;
   }
 
@@ -143,7 +143,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (this.#allSorted !== undefined) return this.#allSorted;
     this.#allSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: true })) as U[];
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     return this.#allSorted;
   }
 
@@ -189,7 +189,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** @internal */
   registerAsMutated(): void {
-    this.resetIsLoaded();
+    this.resetCache();
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
@@ -221,7 +221,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       }
     });
     this.#state = new O2MLoadedState<T, U>(this, [], false);
-    this.resetIsLoaded();
+    this.resetCache();
   }
 
   // These are public to our internal implementation but not exposed in the Collection API

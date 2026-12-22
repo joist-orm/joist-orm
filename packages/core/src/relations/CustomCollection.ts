@@ -1,3 +1,4 @@
+import type { Cacheable } from "src/CacheManager.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTaggedId } from "src/index.ts";
@@ -46,7 +47,7 @@ export function hasCustomCollection<T extends Entity, U extends Entity>(
  */
 export class CustomCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, readonly U[]>
-  implements Collection<T, U>
+  implements Collection<T, U>, Cacheable
 {
   /** Selects public interception once for custom, derived, and through collections. */
   static create<T extends Entity, U extends Entity>(
@@ -84,12 +85,12 @@ export class CustomCollection<T extends Entity, U extends Entity>
     // Only cache true. Loading books and their reviews can make author.reviews available
     // without anyone loading author.reviews directly or changing a field.
     if (!this.opts.isLoaded(this.entity)) return false;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     this.#isLoaded = true;
     return true;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#isLoaded = false;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
@@ -105,13 +106,19 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.isLoaded || opts.forceReload) {
+    const wasLoaded = this.isLoaded;
+    if (!wasLoaded || opts.forceReload) {
       await (this.loadPromise ??= this.opts
         .load(this.entity, opts)
         .then(() => {
           // Other custom collections can read this one, including when its data comes from outside Joist.
-          if (opts.forceReload) getEmInternalApi(this.entity.em).isLoadedCache.resetOnForceReload(this);
-          this.resetIsLoaded();
+          if (opts.forceReload) {
+            getEmInternalApi(this.entity.em).cacheManager.invalidateForceReload({
+              isLoaded: wasLoaded,
+              hasBeenSet: this.#hasBeenSet,
+            });
+          }
+          this.resetCache();
           this.#isLoaded = true;
         })
         .finally(() => {
@@ -189,7 +196,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   /** Invalidates dependent collections because callbacks can change membership without writing a Joist field. */
   private resetAfterMutation(): void {
-    getEmInternalApi(this.entity.em).isLoadedCache.resetOnUntrackedChange();
+    getEmInternalApi(this.entity.em).cacheManager.invalidateAll();
   }
 
   // these callbacks should be no-ops as they ought to be handled by the underlying relations
@@ -216,7 +223,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
       this.ensureNewOrLoaded();
       // The callback owns its array. Take one snapshot for both getters, even if it returns a mutable list.
       this.#getWithDeleted = Object.freeze([...this.opts.get(this.entity)]);
-      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+      getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     }
     if (withDeleted) return this.#getWithDeleted;
     // Custom getters decide which soft-deleted entities belong in their result.

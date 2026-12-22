@@ -1,4 +1,5 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
+import type { Cacheable } from "src/CacheManager.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import type { ManyToManyLike } from "src/flush/JoinRows.ts";
@@ -13,7 +14,6 @@ import {
   getMetadataForField,
 } from "src/index.ts";
 import { stateOf } from "src/InstanceData.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
@@ -41,7 +41,7 @@ export function hasReactiveManyToManyOtherSide<T extends Entity, U extends Entit
 
 export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike, IsLoadedCachable
+  implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike, Cacheable
 {
   #field: ManyToManyField;
   // Loading state
@@ -73,7 +73,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return this.#isLoaded;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -99,7 +99,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
-    this.resetIsLoaded();
+    this.resetCache();
     this.#isLoaded = false;
   }
 
@@ -175,7 +175,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
       const api = getEmInternalApi(this.entity.em);
       const members = api.joinRows(this).getOthers(this.columnName, this.entity);
       this.#getWithDeleted = Object.freeze(members) as U[];
-      api.isLoadedCache.addNaive(this);
+      api.cacheManager.registerAnyWrite(this);
     }
     if (withDeleted) return this.#getWithDeleted;
     return (this.#get ??= Object.freeze(

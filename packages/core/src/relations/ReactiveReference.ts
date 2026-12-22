@@ -1,3 +1,4 @@
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { type Entity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
@@ -17,7 +18,6 @@ import {
   toIdOf,
 } from "src/index.ts";
 import { stateOf } from "src/InstanceData.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
   type MaybeReactedEntity,
@@ -114,7 +114,7 @@ export class ReactiveReferenceImpl<
   N extends never | undefined,
 >
   extends AbstractRelationImpl<T, U>
-  implements ReactiveReference<T, U, N>, IsLoadedCachable
+  implements ReactiveReference<T, U, N>, ReactiveCacheable
 {
   readonly #field: ManyToOneField;
   #state: RRState<U, N>;
@@ -204,7 +204,7 @@ export class ReactiveReferenceImpl<
       .then(() => {
         this.#state = this.#state.enterRecalcMode(this);
         this.#isLoaded = true;
-        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+        getEmInternalApi(this.entity.em).cacheManager.register(this);
         // Go through `this.get` so that `setField` is called to set our latest value
         this.#isCached = false;
         return this.doGet(opts?.withDeleted === true);
@@ -217,7 +217,7 @@ export class ReactiveReferenceImpl<
   get isLoaded(): boolean {
     // If we've cached an isLoaded value, just use that, see https://github.com/joist-orm/joist-orm/issues/1166
     if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
     const { rm } = getEmInternalApi(this.entity.em);
     if (this.canRecalcSynchronously && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
@@ -232,7 +232,7 @@ export class ReactiveReferenceImpl<
     return this.#isLoaded;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#isLoaded = undefined;
     this.#isCached = false;
   }
@@ -255,7 +255,7 @@ export class ReactiveReferenceImpl<
   protected markLoaded(value: U | N): void {
     this.#state = new RRRefState<U, N>(this, value);
     this.#isLoaded = true;
-    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
   }
 
   /**
@@ -267,8 +267,7 @@ export class ReactiveReferenceImpl<
   private doGet(withDeleted: boolean): U | N {
     const { fn } = this;
     ensureNotDeleted(this.entity, "pending");
-    // Fast pass if we've already calculated this (cache invalidation will happen on
-    // any mutation via #resetIsLoaded)..
+    // Reuse the cached value because `CacheManager` calls `resetCache()` when a watched field changes.
     if (this.#isCached) {
       return this.filterDeleted(this.#state.doGet() as U | N, withDeleted);
     }
@@ -285,13 +284,13 @@ export class ReactiveReferenceImpl<
       }
       this.#state = new RRFullState<U, N>(this, newValue);
       this.#isCached = true;
-      getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(this);
     } else if (this.#state.canReturnValue) {
       // We're either in ref mode, or in full mode but not actually fully loaded,
       // but in theory those states only get set after `.load()` / `.preload()` / import,
       // so we should have some stored value, even if it's not fully up-to-date.
       this.#isCached = true;
-      getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(this);
     } else {
       const noun = this.entity.isNewEntity ? "derived" : "loaded";
       throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);

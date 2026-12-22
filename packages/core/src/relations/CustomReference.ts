@@ -1,3 +1,4 @@
+import type { Cacheable } from "src/CacheManager.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type LoadHint, type Reference, ensureNotDeleted, fail, getMetadata, getProperties } from "src/index.ts";
@@ -45,7 +46,7 @@ export type CustomReferenceOpts<T extends Entity, U extends Entity, N extends ne
  */
 export class CustomReference<T extends Entity, U extends Entity, N extends never | undefined>
   extends AbstractRelationImpl<T, U>
-  implements Reference<T, U, N>
+  implements Reference<T, U, N>, Cacheable
 {
   /** Selects public interception once for custom, derived, and through references. */
   static create<T extends Entity, U extends Entity, N extends never | undefined>(
@@ -80,12 +81,12 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
 
   get isLoaded(): boolean {
     if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     this.#isLoaded = this.opts.isLoaded(this.entity);
     return this.#isLoaded;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#isLoaded = undefined;
   }
 

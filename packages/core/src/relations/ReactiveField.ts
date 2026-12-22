@@ -1,9 +1,9 @@
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
 import { isLoaded } from "src/index.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
@@ -86,7 +86,7 @@ export function hasReactiveField<T extends Entity, const H extends ReactiveHint<
 
 export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   extends AbstractPropertyImpl<T>
-  implements ReactiveField<T, V>, IsLoadedCachable
+  implements ReactiveField<T, V>, ReactiveCacheable
 {
   readonly #field: PrimitiveField;
   readonly #reactiveHint: H;
@@ -140,7 +140,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
         .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload } as any)
         .then(() => {
           this.#isLoaded = true;
-          getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+          getEmInternalApi(this.entity.em).cacheManager.register(this);
           // Wait and reset `#isCached` until inside this `then`, so that we don't have a race condition where:
           // - two relations (us and someone else) are both passed to `em.calc`
           // - their load hint is simpler, so their promises resolves first, and their `.get` calls our `.get`
@@ -171,14 +171,13 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     // Some ReactiveFields can have surprisingly expensive calculations, especially in loops
     // or those that invoke loops, so cache the value.
     if (this.#isCached) return this.fieldValue;
-    // isLoaded will watch for our previously-loaded subgraph being mutated (isLoaded is locally cached but hooked into
-    // our IsLoadedCache cache that is immediately invalidated on write-path), and if we've drifted to not-loaded, it's
-    // better to fail and tell the user.
+    // `CacheManager` clears `#isLoaded` when a watched field changes, so `this.isLoaded` re-checks
+    // the subgraph before recalculating. If it is no longer loaded, fall back to the stored value or throw.
     if (this.isLoaded) {
       return this.calculate();
     } else if (this.isSet) {
       this.#isCached = true;
-      getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(this);
       return this.fieldValue;
     } else {
       throw new Error(`${this.fieldName} has not been derived yet`);
@@ -205,11 +204,11 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     // Skip an expensive isLoaded(subgraph) call if no mutations have happened
     if (this.#isLoaded !== undefined) return this.#isLoaded;
     this.#isLoaded = isLoaded(this.entity, this.loadHint);
-    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
     return this.#isLoaded;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     // Even though we reset this on every mutation, `isLoaded` will still realize when the subgraph
     // is still loaded (as it did before we added caching), so users won't see false positive.
     this.#isLoaded = undefined;
@@ -252,7 +251,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
       // setField will immediately invalidate downstream #isLoaded/#isCached values
       setField(this.entity, this.fieldName, newValue);
       this.#isCached = true;
-      getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(this);
     }
     return newValue;
   }

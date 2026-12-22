@@ -675,14 +675,14 @@ describe("ReactiveField", () => {
     expect(p.transientFields.numberOfBookAdvancesSnapshotCalcs).toBe(2);
   });
 
-  it("cache invalidates on immutable fields during creation", async () => {
+  it("recalculates when an immutable dependency changes before the first flush", async () => {
     const em = newEntityManager();
     const a = newAuthor(em, { age: 10 });
-    // Given we've accessed (and cached) an RF that depends on an immutable field (Tag.name)
+    // Given a new author whose `tagsOfAllBooks` cached a value using immutable `Author.age`
     expect(a.tagsOfAllBooks.get).toBe("age-10");
-    // When we later change the age (which is allowed during the initial EM)
+    // When we change the author's age before the first flush
     a.age = 20;
-    // Then the RF was invalidated (by IsLoadedCache, not a true ReactionsManager-driven async recalc)
+    // Then `CacheManager` clears the cached value so `.get` reflects the new age without flushing
     expect(a.tagsOfAllBooks.get).toBe("age-20");
   });
 

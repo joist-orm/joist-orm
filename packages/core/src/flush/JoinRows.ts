@@ -349,7 +349,7 @@ export class JoinRows {
     const { em } = this.m2m.entity;
     const api = getEmInternalApi(e1.em);
     const { field } = m2m;
-    api.isLoadedCache.resetIsLoaded(field);
+    api.cacheManager.invalidateField(field);
     this.rm.queueDownstreamReactables(e1, field);
     if (getBaseAndSelfMetas(e1).some((meta) => meta.config.__data.touchOnChange.has(field.fieldName))) {
       em.touch(e1);
@@ -358,7 +358,7 @@ export class JoinRows {
       const other = e2 as Entity;
       const otherFieldName = m2m.otherFieldName!;
       const otherField = getMetadata(other).allFields[otherFieldName];
-      api.isLoadedCache.resetIsLoaded(otherField);
+      api.cacheManager.invalidateField(otherField);
       this.rm.queueDownstreamReactables(other, otherField);
       if (getBaseAndSelfMetas(other).some((meta) => meta.config.__data.touchOnChange.has(otherFieldName))) {
         em.touch(other);

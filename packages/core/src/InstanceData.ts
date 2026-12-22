@@ -332,7 +332,7 @@ export class InstanceData {
   markDeletedBecauseNotFound(): void {
     // Set the deleted bits to `Complete`
     stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Complete << 2);
-    getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
+    getEmInternalApi(this.em).cacheManager.invalidateDelete(this.metadata);
   }
 
   /** Called by `em.delete`, returns true if this is new information. */
@@ -340,7 +340,7 @@ export class InstanceData {
     if ((stateOf(this.entity).__flags & 0b1100) === 0) {
       // Set the deleted bits to `Pending`
       stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Pending << 2);
-      getEmInternalApi(this.em).isLoadedCache.resetOnDelete(this.metadata);
+      getEmInternalApi(this.em).cacheManager.invalidateDelete(this.metadata);
       this.markMaybePending();
       return true;
     }

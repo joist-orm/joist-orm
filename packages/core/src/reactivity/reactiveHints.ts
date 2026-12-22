@@ -215,8 +215,8 @@ export function reverseReactiveHint<T extends Entity>(
   if (fields.length > 0 || isFirst || reactForOtherSideIsReadOnly === "field-read-only") {
     myTargets.push({ kind: "update", entity: entityType, fields, path: [] });
   }
-  // Normally read-only fields don't trigger true async reactivity, but IsLoadedCache
-  // needs them for same-EM cache invalidation.
+  // Read-only fields do not trigger async reactions, but `CacheManager` needs them
+  // to clear cached values when those fields change in the same EM.
   if (readOnlyFields.length > 0) {
     myTargets.push({ kind: "read-only", entity: entityType, fields: readOnlyFields, path: [] });
   }
@@ -295,8 +295,8 @@ function reverseSubHint(
           rootType,
           field.otherMetadata().cstr,
           subHint,
-          // IsLoadedCache invalidation always needs to know the otherField name, so we must
-          // end up with either a kind=update or kind=read-only target with `otherFieldName` in it.
+          // `CacheManager` watches `otherFieldName` to clear caches when that owning field changes.
+          // Always emit a `kind=update` or `kind=read-only` target that includes `otherFieldName`.
           field.otherFieldName,
           // We can have three outcomes:
           // - kind=update fields=[otherFieldName] (normal behavior)
@@ -507,11 +507,9 @@ export async function followReverseHint(
       // reverse, and so for awhile we "supported" the RF -> RR pattern by relying on a totally-read-only reactive
       // hint -> dropped during reversal.
       //
-      // However, now IsLoadedCache means that even these "totally read only" RFs need to be reactive at least
-      // during their initial EM creation, to avoid stale values being observed during first-flush mutations,
-      // and so we're now stuck with these "invalid RR reversals" until we can figure out a better way to handle them.
-      // (Now that IsLoadedCache doesn't technically walk paths, it just invalidates given entity+field pairs, so
-      // it is not bothered by an invalid/missing RR reversal.)
+      // However, we still emit read-only targets so `CacheManager` can clear these RFs when mutations
+      // happen before the first flush. `CacheManager` invalidates by changed field without walking
+      // reverse paths, so a missing RR reversal does not break it.
       if (!relation) continue;
       // fail(`Attempting to react for ${reactionName} for ${c.toString()}, but there is no "reverse walkable" field ${c.constructor.name}.${fieldName}`,);
       const currentValuePromise = maybeApplyTypeFilter(relation.load(), viaType);

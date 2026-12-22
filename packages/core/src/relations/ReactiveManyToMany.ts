@@ -1,4 +1,5 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
+import type { Cacheable, ReactiveCacheable } from "src/CacheManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import {
   type Entity,
@@ -14,7 +15,6 @@ import {
   isLoaded,
 } from "src/index.ts";
 import { stateOf } from "src/InstanceData.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
   type MaybeReactedEntity,
@@ -52,7 +52,7 @@ export function hasReactiveManyToMany<T extends Entity, U extends Entity, const 
 /** Implements ReactiveManyToMany, initially a copy/paste of ReactiveReference but for m2m. */
 export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extends ReactiveHint<T>>
   extends AbstractRelationImpl<T, U[]>
-  implements ReactiveManyToMany<T, U>, IsLoadedCachable
+  implements ReactiveManyToMany<T, U>, ReactiveCacheable
 {
   readonly #field: ManyToManyField;
 
@@ -74,8 +74,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   // Can we reuse the frozen `.get` and `.getWithDeleted` arrays? Joist clears `#views` on any mutation in this EM.
   //
   // `.get` must hide a soft-deleted member even if `reactiveHint` doesn't include `deletedAt`.
-  // So we register `this` with `isLoadedCache.add` and `#views` with `addNaive`.
-  // If we passed `this` to `addNaive`, Joist would clear `#isCached` even after an unrelated edit.
+  // So we register `this` with `cacheManager.register` and `#views` with `registerAnyWrite`.
+  // If we passed `this` to `registerAnyWrite`, Joist would clear `#isCached` even after an unrelated edit.
   // In full mode, Joist would then recalculate membership on the next read.
   readonly #views = new MembershipViews<U>();
 
@@ -119,8 +119,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
         this.#loadedMode = "ref";
         this.#isLoaded = true;
         this.#loaded = loaded;
-        this.#views.resetIsLoaded();
-        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+        this.#views.resetCache();
+        getEmInternalApi(this.entity.em).cacheManager.register(this);
       })
       .finally(() => {
         this.#loadPromise = undefined;
@@ -149,8 +149,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
         this.#loadedMode = "full";
         this.#isLoaded = true;
         this.#isCached = false;
-        this.#views.resetIsLoaded();
-        getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+        this.#views.resetCache();
+        getEmInternalApi(this.entity.em).cacheManager.register(this);
       })
       .finally(() => {
         this.#recalcPromise = undefined;
@@ -161,7 +161,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   get isLoaded(): boolean {
     if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
     const maybeDirty = getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
     if (maybeDirty) {
@@ -178,10 +178,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this.#isLoaded;
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#isLoaded = undefined;
     this.#isCached = false;
-    this.#views.resetIsLoaded();
+    this.#views.resetCache();
   }
 
   /**
@@ -240,7 +240,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
     // In ref mode or with only part of the hint loaded, keep the last materialized members.
     this.#isCached = true;
-    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
   }
 
   get getWithDeleted(): U[] {
@@ -285,7 +285,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const existing = jr.getOthers(this.columnName, this.entity) as U[];
     for (const entity of existing) jr.addRemove(this, this.entity, entity);
     this.#loaded = [];
-    this.resetIsLoaded();
+    this.resetCache();
     this.#isLoaded = false;
   }
 
@@ -347,8 +347,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       this.#isJoinTableLoaded = true;
       this.#isLoaded = true;
       this.#isCached = false;
-      this.#views.resetIsLoaded();
-      api.isLoadedCache.add(this);
+      this.#views.resetCache();
+      api.cacheManager.register(this);
     }
   }
 
@@ -362,7 +362,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     this.#isJoinTableLoaded = this.entity.isNewEntity;
     this.#loadedMode = other.#loadedMode ? "ref" : undefined;
     // The first read registers the imported membership with the receiving entity manager.
-    this.resetIsLoaded();
+    this.resetCache();
   }
 
   public toString(): string {
@@ -408,19 +408,19 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 }
 
 /** Caches the frozen arrays for `.get` and `.getWithDeleted` so repeated reads can reuse them. */
-class MembershipViews<U extends Entity> {
+class MembershipViews<U extends Entity> implements Cacheable {
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
 
   read(entity: Entity, members: readonly U[], withDeleted: boolean): U[] {
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
     if (cached) return cached;
-    getEmInternalApi(entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(entity.em).cacheManager.registerAnyWrite(this);
     if (withDeleted) return (this.#getWithDeleted = Object.freeze([...members]) as U[]);
     return (this.#get = Object.freeze(members.filter((e) => !e.isDeletedEntity && !isSoftDeleted(e))) as U[]);
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }

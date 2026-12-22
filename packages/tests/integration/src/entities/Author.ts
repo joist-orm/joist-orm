@@ -130,7 +130,7 @@ export class Author extends AuthorCodegen {
   );
 
   readonly tagsOfAllBooks: ReactiveField<Author, string> = hasReactiveField(
-    // Including age (as a "tag" :shrug:) to test IsLoadedCache invalidation of an immutable field, during the 1st em
+    // Watch `age` as a dummy tag so tests verify `CacheManager` clears this cache when an immutable field changes.
     { books: { tags: "name" }, age: {} },
     (a) =>
       [

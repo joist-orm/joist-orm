@@ -415,7 +415,7 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
     }
 
     // Register `hasReactiveAsyncMethod` and `hasReactiveProperty` hints as cache reactables.
-    // When a watched field changes, `IsLoadedCache` resets cached `isLoaded` flags, clears cached `.get` values,
+    // When a watched field changes, `CacheManager` resets cached `isLoaded` flags, clears cached `.get` values,
     // and runs any `onInvalidate` hook.
     for (const [name, prop] of Object.entries(getProperties(meta))) {
       if (!(prop instanceof ReactiveAsyncMethodImpl || prop instanceof ReactivePropertyImpl)) continue;

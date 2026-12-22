@@ -137,7 +137,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   const instanceData = getInstanceData(entity);
   const { em } = instanceData;
   const api = getEmInternalApi(em);
-  const { rm, pluginManager, indexManager, fieldLogger, isLoadedCache } = api;
+  const { rm, pluginManager, indexManager, fieldLogger, cacheManager } = api;
 
   // If we're flushing, only allow writes from hooks
   api.checkWritesAllowed();
@@ -197,7 +197,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
       // Wait until after we've assigned the new value to invalidate the cache. We used to
       // invalidate it before calling beforeSetField, but then a hook could read the old value
       // and put it right back in the cache.
-      isLoadedCache.resetIsLoaded(field);
+      cacheManager.invalidateField(field);
       if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
         instanceData.flushHooksCurrent = false;
       instanceData.markFieldClean(fieldName);
@@ -234,7 +234,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   pluginManager.beforeSetField(entity, fieldName, newValue);
   data[fieldName] = newValue;
   // A beforeSetField hook can cache the old value, e.g. a tag's books before a soft delete.
-  isLoadedCache.resetIsLoaded(field);
+  cacheManager.invalidateField(field);
   // Writing back a synchronous getter after hooks does not change what the hooks already saw.
   if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
     instanceData.flushHooksCurrent = false;

@@ -86,8 +86,6 @@ export interface EntityMetadata<T extends Entity = any> {
   reactables?: Reactable[];
   /** All reactables for this type and its base types, including read-only dependencies. */
   reactablesIncludingReadOnly?: Reactable[];
-  /** All reactables by source field name, including read-only dependencies for cache invalidation. */
-  reactablesIncludingReadOnlyByField?: ReadonlyMap<string, Reactable[]>;
   /** The lazy list of reactive validation rules for this metadata and its subtypes. */
   reactiveRules?: ReactiveRule[];
   /** The lazy list of reactive *commit* rules (post-flush/pre-commit) for this metadata and its subtypes. */

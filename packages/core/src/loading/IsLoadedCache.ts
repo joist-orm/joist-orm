@@ -1,5 +1,5 @@
 import type { Entity } from "src/Entity.ts";
-import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 
 /**
  * Interface for our relations that have dynamic & expensive `isLoaded` checks.
@@ -56,12 +56,12 @@ export class IsLoadedCache {
     this.#naiveCache.add(target);
   }
 
-  /** Resets any in-memory #isLoaded/#isCached caches that depend on `entity.fieldName`. */
-  resetIsLoaded(entity: Entity, fieldName: string): void {
+  /** Resets any cached values that depend on the changed field. */
+  resetIsLoaded(field: Field): void {
     if (this.#smartDirtySets === 0 && this.#naiveDirtySets === 0) return;
     // Reset caches that we can deterministically find by walking the reactivity hints
     if (this.#smartDirtySets > 0) {
-      this.#resetDownstreamReactables(getMetadata(entity), fieldName);
+      this.#resetDownstreamReactables(field);
     }
     // A collection can also depend on a scalar field, e.g. books ordered by title.
     this.#resetNaive();
@@ -79,7 +79,7 @@ export class IsLoadedCache {
       // relations through their owning fields, so we can skip the inverse side.
       for (const field of Object.values(meta.allFields)) {
         if (field.kind === "m2o" || field.kind === "poly" || field.kind === "m2m" || field.kind === "m2mEnum") {
-          this.#resetDownstreamReactables(meta, field.fieldName);
+          this.#resetDownstreamReactables(field);
         }
       }
     }
@@ -144,17 +144,17 @@ export class IsLoadedCache {
     this.#naiveDirtySets--;
   }
 
-  /**
-   * Given a `meta+field`, statically find all downstream Reactables, and if any of those
-   * Reactables are a) in-memory already, and b) registered themselves as cached,
-   * tell them to reset.
-   */
-  #resetDownstreamReactables(meta: EntityMetadata, fieldName: string): void {
-    // These are reactables in other entities that are watching/reacting to this entity/fieldName
-    const reactables = meta.reactablesIncludingReadOnlyByField!.get(fieldName);
-    if (reactables === undefined) return;
-    for (const r of reactables) {
+  /** Clears cached values that depend on the changed field. */
+  #resetDownstreamReactables(field: Field): void {
+    if (!field.downstream) return;
+    // A change to a read-only dependency can leave a cached value stale even when
+    // Joist skips recalculation during flush. I.e. Publisher.bookAdvanceTitlesSnapshot
+    // declares `status_ro` in its hint. If the publisher's advances are loaded,
+    // the next `.get` must reflect the advance's new status.
+    for (const r of field.downstream) {
       if (this.#smartDirtySets === 0) return;
+      // A reaction runs a callback during flush and has no cached value to reset.
+      if (r.kind === "reaction") continue;
       // I.e. we've written to Author.firstName, and this reactable in Book/otherMeta depends on it
       const otherMeta = getMetadata(r.cstr);
       // Find any cache entries for this cstr + name
@@ -168,7 +168,7 @@ export class IsLoadedCache {
           // `allFields` omits `hasReactiveAsyncMethod` and `hasReactiveProperty`.
           // We don't need a transitive reset for them because `reverseReactiveHint` already inlines their hints.
           if (otherField && "derived" in otherField && otherField.derived) {
-            this.#resetDownstreamReactables(otherMeta, otherField.fieldName);
+            this.#resetDownstreamReactables(otherField);
           }
         }
         set.clear();

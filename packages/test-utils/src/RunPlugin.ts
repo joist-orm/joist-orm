@@ -2,7 +2,6 @@ import {
   type Entity,
   type EntityManager,
   EnumCollectionImpl,
-  type FieldColumn,
   type JoinRow,
   type JoinRowTodo,
   type LazyFieldImpl,
@@ -13,7 +12,6 @@ import {
   OneToOneReferenceImpl,
   Plugin,
   PojoRowData,
-  PolymorphicKeySerde,
   PolymorphicReferenceImpl,
   type PrimitiveField,
   ReactiveManyToManyImpl,
@@ -76,35 +74,26 @@ export class RunPlugin extends Plugin {
         // * by a previous afterWrite call, which would have already been an insert and added to the original em
         // * by a previous `run` call, which would have already been an insert as well
         if (!oldEntity) fail(`Expected to find existing entity for $ {e.idTagged}`);
-        const { data: newData } = getInstanceData(newEntity);
+        const { data: newData, metadata } = getInstanceData(newEntity);
         const { data: oldData } = getInstanceData(oldEntity);
-        const meta = getMetadata(newEntity);
-        (newEntity as any).changes.fields
-          .values()
-          .filter((fieldName: string) => fieldName in newData)
-          .filter((fieldName: string) => !!meta.allFields[fieldName].serde)
-          .forEach((fieldName: string) => {
-            // We're imitating a round trip to the database here, so we use our field's serde to map the value back
-            // and forth.
-            const serde = meta.allFields[fieldName].serde!;
-            let column: FieldColumn | undefined;
-            let value: any;
-            if (serde instanceof PolymorphicKeySerde) {
-              [column, value] =
-                serde.columns
-                  .values()
-                  .map((c) => [c, c.rowValue(newData)] as const)
-                  .find(([, v]) => v !== undefined) ?? [];
-            } else {
-              [column] = serde.columns;
-              // the 2nd and 3rd arguments are only used if the 4th argument is defined, so it's OK to pass undefined here
-              value = column.rowValue(newData);
-            }
-            oldData[fieldName] = serde.fromRow(new PojoRowData([column ? { [column.columnName]: value } : {}]), 0);
-            // Mirror setField's cache invalidation for these changed fields without making test entities dirty
-            // or queuing business reactions that the isolated EM has already processed.
-            isLoadedCache.resetIsLoaded(oldEntity, fieldName);
-          });
+        // The collection helpers mirror membership separately, so skip checking collections for changes here.
+        const fields: string[] = (newEntity as any).changes.fieldsWithoutRelations;
+        for (const fieldName of fields) {
+          if (!(fieldName in newData)) continue;
+          const field = metadata.allFields[fieldName];
+          const { serde } = field;
+          if (!serde) continue;
+
+          // Simulate a database round trip so references don't point to entities from the isolated EM.
+          // A polymorphic reference has one column per possible parent type.
+          const row: Record<string, unknown> = {};
+          for (const column of serde.columns) row[column.columnName] = column.rowValue(newData);
+          oldData[fieldName] = serde.fromRow(new PojoRowData([row]), 0);
+
+          // Writing to oldData bypasses setField's cache reset. The isolated EM already ran reactions,
+          // so reset the caches here and leave the test entity clean.
+          isLoadedCache.resetIsLoaded(field);
+        }
       });
       todo.deletes.forEach((newEntity) => {
         const existing = api.getEntity(newEntity.idTagged);
@@ -403,7 +392,7 @@ function processJoinRows(
       // Replace any completed deletion tombstone when a later run re-adds the same membership.
       joinRows.removePreloadedRow(oldM2m, oldEntity, oldOther);
       if (add) joinRows.addPreloadedRow(oldM2m, row.id, oldEntity, oldOther);
-      api.isLoadedCache.resetIsLoaded(oldEntity, fieldName);
+      api.isLoadedCache.resetIsLoaded(oldM2m.field);
 
       // A persisted, unloaded collection may have other members we do not know about. Keep it unloaded;
       // its next load will read the full membership from the database instead of publishing a partial list.

@@ -1,6 +1,6 @@
 import { convertToLoadHint, getMetadata, isLoaded } from "joist-orm";
-import { Author, Book, newAuthor, newBook, newPublisher, newTag } from "src/entities";
-import { insertAuthor, insertBook, insertBookToTag, insertTag } from "src/entities/inserts";
+import { Author, Book, Publisher, newAuthor, newBook, newPublisher, newTag } from "src/entities";
+import { insertAuthor, insertBook, insertBookToTag, insertPublisher, insertTag } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("hasAsyncMethod", () => {
@@ -125,9 +125,10 @@ describe("hasAsyncMethod", () => {
   });
 
   it("clears other caches before rethrowing an onInvalidate error during hydration", async () => {
-    // Given two authors with cached lists of matching books
+    // Given Ann with a book and Bob, both with cached lists of matching books
     await insertAuthor({ first_name: "Ann" });
     await insertAuthor({ first_name: "Bob" });
+    await insertBook({ author_id: 1, title: "Programming" });
     const em = newEntityManager();
     const ann = await em.load(Author, "a:1", "taggedBooksWithTitle");
     const bob = await em.load(Author, "a:2", "taggedBooksWithTitle");
@@ -137,14 +138,61 @@ describe("hasAsyncMethod", () => {
     jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementationOnce(() => {
       throw new Error("Failed to clear Ann's results");
     });
-    // When Joist tries to replace Ann's row with fresh data
-    const rows = [{ id: 1, first_name: "Anne" }];
+    // When Joist replaces Ann's book row with fresh data
+    const rows = [{ id: 1, author_id: 1, title: "Updated" }];
     // Then Joist reports the failure after clearing Bob's results
-    expect(() => em.hydrate(Author, rows, { overwriteExisting: true })).toThrow("Failed to clear Ann's results");
-    // `hydrate` bypasses `setField`, so Joist can't tell which fields changed and calls
-    // `invalidateAll()` for the whole EM. Even after Ann's callback throws, Joist still
-    // calls `onInvalidate` for Bob's `taggedBooksWithTitle`, which clears `bob.transientFields.taggedBooks`.
+    expect(() => em.hydrate(Book, rows, { overwriteExisting: true })).toThrow("Failed to clear Ann's results");
+    // When Joist overwrites a `Book` row, it invalidates every cache watching `Book`'s stored fields,
+    // including both Ann's and Bob's `taggedBooksWithTitle`. Even after Ann's callback throws, Joist
+    // finishes resetting Bob's cache before rethrowing.
     expect(bob.transientFields.taggedBooks.size).toBe(0);
+  });
+
+  it("preserves cached results when hydrating an unwatched entity row", async () => {
+    // Given an author with a cached list of matching books
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", "taggedBooksWithTitle");
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    // When Joist overwrites Ann's row even though `taggedBooksWithTitle` does not watch `Author` fields
+    em.hydrate(Author, [{ id: 1, first_name: "Anne" }], { overwriteExisting: true });
+    // Then the cached results stay intact
+    expect(ann.transientFields.taggedBooks.size).toBe(1);
+  });
+
+  it("preserves cached results when importing an unrelated entity", async () => {
+    // Given an author with a cached list of matching books and a publisher in another entity manager
+    await insertAuthor({ first_name: "Ann" });
+    await insertPublisher({ name: "p1" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", "taggedBooksWithTitle");
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    const sourcePublisher = await newEntityManager().load(Publisher, "p:1");
+    // When we import the unrelated publisher
+    em.importEntity(sourcePublisher);
+    // Then the cached results stay intact
+    expect(ann.transientFields.taggedBooks.size).toBe(1);
+  });
+
+  it("runs onInvalidate once after importEntity finishes installing imported books", async () => {
+    // Given an author with an empty cached list of matching books
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", ["taggedBooksWithTitle", "books"]);
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    // And another entity manager loads two newly inserted books for Ann
+    await insertBook({ author_id: 1, title: "Programming" });
+    await insertBook({ author_id: 1, title: "Architecture" });
+    const sourceAnn = await newEntityManager().load(Author, "a:1", "books");
+    // And onInvalidate records how many books it sees when called
+    const countsInCallback: number[] = [];
+    jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementation(() => {
+      countsInCallback.push(ann.books.get.length);
+    });
+    // When we import Ann's books into the original entity manager
+    em.importEntity(sourceAnn, "books");
+    // Then onInvalidate runs once after both books are installed
+    expect(countsInCallback).toEqual([2]);
   });
 
   it("clears other caches before rethrowing an onInvalidate error during a field update", async () => {

@@ -1,8 +1,7 @@
 import {
   collectAndReplaceArgs,
-  collectValues,
+  collectBindingsAndBatchKey,
   createColumnValuesFromPrepared,
-  getBatchKeyFromGenericStructure,
   queryFilterHash,
 } from "src/dataloaders/findDataLoader.ts";
 import type { Entity } from "src/Entity.ts";
@@ -39,10 +38,8 @@ export function findIdsDataLoader<T extends Entity>(
   const { findSettings } = em["prepareFind"](meta, findIdsOperation, query, { ...findOpts, limit: undefined });
   if (isQueryProvablyEmpty(query)) return Promise.resolve([]);
 
-  const bindings: any[] = [];
-  collectValues(bindings, query);
+  const { bindings, batchKey } = collectBindingsAndBatchKey(meta, query);
   const prepared = { query, bindings, findSettings };
-  const batchKey = getBatchKeyFromGenericStructure(meta, query);
 
   return em
     .getLoader<typeof prepared, string[]>(

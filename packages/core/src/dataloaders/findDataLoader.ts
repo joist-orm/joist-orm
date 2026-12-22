@@ -17,16 +17,28 @@ import type {
 } from "src/queries/find/EntityFilter.ts";
 import { opToFn } from "src/queries/find/EntityGraphQLFilter.ts";
 import {
+  type CrossJoinTable,
+  type JoinTable,
+  type LateralJoinTable,
   type ParsedCteClause,
   type ParsedFindQuery,
   type ParsedGroupBy,
+  type ParsedOrderBy,
   type ParsedSelect,
+  type PrimaryTable,
   getTables,
   parseAlias,
   parseFindQuery,
 } from "src/queries/find/QueryParser.ts";
 import { isQueryProvablyEmpty, visitConditions } from "src/queries/find/QueryVisitor.ts";
-import type { ColumnCondition, ParsedValueFilter, RawCondition } from "src/queries/parsedConditions.ts";
+import type {
+  ColumnCondition,
+  ExistsCondition,
+  ParsedExpressionCondition,
+  ParsedExpressionFilter,
+  ParsedValueFilter,
+  RawCondition,
+} from "src/queries/parsedConditions.ts";
 import { kqDot } from "src/queries/sql/keywords.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
 import { assertNever, fail } from "src/utils.ts";
@@ -60,10 +72,8 @@ export function findDataLoader<T extends Entity>(
   });
   if (isQueryProvablyEmpty(query)) return Promise.resolve([]);
 
-  const bindings: any[] = [];
-  collectValues(bindings, query);
+  const { bindings, batchKey } = collectBindingsAndBatchKey(meta, query);
   const prepared = { query, bindings, findSettings, checkLimit } satisfies PreparedFindEntry;
-  const batchKey = getBatchKeyFromGenericStructure(meta, query);
 
   return em
     .getLoader<PreparedFindEntry, T[]>(
@@ -177,13 +187,12 @@ export function findDataLoader<T extends Entity>(
 /**
  * Returns a stable cache key for a find loader that already separates queries by `batchKey`.
  *
- * `getBatchKeyFromGenericStructure` serializes the full `ParsedFindQuery` and replaces each
- * column condition's value with `*`. `collectValues` puts those values into `bindings`.
- * This function hashes only `bindings` and `findSettings` instead of re-walking the full
- * query AST, while still distinguishing calls with different settings like `limit`. It also
- * avoids raw `where` filters, because `fastWhereFilterHash` cannot serialize scope proxies.
- * If a caller does not separate loaders by `batchKey`, queries with different structures and
- * the same values collide in the cache.
+ * Because `batchKey` already captures the query structure (see `collectBindingsAndBatchKey`),
+ * this function hashes only `bindings` and `findSettings` instead of re-walking the AST. It
+ * includes `findSettings` so calls with different options like `limit` get distinct keys. It
+ * avoids raw `where` filters because `fastWhereFilterHash` cannot serialize scope proxies. If a
+ * caller does not separate loaders by `batchKey`, queries with different structures and the same
+ * values collide in the cache.
  *
  * I.e. `Author.adult` (`age >= 18`) and `Author.senior` (`age >= 65`) share a `batchKey`.
  * Their `bindings` (`[18]` and `[65]`) still give them distinct cache keys.
@@ -301,23 +310,6 @@ export function createColumnValuesFromPrepared(
     }
   });
   return columnValues;
-}
-
-/** Pushes the arg values of a given query in the cross-query `bindings` array. */
-export function collectValues(bindings: any[], query: ParsedFindQuery): void {
-  visitConditions(query, {
-    visitCond(c: ColumnCondition) {
-      if ("value" in c.cond) {
-        // between has two values
-        if (c.cond.kind === "between") {
-          bindings.push(c.cond.value[0]);
-          bindings.push(c.cond.value[1]);
-        } else {
-          bindings.push(c.cond.value);
-        }
-      }
-    },
-  });
 }
 
 /** Returns true for select expressions that do not need to be represented in GROUP BY. */
@@ -485,23 +477,217 @@ function argsEqual(a: any, b: any): boolean {
   return equal(a, b) || (Array.isArray(a) && Array.isArray(b) && equalArrays(a, b));
 }
 
-export function getBatchKeyFromGenericStructure(meta: EntityMetadata, query: ParsedFindQuery): string {
-  // Temporarily swap condition values for `*` so we can see the generic structure of the query,
-  // then restore them; this avoids deep-cloning the entire parsed query on every em.find call.
-  // Track values per condition object b/c parseFindQuery does not deep copy complex conditions,
-  // i.e. `a.firstName.eq(...)`, so the same condition instance could appear twice.
-  const saved = new Map<any, any>();
-  visitConditions(query, {
-    visitCond(c: ColumnCondition) {
-      const { cond } = c;
-      if ("value" in cond && !saved.has(cond)) {
-        saved.set(cond, cond.value);
-        cond.value = "*";
+/**
+ * Extracts per-call filter values (`bindings`) and a structural `batchKey` without mutating `query`.
+ *
+ * Two queries get the same `batchKey` only when they share the same SQL structure and differ only
+ * in their `WHERE` filter values. A dataloader uses `batchKey` to group those queries into one SQL
+ * statement. It reads each call's values from `bindings` in `visitConditions` order; a `between`
+ * condition adds two entries.
+ */
+export function collectBindingsAndBatchKey(
+  meta: EntityMetadata,
+  query: ParsedFindQuery,
+): { bindings: any[]; batchKey: string } {
+  const bindings: any[] = [];
+  const parts: string[] = [];
+  // Include the STI subtype because `appendConditionStructure` omits the discriminator filter's value.
+  // Otherwise queries for different subtypes share a `batchKey` and reuse one loader's `meta` and `type`.
+  if (meta.stiDiscriminatorValue) parts.push(meta.type, "|");
+
+  // Push lateral subqueries before EXISTS subqueries and pop from the end to match `visitConditions`.
+  // If the order drifts, `collectFindArguments` will read the wrong `bindings` slot for a filter.
+  const todo: ParsedFindQuery[] = [query];
+  while (todo.length > 0) {
+    appendQueryStructure(todo.pop()!, parts, bindings, todo);
+    if (todo.length > 0) parts.push("|Q|");
+  }
+  return { bindings, batchKey: parts.join("") };
+}
+
+// TypeScript flags new AST fields here so we review how each field affects batching.
+// If a field changes the SQL structure, include it in `batchKey`. Otherwise the loader can run
+// the first find's SQL for both finds and return the wrong rows.
+// The checklist also includes `pruneable`, which can't affect the SQL once pruning finishes.
+type AssertNever<T extends never> = T;
+// Distribute over unions because `keyof` alone only checks fields common to every variant.
+type Unreviewed<T, Reviewed extends string> = T extends unknown ? Exclude<keyof T, Reviewed> : never;
+type _BatchKeyFields = [
+  AssertNever<Unreviewed<ParsedFindQuery, "selects" | "tables" | "condition" | "orderBys" | "groupBys" | "ctes">>,
+  AssertNever<Unreviewed<Exclude<ParsedSelect, string>, "sql" | "bindings" | "aliases">>,
+  AssertNever<Unreviewed<PrimaryTable, "join" | "table" | "alias" | "idJoin">>,
+  AssertNever<Unreviewed<CrossJoinTable, "join" | "table" | "alias">>,
+  AssertNever<Unreviewed<LateralJoinTable, "join" | "table" | "alias" | "fromAlias" | "query" | "settings">>,
+  AssertNever<Unreviewed<LateralJoinTable["settings"], "limit" | "offset">>,
+  AssertNever<
+    Unreviewed<
+      JoinTable,
+      "join" | "table" | "alias" | "col1" | "col2" | "distinct" | "collection" | "idJoin" | "condition"
+    >
+  >,
+  AssertNever<Unreviewed<JoinTable["collection"], "kind" | "parentAlias" | "rootAlias">>,
+  AssertNever<Unreviewed<JoinTable["idJoin"], "alias" | "table" | "col1" | "col2" | "fkColumn">>,
+  AssertNever<Unreviewed<ParsedExpressionFilter, "kind" | "op" | "conditions">>,
+  AssertNever<Unreviewed<ColumnCondition, "kind" | "alias" | "column" | "dbType" | "cond" | "pruneable">>,
+  AssertNever<Unreviewed<ColumnCondition["cond"], "kind" | "value">>,
+  AssertNever<Unreviewed<RawCondition, "kind" | "aliases" | "condition" | "bindings" | "pruneable">>,
+  AssertNever<Unreviewed<ExistsCondition, "kind" | "negate" | "outerAliases" | "subquery">>,
+  AssertNever<Unreviewed<ParsedOrderBy, "alias" | "column" | "order">>,
+  AssertNever<Unreviewed<Extract<ParsedGroupBy, { expression: string }>, "expression">>,
+  AssertNever<Unreviewed<Exclude<ParsedGroupBy, { expression: string }>, "alias" | "column">>,
+  AssertNever<Unreviewed<ParsedCteClause, "alias" | "columns" | "query" | "recursive" | "materialized">>,
+  AssertNever<Unreviewed<NonNullable<ParsedCteClause["columns"]>[number], "columnName" | "dbType">>,
+  AssertNever<Unreviewed<Extract<ParsedCteClause["query"], { kind: "raw" }>, "kind" | "sql" | "bindings">>,
+  AssertNever<Unreviewed<Extract<ParsedCteClause["query"], { kind: "ast" }>, "kind" | "query">>,
+];
+
+/**
+ * Appends structural tokens for one `ParsedFindQuery` to `parts`, pushes its `WHERE` column values
+ * to `bindings`, and queues child subqueries onto `todo`.
+ */
+function appendQueryStructure(query: ParsedFindQuery, parts: string[], bindings: any[], todo: ParsedFindQuery[]): void {
+  // Length-prefix free-form SQL strings such as selects, expressions, and raw conditions.
+  // They can contain our delimiters (`:`, `;`, `]`), which would otherwise let two queries collide.
+  parts.push("S[");
+  for (let i = 0; i < query.selects.length; i++) {
+    const select = query.selects[i];
+    if (typeof select === "string") {
+      parts.push("s", String(select.length), ":", select, ";");
+    } else {
+      parts.push("b", String(select.sql.length), ":", select.sql, ";");
+      parts.push(select.bindings.length > 0 ? whereFilterHash(select.bindings) : "0", ";");
+    }
+  }
+
+  // Keep `tables` before `condition` so lateral subqueries are pushed onto `todo` before EXISTS
+  // subqueries, preserving `visitConditions`'s LIFO traversal order.
+  parts.push("]T[");
+  for (let i = 0; i < query.tables.length; i++) {
+    const table = query.tables[i];
+    switch (table.join) {
+      case "primary":
+        parts.push("P:", table.table, ":", table.alias, ";");
+        break;
+      case "cross":
+        parts.push("X:", table.table, ":", table.alias, ";");
+        break;
+      case "lateral":
+        parts.push(
+          "L:",
+          table.alias,
+          ":",
+          table.settings?.limit !== undefined ? String(table.settings.limit) : "",
+          ":",
+          table.settings?.offset !== undefined ? String(table.settings.offset) : "",
+          ";",
+        );
+        todo.push(table.query);
+        break;
+      case "inner":
+      case "outer":
+        parts.push(table.join, ":", table.table, ":", table.alias, ":", table.col1, "=", table.col2);
+        if (table.distinct !== undefined) parts.push(":d", table.distinct ? "1" : "0");
+        if (table.collection) parts.push(":c");
+        // Batching does not extract join ON values into `_find`, so include the condition and its values
+        // in `batchKey`. Otherwise finds with different ON values share a batch and run the first find's filter.
+        if (table.condition) parts.push(":on:", whereFilterHash(table.condition));
+        parts.push(";");
+        break;
+      default:
+        assertNever(table);
+    }
+  }
+
+  parts.push("]C[");
+  if (query.condition) appendConditionStructure(query.condition, parts, bindings, todo);
+
+  parts.push("]O[");
+  for (let i = 0; i < query.orderBys.length; i++) {
+    const o = query.orderBys[i];
+    parts.push(o.alias, ".", o.column, ":", o.order, ";");
+  }
+
+  if (query.groupBys && query.groupBys.length > 0) {
+    parts.push("]G[");
+    for (let i = 0; i < query.groupBys.length; i++) {
+      const g = query.groupBys[i];
+      if ("expression" in g) {
+        parts.push("e", String(g.expression.length), ":", g.expression, ";");
+      } else {
+        parts.push("c:", g.alias, ".", g.column, ";");
       }
-    },
-  });
-  const structure = JSON.stringify(query);
-  for (const [cond, value] of saved) cond.value = value;
-  // Include the meta b/c STI queries for different subtypes will look identical
-  return meta.stiDiscriminatorValue ? `${structure}|${meta.type}` : structure;
+    }
+  }
+
+  if (query.ctes && query.ctes.length > 0) {
+    parts.push("]W[");
+    for (let i = 0; i < query.ctes.length; i++) {
+      const cte = query.ctes[i];
+      parts.push(cte.alias, cte.recursive ? ":R" : "", cte.materialized ? ":M" : "");
+      if (cte.columns) {
+        parts.push("(");
+        for (let j = 0; j < cte.columns.length; j++) {
+          parts.push(cte.columns[j].columnName, ",");
+        }
+        parts.push(")");
+      }
+      // Batching does not extract CTE values into `_find`, so include raw bindings and AST queries
+      // in `batchKey`. Otherwise finds with different CTE values share a batch and run the first find's CTE.
+      if (cte.query.kind === "raw") {
+        parts.push(":r", String(cte.query.sql.length), ":", cte.query.sql, ":");
+        parts.push(cte.query.bindings.length > 0 ? whereFilterHash(cte.query.bindings) : "0", ";");
+      } else if (cte.query.kind === "ast") {
+        parts.push(":a", whereFilterHash(cte.query.query), ";");
+      } else {
+        assertNever(cte.query);
+      }
+    }
+  }
+  parts.push("]");
+}
+
+/**
+ * Appends structural tokens for `condition` to `parts`, pushes column values to `bindings`,
+ * and queues `EXISTS` subqueries onto `todo`.
+ */
+function appendConditionStructure(
+  condition: ParsedExpressionCondition,
+  parts: string[],
+  bindings: any[],
+  todo: ParsedFindQuery[],
+): void {
+  if (condition.kind === "exp") {
+    parts.push(condition.op, "(");
+    for (let i = 0; i < condition.conditions.length; i++) {
+      appendConditionStructure(condition.conditions[i], parts, bindings, todo);
+    }
+    parts.push(")");
+  } else if (condition.kind === "column") {
+    const cond = condition.cond;
+    parts.push("C:", condition.alias, ".", condition.column, ":", condition.dbType, ":", cond.kind, ";");
+    if ("value" in cond) {
+      if (cond.kind === "between") {
+        bindings.push(cond.value[0], cond.value[1]);
+      } else {
+        bindings.push(cond.value);
+      }
+    }
+  } else if (condition.kind === "raw") {
+    // Batching leaves raw conditions inline instead of moving their bindings into `_find`.
+    // Include `condition.bindings` in `batchKey` so queries with different raw values do not share a batch.
+    parts.push(
+      "R:",
+      String(condition.condition.length),
+      ":",
+      condition.condition,
+      ":",
+      condition.bindings.length > 0 ? whereFilterHash(condition.bindings) : "0",
+      ";",
+    );
+  } else if (condition.kind === "exists") {
+    parts.push(condition.negate ? "!E;" : "E;");
+    todo.push(condition.subquery);
+  } else {
+    assertNever(condition);
+  }
 }

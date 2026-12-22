@@ -1,10 +1,9 @@
 import {
   collectAndReplaceArgs,
-  collectValues,
+  collectBindingsAndBatchKey,
   createColumnValuesFromPrepared,
   filterDeletedEntities,
   findOperation,
-  getBatchKeyFromGenericStructure,
   queryFilterHash,
 } from "src/dataloaders/findDataLoader.ts";
 import type { Entity } from "src/Entity.ts";
@@ -46,15 +45,9 @@ export function findPaginatedDataLoader<T extends Entity>(
   });
   if (isQueryProvablyEmpty(query)) return Promise.resolve([]);
 
-  const bindings: any[] = [];
-  collectValues(bindings, query);
+  const { bindings, batchKey: structureKey } = collectBindingsAndBatchKey(meta, query);
   const prepared = { query, bindings, findSettings } satisfies PreparedPaginatedFindEntry;
-  const batchKey = [
-    getBatchKeyFromGenericStructure(meta, query),
-    hintKey(hint),
-    findSettings.limit,
-    findSettings.offset,
-  ].join("-");
+  const batchKey = [structureKey, hintKey(hint), findSettings.limit, findSettings.offset].join("-");
 
   return em
     .getLoader<PreparedPaginatedFindEntry, T[]>(

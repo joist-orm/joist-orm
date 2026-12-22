@@ -2,7 +2,7 @@ import { CustomCollection, CustomReference, getProperties } from "joist-orm";
 import { authorMeta, bookMeta, bookReviewMeta, imageMeta, publisherMeta } from "src/entities";
 
 describe("getProperties", () => {
-  it("should work", () => {
+  it("returns each relation and property instance for an entity", () => {
     const props = getProperties(bookMeta);
 
     expect(Object.keys(props).sort()).toEqual([
@@ -34,7 +34,7 @@ describe("getProperties", () => {
      {
        "advances": "OneToManyCollection",
        "author": "ManyToOneReferenceImpl",
-       "commentParentInfo": "PropertyImpl",
+       "commentParentInfo": "ReactivePropertyImpl",
        "comments": "OneToManyCollection",
        "currentDraftAuthor": "OneToOneReferenceImpl",
        "favoriteAuthor": "OneToOneReferenceImpl",

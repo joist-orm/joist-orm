@@ -403,12 +403,20 @@ describe("reactiveRules", () => {
     expect(em2.entities.length).toBe(2);
   });
 
-  it.withCtx("creates the right reactive field targets", async () => {
-    // Given the configured Author methods and reactive fields
+  it.withCtx("builds cache, populate, and query reactables from reactive hints", async () => {
+    // Given the reactive properties, async methods, and fields on the test entities
     let i = 0;
-    // When we inspect the dependencies triggered by Book changes
+    // When we look up the reactables for `Book`
     const bRfs = getReactables(Book);
     // Then the cache targets precede the persisted field targets
+    expect(bRfs[i++]).toEqual({
+      kind: "cache",
+      cstr: "Author",
+      name: "numberOfBooks2",
+      fields: ["author", "deletedAt", "title"],
+      path: ["author"],
+      runOnce: false,
+    });
     expect(bRfs[i++]).toEqual({
       kind: "cache",
       cstr: "Author",
@@ -652,6 +660,14 @@ describe("reactiveRules", () => {
       name: "bestReviews",
       fields: ["rating"],
       path: ["book", "author"],
+      runOnce: false,
+    });
+    expect(brRfs[i++]).toEqual({
+      kind: "cache",
+      cstr: "Book",
+      name: "commentParentInfo",
+      fields: ["isPublic"],
+      path: ["book"],
       runOnce: false,
     });
     expect(brRfs[i++]).toEqual({

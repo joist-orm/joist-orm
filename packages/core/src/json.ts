@@ -6,7 +6,7 @@ import type { PluginManager } from "src/PluginManager.ts";
 import { convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { AsyncReactiveFieldImpl } from "src/relations/AsyncReactiveField.ts";
-import { PropertyImpl } from "src/relations/hasProperty.ts";
+import { BasePropertyImpl } from "src/relations/hasProperty.ts";
 import {
   type AsyncMethod,
   type Collection,
@@ -247,7 +247,7 @@ async function copyToPayload(
         value instanceof ReactiveFieldImpl ||
         value instanceof ReactiveGetterImpl ||
         value instanceof AsyncReactiveFieldImpl ||
-        value instanceof PropertyImpl
+        value instanceof BasePropertyImpl
       ) {
         let target;
         try {

@@ -10,9 +10,11 @@ export { CustomReference, hasCustomReference } from "src/relations/CustomReferen
 export { type AsyncMethod, type LoadedMethod, hasAsyncMethod } from "src/relations/hasAsyncMethod.ts";
 export { hasReactiveAsyncMethod } from "src/relations/hasReactiveAsyncMethod.ts";
 export {
+  BasePropertyImpl,
   type LoadedProperty,
   type Property,
   PropertyImpl,
+  ReactivePropertyImpl,
   hasProperty,
   hasReactiveProperty,
   isLoadedProperty,

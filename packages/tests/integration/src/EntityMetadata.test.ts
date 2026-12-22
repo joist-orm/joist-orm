@@ -285,6 +285,15 @@ describe("EntityMetadata", () => {
     });
   });
 
+  it("keeps cache-only methods out of flush work", () => {
+    // Given the author's taggedBooksWithTitle method watches book titles
+    const title = Book.metadata.allFields.title;
+    // When Joist configures the flush dependencies for Book.title
+    const methods = title.downstream?.filter((r) => r.name === "taggedBooksWithTitle");
+    // Then Joist excludes taggedBooksWithTitle from those dependencies
+    expect(methods).toEqual([]);
+  });
+
   it("lists a derived field once among a collection's dependents", () => {
     // Given an author whose tagsOfAllBooks depends on each book's tags
     const tags = Book.metadata.allFields.tags;

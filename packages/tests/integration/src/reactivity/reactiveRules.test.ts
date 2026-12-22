@@ -403,44 +403,12 @@ describe("reactiveRules", () => {
     expect(em2.entities.length).toBe(2);
   });
 
-  it.withCtx("builds cache, populate, and query reactables from reactive hints", async () => {
-    // Given the reactive properties, async methods, and fields on the test entities
+  it.withCtx("queues persisted fields for population or queries at flush", async () => {
+    // Given authors derive fields from their books and reviews
     let i = 0;
     // When we look up the reactables for `Book`
     const bRfs = getReactables(Book);
-    // Then the cache targets precede the persisted field targets
-    expect(bRfs[i++]).toEqual({
-      kind: "cache",
-      cstr: "Author",
-      name: "numberOfBooks2",
-      fields: ["author", "deletedAt", "title"],
-      path: ["author"],
-      runOnce: false,
-    });
-    expect(bRfs[i++]).toEqual({
-      kind: "cache",
-      cstr: "Author",
-      name: "booksWithTitle",
-      fields: ["author", "deletedAt", "title"],
-      path: ["author"],
-      runOnce: false,
-    });
-    expect(bRfs[i++]).toEqual({
-      kind: "cache",
-      cstr: "Author",
-      name: "taggedBooksWithTitle",
-      fields: ["author", "deletedAt", "title"],
-      path: ["author"],
-      runOnce: false,
-    });
-    expect(bRfs[i++]).toEqual({
-      kind: "cache",
-      cstr: "Author",
-      name: "taggedBooksWithTitle",
-      fields: ["author", "deletedAt", "tags"],
-      path: ["author"],
-      runOnce: false,
-    });
+    // Then flush starts with the author's persisted book count
     expect(bRfs[i++]).toEqual({
       kind: "populate",
       cstr: "Author",
@@ -660,14 +628,6 @@ describe("reactiveRules", () => {
       name: "bestReviews",
       fields: ["rating"],
       path: ["book", "author"],
-      runOnce: false,
-    });
-    expect(brRfs[i++]).toEqual({
-      kind: "cache",
-      cstr: "Book",
-      name: "commentParentInfo",
-      fields: ["isPublic"],
-      path: ["book"],
       runOnce: false,
     });
     expect(brRfs[i++]).toEqual({

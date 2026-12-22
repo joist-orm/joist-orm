@@ -2,7 +2,7 @@ import { BaseEntity } from "src/BaseEntity.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager } from "src/EntityManager.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
-import { getLazyFields } from "src/getProperties.ts";
+import { getLazyFields, getTransientFields } from "src/getProperties.ts";
 import { fail, hasAnyKey } from "src/utils.ts";
 
 // `newEntity` caches each entity constructor's allocator under this key. A constructor with an
@@ -51,23 +51,18 @@ function newAllocator(cstr: EntityConstructor<any>): Allocator {
 }
 
 function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
-  let transientFieldsValue: any = {};
   const meta = getMetadata(cstr);
   for (const [fieldName, value] of getLazyFields(meta)) {
-    if (value instanceof LazyRelation) {
-      // Look up the field here, once per entity type. The `has...` callbacks used to look it up
-      // themselves, and the getter runs a callback each time an entity first reads the relation.
-      const field = meta.allFields[fieldName];
-      Object.defineProperty(cstr.prototype, fieldName, {
-        get(this: any) {
-          return ((this.__relations ??= {})[fieldName] ??= value.create(this, fieldName, field));
-        },
-      });
-    } else if (fieldName === "transientFields") {
-      // We'll define transientFields for all entities outside the loop
-      transientFieldsValue = value;
-    }
+    // Look up the field here, once per entity type. The `has...` callbacks used to look it up
+    // themselves, and the getter runs a callback each time an entity first reads the relation.
+    const field = meta.allFields[fieldName];
+    Object.defineProperty(cstr.prototype, fieldName, {
+      get(this: any) {
+        return ((this.__relations ??= {})[fieldName] ??= value.create(this, fieldName, field));
+      },
+    });
   }
+  const transientFieldsValue = getTransientFields(meta);
   // Most entities have no transientFields, so skip the structuredClone for the empty default
   const needsClone = hasAnyKey(transientFieldsValue);
   Object.defineProperty(cstr.prototype, "transientFields", {
@@ -126,16 +121,20 @@ export function resolveOtherMeta(entity: Entity, fieldName: string): EntityMetad
 /** Wraps `has...` relation constructors in an easily-identifiable container. */
 export class LazyRelation<T extends Entity> {
   #fn: (entity: T, fieldName: string, field: any) => any;
+  /** The `CacheManager` slot for reactive relations; set by `CacheSlots` during metadata configuration. */
+  cacheSlot?: number;
   constructor(fn: (entity: T, fieldName: string, field: any) => any) {
     this.#fn = fn;
   }
 
   /**
-   * Creates the relation for `entity`; our getters and `getProperties` call this on first access.
+   * Creates a relation for `entity`. Prototype getters call this when the entity first reads the relation.
    *
    * `field` is the entry for `fieldName` in `allFields`; see `lazyField`.
    */
   create(entity: T, fieldName: string, field: Field | undefined) {
-    return this.#fn(entity, fieldName, field);
+    const relation = this.#fn(entity, fieldName, field);
+    if (this.cacheSlot !== undefined) relation.cacheSlot = this.cacheSlot;
+    return relation;
   }
 }

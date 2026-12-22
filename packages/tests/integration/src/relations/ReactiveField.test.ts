@@ -26,7 +26,9 @@ import {
   newBookAdvance,
   newBookReview,
   newComment,
+  newLargePublisher,
   newPublisher,
+  newSmallPublisher,
 } from "../entities";
 
 describe("ReactiveField", () => {
@@ -803,5 +805,26 @@ describe("ReactiveField", () => {
     const count = await a1.numberOfBooks.load();
     // Then it returns the stored count, instead of loading the author's books
     expect(count).toBe(1);
+  });
+
+  it("invalidates an inherited transitive reactive field across publisher subtypes", () => {
+    // Given small (fewest books) and large (most books) publishers with cached favoriteAuthorName
+    const em = newEntityManager();
+    const small = newSmallPublisher(em);
+    newAuthor(em, { publisher: small, firstName: "Ann", books: [{}] });
+    const bob = newAuthor(em, { publisher: small, firstName: "Bob" });
+    const large = newLargePublisher(em);
+    newAuthor(em, { publisher: large, firstName: "Cat", books: [{}] });
+    const dan = newAuthor(em, { publisher: large, firstName: "Dan" });
+    expect(small.favoriteAuthorName.get).toBe("Bob");
+    expect(large.favoriteAuthorName.get).toBe("Cat");
+    // When Bob and Dan each publish two books, changing each publisher's favoriteAuthor
+    newBook(em, { author: bob });
+    newBook(em, { author: bob });
+    newBook(em, { author: dan });
+    newBook(em, { author: dan });
+    // Then both subtypes reflect their new favorite authors immediately
+    expect(small.favoriteAuthorName.get).toBe("Ann");
+    expect(large.favoriteAuthorName.get).toBe("Dan");
   });
 });

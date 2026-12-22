@@ -1,6 +1,16 @@
+import { type Property, hasReactiveProperty } from "joist-orm";
+
 import { TagCodegen, tagConfig as config } from "./entities";
 
-export class Tag extends TagCodegen {}
+export class Tag extends TagCodegen {
+  // For testing that a cached count recalculates after a soft delete, even though its hint doesn't list `deletedAt`
+  readonly numberOfBooks: Property<Tag, number> = hasReactiveProperty({ books: "title" }, (t) => t.books.get.length);
+  // For testing that a cached count recalculates after a soft delete of a subtype, i.e. a `SmallPublisher`
+  readonly numberOfPublishers: Property<Tag, number> = hasReactiveProperty(
+    { publishers: "name" },
+    (t) => t.publishers.get.length,
+  );
+}
 
 // Example of a trigger for a many-to-many field
 config.touchOnChange("books");

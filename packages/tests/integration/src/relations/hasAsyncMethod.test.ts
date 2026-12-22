@@ -367,4 +367,30 @@ describe("hasAsyncMethod", () => {
     expect(author.transientFields.taggedBooks.size).toBe(0);
     expect(await author.taggedBooksWithTitle.load("Programming", "Featured")).toMatchEntity([{ title: "Programming" }]);
   });
+
+  it("invalidates an application cache when Joist assigns ids", async () => {
+    // Given the application has cached the ids of an author's books, and their one book has no id yet
+    const em = newEntityManager();
+    const author = newAuthor(em);
+    const book = newBook(em, { author });
+    expect(await author.cachedIdsOfBooks.load()).toEqual([undefined]);
+    // When Joist assigns ids without flushing
+    await em.assignNewIds();
+    // Then the ids include the book's new id
+    expect(await author.cachedIdsOfBooks.load()).toEqual([book.id]);
+  });
+
+  it("invalidates an application cache when flush assigns ids", async () => {
+    // Given an existing author has a new book
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1", "books");
+    const book = newBook(em, { author });
+    // And the application has cached the ids of the author's books
+    expect(await author.cachedIdsOfBooks.load()).toEqual([undefined]);
+    // When Joist saves the book
+    await em.flush();
+    // Then the ids include the book's new id
+    expect(await author.cachedIdsOfBooks.load()).toEqual([book.id]);
+  });
 });

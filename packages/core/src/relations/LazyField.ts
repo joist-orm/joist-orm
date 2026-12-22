@@ -122,12 +122,6 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
     this.#loadPromise = undefined;
   }
 
-  /** Called after em.flush to invalidate the cached value, since the db state may have changed. */
-  resetAfterFlush(): void {
-    this.#loaded = false;
-    this.#loadPromise = undefined;
-  }
-
   /**
    * Loads the db value of a field that was set before it was loaded, to see if the set changed it.
    *

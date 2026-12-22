@@ -1,6 +1,20 @@
 import { convertToLoadHint, getMetadata, isLoaded } from "joist-orm";
-import { Author, Book, BookReview, Publisher, newAuthor, newBook, newBookReview } from "src/entities";
+import {
+  Author,
+  Book,
+  BookReview,
+  Publisher,
+  newAuthor,
+  newBook,
+  newBookReview,
+  newCritic,
+  newPublisherGroup,
+  newSmallPublisher,
+  newSmallPublisherGroup,
+  newTag,
+} from "src/entities";
 import { insertAuthor, insertBook, insertBookReview, insertComment, insertPublisher } from "src/entities/inserts";
+import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
 import { newEntityManager } from "src/testEm";
 
 describe("hasReactiveProperty", () => {
@@ -189,5 +203,106 @@ describe("hasReactiveProperty", () => {
     await em.refresh(author);
     // Then Joist recalculates the count to include both books
     expect(author.numberOfBooks2.get).toBe(2);
+  });
+
+  it("recalculates when a collection in the reactive hint gains a member", () => {
+    // Given an author without books has cached a book count of zero
+    const em = newEntityManager();
+    const author = newAuthor(em);
+    expect(author.numberOfBooks2.get).toBe(0);
+    // When the author writes a book
+    newBook(em, { author });
+    // Then the count includes the book
+    expect(author.numberOfBooks2.get).toBe(1);
+  });
+
+  it("recalculates when a ReactiveField in the reactive hint changes", () => {
+    // Given an author has cached a description that reads `numberOfBooks`, a ReactiveField
+    const em = newEntityManager();
+    const author = newAuthor(em);
+    expect(author.commentParentInfo.get).toBe("books=0");
+    // When the author writes a book
+    newBook(em, { author });
+    // Then the description has the new number of books
+    expect(author.commentParentInfo.get).toBe("books=1");
+  });
+
+  it("recalculates when the caller soft-deletes a many-to-many member", () => {
+    // Given a tag has counted its one book
+    const em = newEntityManager();
+    const book = newBook(em);
+    const tag = newTag(em, { books: [book] });
+    expect(tag.numberOfBooks.get).toBe(1);
+    // When the caller soft-deletes the book
+    book.deletedAt = new Date();
+    // Then the count leaves out the book
+    expect(tag.numberOfBooks.get).toBe(0);
+  });
+
+  it("recalculates when the caller soft-deletes a many-to-many member that is a subtype", () => {
+    // Given a tag has counted its one publisher, a small publisher
+    const em = newEntityManager();
+    const publisher = newSmallPublisher(em);
+    const tag = newTag(em, { publishers: [publisher] });
+    expect(tag.numberOfPublishers.get).toBe(1);
+    // When the caller soft-deletes the publisher
+    publisher.deletedAt = new Date();
+    // Then the count leaves out the publisher
+    expect(tag.numberOfPublishers.get).toBe(0);
+  });
+
+  it("recalculates when the caller deletes a referenced entity", () => {
+    // Given a critic has looked up their group
+    const em = newEntityManager();
+    const group = newPublisherGroup(em);
+    const critic = newCritic(em, { group });
+    expect(critic.filteredGroup.get).toBe(group);
+    // When the caller deletes the group without flushing
+    em.delete(group);
+    // Then the critic has no group
+    expect(critic.filteredGroup.get).toBe(undefined);
+  });
+
+  it("recalculates during flush after Joist sets updatedAt", async () => {
+    // Given Ann has a book
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "1", ["books", "bookUpdateTimes"]);
+    const [book] = ann.books.get;
+    // And the caller has read when her books were last updated
+    void ann.bookUpdateTimes.get;
+    // And a plugin reads the times again after Joist writes the book
+    let times: number[] = [];
+    em.addPlugin(new AfterWritePlugin(() => (times = ann.bookUpdateTimes.get)));
+    // When Joist saves the book with only a new `updatedAt`
+    em.touch(book);
+    await em.flush();
+    // Then the plugin sees the book's new time
+    expect(times).toEqual([book.updatedAt.getTime()]);
+  });
+
+  it("recalculates when the caller soft-deletes a one-to-many member that is a subtype", () => {
+    // Given a small publisher group has cached a count of its one publisher
+    const em = newEntityManager();
+    const group = newSmallPublisherGroup(em);
+    const publisher = newSmallPublisher(em, { group });
+    expect(group.numberOfPublishers.get).toBe(1);
+    // When the caller soft-deletes the publisher
+    publisher.deletedAt = new Date();
+    // Then the count leaves out the publisher
+    expect(group.numberOfPublishers.get).toBe(0);
+  });
+
+  it("recalculates after Joist assigns ids to new entities", async () => {
+    // Given an author has cached the ids of their books, and their one book has no id yet
+    const em = newEntityManager();
+    const author = newAuthor(em);
+    const book = newBook(em, { author });
+    expect(author.idsOfBooks.get).toEqual([undefined]);
+    // When Joist assigns ids without flushing
+    await em.assignNewIds();
+    // Then the ids include the book's new id
+    expect(author.idsOfBooks.get).toEqual([book.id]);
   });
 });

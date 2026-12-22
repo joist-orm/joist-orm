@@ -137,18 +137,14 @@ export class CacheSlots {
         const own = field.cacheSlots ?? [];
         const fk = field.kind === "m2o" || field.kind === "poly";
         // Refresh replaces unread columns without comparing them, so any stored value except the id may change.
-        // Deletes only need relation fields: a cache that reads a related scalar also watches the relation.
         if (fk || field.kind === "primitive" || field.kind === "enum") {
           for (const slot of own) overwrite.add(slot);
-        }
-        if (fk || field.kind === "m2m" || field.kind === "m2mEnum") {
-          for (const slot of own) deletion.add(slot);
         }
 
         // Inverse relations watch the owning FK (`Author.books` watches `Book.author`); join rows affect both sides.
         // Walk `[other, ...other.subTypes]` because the collection can be heterogeneous: `other` may be a base type
         // like `Publisher`, while subtype-specific caches only live on `SmallPublisher`/`LargePublisher`'s `Field` copy.
-        if (field.kind === "o2m" || field.kind === "o2o" || field.kind === "m2m") {
+        if (field.kind === "o2m" || field.kind === "lo2m" || field.kind === "o2o" || field.kind === "m2m") {
           const other = field.otherMetadata();
           const slots = new Set(own);
           for (const type of [other, ...other.subTypes]) {
@@ -157,6 +153,13 @@ export class CacheSlots {
           field.relationCacheSlots = sorted(slots);
         } else if (fk || field.kind === "m2mEnum") {
           field.relationCacheSlots = own;
+        }
+
+        // Deleting an entity hides it from both ends of its relations (i.e. deleting a `PublisherGroup`
+        // makes `critic.group.get` return `undefined`, and deleting a `Book` removes it from `author.books.get`).
+        // Scalars don't need walking because any cache reading a related scalar also watches the relation to it.
+        if (field.relationCacheSlots) {
+          for (const slot of field.relationCacheSlots) deletion.add(slot);
         }
       }
       meta.overwriteCacheSlots = sorted(overwrite);

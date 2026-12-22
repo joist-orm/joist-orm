@@ -163,6 +163,7 @@ export class Author extends AuthorCodegen {
 
   public transientFields = {
     taggedBooks: new Map<string, Book[]>(), // For testing invalidation of cached results in hasReactiveAsyncMethod.
+    idsOfBooks: undefined as unknown[] | undefined, // For testing invalidation when `em.assignNewIds` assigns ids.
     numberOfBooksCache: undefined as number | undefined, // For testing intermediate cache invalidation in hasReactiveField.
     beforeFlushRan: false,
     beforeCreateRan: false,
@@ -404,6 +405,33 @@ export class Author extends AuthorCodegen {
   readonly numberOfBooks2: Property<Author, number> = hasReactiveProperty({ books: "title" }, (a) => {
     // Use the title to test reactivity to a hasReactiveProperty calc changing
     return a.books.get.filter((b) => b.title !== "Ignore").length;
+  });
+
+  // For testing that a cached property watching `id` recalculates after `em.assignNewIds`
+  readonly idsOfBooks: Property<Author, unknown[]> = hasReactiveProperty({ books: "id" }, (a) =>
+    a.books.get.map((b) => b.idMaybe),
+  );
+  // For testing that `em.assignNewIds` tells applications to clear their own caches
+  readonly cachedIdsOfBooks: AsyncMethod<Author, [], unknown[]> = hasReactiveAsyncMethod(
+    { books: "id" },
+    (a) => (a.transientFields.idsOfBooks ??= a.books.get.map((b) => b.idMaybe)),
+    { onInvalidate: (a) => (a.transientFields.idsOfBooks = undefined) },
+  );
+  // For testing that a cached property recalculates after `em.flush` sets `updatedAt`
+  readonly bookUpdateTimes: Property<Author, number[]> = hasReactiveProperty({ books: "updatedAt" }, (a) =>
+    a.books.get.map((b) => b.updatedAt.getTime()),
+  );
+  // For testing a property that is still calculating when its callback updates a ReactiveField and clears caches
+  readonly nameWithBookCount: Property<Author, string> = hasProperty(
+    "books",
+    (a) => `${a.firstName} (${a.numberOfBooks.get})`,
+  );
+  // For testing that cached values recalculate after `em.flush` saves a new book
+  readonly unsavedBooks: Property<Author, Book[]> = hasProperty("books", (a) =>
+    a.books.get.filter((b) => b.isNewEntity),
+  );
+  readonly unsavedBooksCollection: Collection<Author, Book> = hasManyDerived("books", {
+    get: (a) => a.books.get.filter((b) => b.isNewEntity),
   });
 
   /**

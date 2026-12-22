@@ -363,4 +363,21 @@ describe("LazyField", () => {
      ]
     `);
   });
+
+  it("stays loaded after flushing the entity", async () => {
+    // Given an existing ParentGroup with loaded bulk data
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "before" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1", "bulkData");
+    // When updating the entity and flushing
+    pg.name = "pg2";
+    pg.bulkData.set({ key: "after" });
+    await em.flush();
+    // Then the lazy column remains loaded with the flushed value and needs no reload query
+    expect(pg.bulkData.isLoaded).toBe(true);
+    expect(pg.bulkData.get).toEqual({ key: "after" });
+    resetQueryCount();
+    expect(await pg.bulkData.load()).toEqual({ key: "after" });
+    expect(queries).toEqual([]);
+  });
 });

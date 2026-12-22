@@ -13,43 +13,42 @@ import { getMetadata } from "src/EntityMetadata.ts";
 import { buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
-import type { FilterAndSettings } from "src/queries/find/EntityFilter.ts";
+import type {
+  FindFilter,
+  FindJoinOptions,
+  FindPaginationOptions,
+  FindParseOptions,
+} from "src/queries/find/EntityFilter.ts";
 import { type ParsedFindQuery, parseFindQuery } from "src/queries/find/QueryParser.ts";
 import { isQueryProvablyEmpty } from "src/queries/find/QueryVisitor.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
 
-interface PreparedPaginatedFindEntry<T extends Entity> {
-  filter: FilterAndSettings<T>;
+interface PreparedPaginatedFindEntry {
   query: ParsedFindQuery;
   bindings: any[];
   findSettings: any;
-  limit: number | undefined;
-  offset: number | undefined;
 }
 
 /** Returns a dataloader that batches paginated finds by applying pagination inside each lateral subquery. */
 export function findPaginatedDataLoader<T extends Entity>(
   em: EntityManager,
   type: MaybeAbstractEntityConstructor<T>,
-  filter: FilterAndSettings<T>,
+  where: FindFilter<T>,
+  parseOpts: FindParseOptions<T>,
+  findOpts: FindJoinOptions & FindPaginationOptions,
   hint: LoadHint<T> | undefined,
 ): Promise<T[]> {
-  const { where, limit, offset, ...opts } = filter;
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, opts);
-  const { findSettings } = em["prepareFind"](meta, findOperation, query, { ...opts, limit, offset, checkLimit: false });
+  const query = parseFindQuery(meta, where, parseOpts);
+  const { findSettings } = em["prepareFind"](meta, findOperation, query, {
+    ...findOpts,
+    checkLimit: false,
+  });
   if (isQueryProvablyEmpty(query)) return Promise.resolve([]);
 
   const bindings: any[] = [];
   collectValues(bindings, query);
-  const prepared = {
-    filter,
-    query,
-    bindings,
-    findSettings,
-    limit: findSettings.limit,
-    offset: findSettings.offset,
-  };
+  const prepared = { query, bindings, findSettings } satisfies PreparedPaginatedFindEntry;
   const batchKey = [
     getBatchKeyFromGenericStructure(meta, query),
     hintKey(hint),
@@ -58,7 +57,7 @@ export function findPaginatedDataLoader<T extends Entity>(
   ].join("-");
 
   return em
-    .getLoader<PreparedPaginatedFindEntry<T>, T[]>(
+    .getLoader<PreparedPaginatedFindEntry, T[]>(
       findOperation,
       batchKey,
       async (entries) => {
@@ -74,7 +73,7 @@ export function findPaginatedDataLoader<T extends Entity>(
           return [filterDeletedEntities(em, entities)];
         }
 
-        const { query, findSettings, limit, offset } = entries[0];
+        const { query, findSettings } = entries[0];
         const { preloader } = getEmInternalApi(em);
         const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
 
@@ -92,7 +91,7 @@ export function findPaginatedDataLoader<T extends Entity>(
               table: meta.tableName,
               alias: "_data",
               fromAlias: "_find",
-              settings: { limit, offset },
+              settings: { limit: findSettings.limit, offset: findSettings.offset },
             },
           ],
           ctes: [buildUnnestCte("_find", argsColumns, columnValues)],

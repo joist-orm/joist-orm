@@ -14,8 +14,7 @@ import {
   alias as newAlias,
 } from "src/queries/find/Aliases.ts";
 import { deferredAliasSym, isDeferredAliasCondition } from "src/queries/find/DeferredAlias.ts";
-import type { ExpressionFilter, OrderBy } from "src/queries/find/EntityFilter.ts";
-import { pruneUnusedJoins } from "src/queries/find/QueryParser.pruning.ts";
+import type { ExpressionFilter, FindParseOptions, OrderBy } from "src/queries/find/EntityFilter.ts";
 import { visitConditions } from "src/queries/find/QueryVisitor.ts";
 import { type Scope, isScope, isScopeJoinFilter, resolveScope } from "src/queries/find/scopes.ts";
 import type { ColumnCondition, ParsedExpressionFilter, RawCondition } from "src/queries/parsedConditions.ts";
@@ -205,24 +204,12 @@ export interface ParsedFindQuery {
  * The main execution flow is:
  * parseFindQuery -> beforeFind plugins -> optimizeCollectionJoins -> pruneUnusedJoins -> execute SQL.
  */
-export function parseFindQuery(
-  meta: EntityMetadata,
-  filter: any,
-  opts: {
-    conditions?: ExpressionFilter;
-    orderBy?: any;
-    pruneJoins?: boolean;
-    keepAliases?: string[];
-    softDeletes?: "include" | "exclude";
-    allowMultipleLeftJoins?: boolean;
-    optimizeJoinsToExists?: boolean;
-  } = {},
-): ParsedFindQuery {
+export function parseFindQuery(meta: EntityMetadata, filter: any, opts: FindParseOptions<any> = {}): ParsedFindQuery {
   const selects: string[] = [];
   const tables: ParsedTable[] = [];
   const orderBys: ParsedOrderBy[] = [];
   const query: ParsedFindQuery = { selects, tables, orderBys };
-  const { orderBy, conditions: optsExpression, softDeletes = "exclude", pruneJoins = false, keepAliases = [] } = opts;
+  const { orderBy, conditions: optsExpression, softDeletes = "exclude" } = opts;
   const cb = new ConditionBuilder();
   // Where each user-created `alias(...)` is bound in this parse's join literal; alias-built conditions
   // (`a.firstName.eq(...)`) are resolved against it once the whole tree is walked
@@ -755,10 +742,6 @@ export function parseFindQuery(
     }
   }
   maybeAddOrderBy(query, meta, alias);
-
-  if (pruneJoins) {
-    pruneUnusedJoins(query, keepAliases);
-  }
   return query;
 }
 

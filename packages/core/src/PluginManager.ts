@@ -3,6 +3,7 @@ import { type EntityManager, type FindOperation, getEmInternalApi, isDefined } f
 import { type EntityMetadata } from "src/EntityMetadata.ts";
 import { resetReadFields } from "src/fields.ts";
 import type { JoinRowTodo, Todo } from "src/flush/Todo.ts";
+import type { FindSettings } from "src/queries/find/EntityFilter.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import type { ParsedExecuteQuery, ParsedReadQuery } from "src/queries/sql/ParsedQuery.ts";
 import { type RowData } from "src/RowData.ts";
@@ -78,19 +79,7 @@ interface PluginMethods {
    * @param query The parsed query conditions
    * @param settings Query settings including limit and offset
    */
-  beforeFind?(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    query: ParsedFindQuery,
-    settings: {
-      limit?: number;
-      offset?: number;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
-  ): void;
+  beforeFind?(meta: EntityMetadata, operation: FindOperation, query: ParsedFindQuery, settings: FindSettings): void;
 
   /**
    * Called after a find operation has been executed to observe the raw database rows.
@@ -300,19 +289,7 @@ export class PluginManager implements Required<PluginMethods> {
   afterQuery(query: ParsedReadQuery, rows: RowData): void {}
   beforeExecute(query: ParsedExecuteQuery): void {}
   beforeSetField(entity: Entity, field: string, newValue: any): void {}
-  beforeFind(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    query: ParsedFindQuery,
-    settings: {
-      limit?: number;
-      offset?: number;
-      allowMultipleLeftJoins?: boolean;
-      optimizeJoinsToExists?: boolean;
-      pruneJoins?: boolean;
-      keepAliases?: string[];
-    },
-  ): void {}
+  beforeFind(meta: EntityMetadata, operation: FindOperation, query: ParsedFindQuery, settings: FindSettings): void {}
   afterFind(meta: EntityMetadata, operation: FindOperation, rows: RowData) {}
   beforeValidate(entities: readonly Entity[]): Promise<void> | void {}
   afterValidate(entities: readonly Entity[]): Promise<void> | void {}

@@ -1,4 +1,9 @@
-import { joinDependencies, pruneUnusedJoins, selectReferencesAlias } from "src/queries/find/QueryParser.pruning.ts";
+import {
+  collectGroupByAliases,
+  collectSelectAliases,
+  joinDependencies,
+  pruneUnusedJoins,
+} from "src/queries/find/QueryParser.pruning.ts";
 import {
   type JoinTable,
   type ParsedFindQuery,
@@ -58,7 +63,12 @@ export function optimizeCollectionJoins(
     // but let the outer query decide final pruning so it can keep the lateral alias itself.
     if (table.join === "lateral") optimizeCollectionJoins(table.query, { ...opts, pruneJoins: false });
   }
-  if (optimizeJoinsToExists) rewriteCollectionJoins(query, keepAliases);
+  // Scan `query.selects` once when pruning will also need it; lateral subqueries pass `pruneJoins: false`
+  // and skip the scan unless `rewriteCollectionJoins` finds collection roots. `rewriteCollectionJoins`
+  // and `maybeAddIdNotNulls` never edit `query.selects` or remove a selected table, so `pruneUnusedJoins`
+  // can reuse the same set.
+  const selectAliases = pruneJoins ? collectSelectAliases(query) : undefined;
+  if (optimizeJoinsToExists) rewriteCollectionJoins(query, keepAliases, selectAliases);
 
   // I.e. collection LEFT JOINs now fall into three buckets:
   // 1. local real filters, like `{ books: { title: "b1" } }`, were rewritten to EXISTS above;
@@ -82,7 +92,7 @@ export function optimizeCollectionJoins(
   }
   if (pruneJoins) {
     // I.e. remove logical collection joins that were replaced by EXISTS and any joins only needed before plugin edits.
-    pruneUnusedJoins(query, keepAliases);
+    pruneUnusedJoins(query, keepAliases, { selectAliases });
   }
 }
 
@@ -91,11 +101,23 @@ export function optimizeCollectionJoins(
  *
  * I.e. for `authors a -> books b -> book_reviews br`, `b` is the collection root and `br` is part of its subtree.
  */
-function rewriteCollectionJoins(query: ParsedFindQuery, keepAliases: string[] = []): void {
+function rewriteCollectionJoins(
+  query: ParsedFindQuery,
+  keepAliases: string[] = [],
+  selectAliases?: ReadonlySet<string>,
+): void {
   const roots = getCollectionRoots(query);
-  if (query.condition) rewriteSiblingOrExpression(query, query.condition, roots, keepAliases);
+  if (roots.length === 0) return;
+  // Compute `requiredAliases` once. `rewriteSiblingOrExpression` and the loop below never change
+  // `selects`, `orderBys`, or `groupBys`, and only remove tables outside `requiredAliases`.
+  const requiredAliases = queryRequiredAliasesOutsideConditions(
+    query,
+    keepAliases,
+    selectAliases ?? collectSelectAliases(query),
+  );
+  if (query.condition) rewriteSiblingOrExpression(query, query.condition, roots, requiredAliases);
   for (const root of roots) {
-    if (queryReferencesAliasesOutsideConditions(query, root.aliases, keepAliases)) continue;
+    if (hasAnyAlias(requiredAliases, root.aliases)) continue;
     if (conditionHasCrossScopeReference(query.condition, root.aliases)) continue;
     // I.e. move `b.title = 'x'` and `(br.rating = 5 OR br.rating = 4)`, but not `b.title = 'x' OR a.first_name = 'x'`.
     const moved = query.condition ? removeLocallyScopedConditions(query.condition, root.aliases) : [];
@@ -117,12 +139,12 @@ function rewriteSiblingOrExpression(
   query: ParsedFindQuery,
   condition: ParsedExpressionCondition,
   roots: CollectionRoot[],
-  keepAliases: string[],
+  requiredAliases: ReadonlySet<string>,
 ): void {
   if (condition.kind !== "exp") return;
-  if (condition.op === "or" && rewriteSiblingOrExpressionChildren(query, condition, roots, keepAliases)) return;
+  if (condition.op === "or" && rewriteSiblingOrExpressionChildren(query, condition, roots, requiredAliases)) return;
   if (condition.op === "and") {
-    for (const child of condition.conditions) rewriteSiblingOrExpression(query, child, roots, keepAliases);
+    for (const child of condition.conditions) rewriteSiblingOrExpression(query, child, roots, requiredAliases);
   }
 }
 
@@ -131,7 +153,7 @@ function rewriteSiblingOrExpressionChildren(
   query: ParsedFindQuery,
   exp: ParsedExpressionFilter,
   roots: CollectionRoot[],
-  keepAliases: string[],
+  requiredAliases: ReadonlySet<string>,
 ): boolean {
   const matches: { collectionRoot: CollectionRoot; condition: ParsedExpressionCondition }[] = [];
   const usedAliases = new Set<string>();
@@ -163,7 +185,7 @@ function rewriteSiblingOrExpressionChildren(
   if (
     (matches.length === exp.conditions.length && usedRoots.size < 2 && !hasAntiJoinBranch) ||
     conditionReferencesAliasesOutside(query.condition, exp, usedAliases) ||
-    queryReferencesAliasesOutsideConditions(query, usedAliases, keepAliases)
+    hasAnyAlias(requiredAliases, usedAliases)
   ) {
     return false;
   }
@@ -348,42 +370,20 @@ function conditionReferencesAliasesOutside(
   return conditionReferencesAnyAlias(condition, aliases);
 }
 
-/** Returns true when selected/ordered aliases would force these joins to remain in the outer query. */
-function queryReferencesAliasesOutsideConditions(
-  query: ParsedFindQuery,
-  aliases: Set<string>,
-  keepAliases: string[],
-): boolean {
-  const requiredAliases = queryRequiredAliasesOutsideConditions(query, keepAliases);
-  // I.e. if `array_agg(br.rating)` requires `br`, then `b` is required too because `br` joins through `b`; don't
-  // move `b` under EXISTS just because the select references only its child alias directly.
-  return hasAnyAlias(requiredAliases, aliases);
-}
-
 /**
  * Returns aliases needed by SELECT/GROUP/ORDER plus their join dependencies.
  *
  * I.e. `array_agg(br.rating)` requires `br`, and then `br` requires `b` because it joins through `b`.
  */
-function queryRequiredAliasesOutsideConditions(query: ParsedFindQuery, keepAliases: string[]): Set<string> {
-  const required = new Set<string>();
+function queryRequiredAliasesOutsideConditions(
+  query: ParsedFindQuery,
+  keepAliases: string[],
+  selectAliases: ReadonlySet<string>,
+): Set<string> {
+  const required = new Set<string>(selectAliases);
   for (const alias of keepAliases) required.add(alias);
   for (const orderBy of query.orderBys) required.add(orderBy.alias);
-  for (const groupBy of query.groupBys ?? []) {
-    if ("expression" in groupBy) {
-      addSelectAliases(query, required, groupBy.expression);
-    } else {
-      required.add(groupBy.alias);
-    }
-  }
-  for (const select of query.selects) {
-    if (typeof select === "string") {
-      addSelectAliases(query, required, select);
-    } else if ("aliases" in select) {
-      for (const alias of select.aliases) required.add(alias);
-      addSelectAliases(query, required, select.sql);
-    }
-  }
+  collectGroupByAliases(query, required);
 
   const todo = [...required];
   while (todo.length > 0) {
@@ -398,13 +398,6 @@ function queryRequiredAliasesOutsideConditions(query: ParsedFindQuery, keepAlias
     }
   }
   return required;
-}
-
-/** Adds aliases referenced by raw select SQL, i.e. `array_agg(br.rating)` requires `br`. */
-function addSelectAliases(query: ParsedFindQuery, required: Set<string>, select: string): void {
-  for (const table of query.tables) {
-    if (selectReferencesAlias(select, table.alias)) required.add(table.alias);
-  }
 }
 
 /** Returns true when a condition references this subtree and another scope, i.e. `b.title = 'x' OR c.text = 'x'`. */
@@ -436,8 +429,11 @@ function joinReferencesAnyAlias(table: JoinTable, aliases: Set<string>): boolean
 }
 
 /** Returns true when two alias sets overlap. */
-function hasAnyAlias(found: Set<string>, aliases: Set<string>): boolean {
-  return [...found].some((alias) => aliases.has(alias));
+function hasAnyAlias(found: ReadonlySet<string>, aliases: ReadonlySet<string>): boolean {
+  for (const alias of found) {
+    if (aliases.has(alias)) return true;
+  }
+  return false;
 }
 
 /** Returns true for collection anti-joins, i.e. `b.id IS NULL` or m2m target `t.id IS NULL` for root `att`. */

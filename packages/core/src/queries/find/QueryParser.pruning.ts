@@ -2,6 +2,8 @@ import { type JoinTable, type ParsedFindQuery, parseAlias } from "src/queries/fi
 import { deepFindConditions } from "src/queries/parsedConditions.ts";
 import { assertNever } from "src/utils.ts";
 
+const emptyCteSet: ReadonlySet<string> = new Set();
+
 /**
  * Removes unused joins and their optional conditions from the query in place.
  *
@@ -12,16 +14,22 @@ import { assertNever } from "src/utils.ts";
  *
  * @param parsed The query to mutate.
  * @param keepAliases Aliases to retain even when the query has no explicit reference to them.
- * @param inheritedCtes CTE names visible from enclosing queries. Combined with local CTE names
- * so FK substitution cannot bypass a CTE that shadows otherTable in a nested query.
+ * @param opts Optional precomputed context: `inheritedCtes` are CTE names visible from enclosing
+ * queries (combined with local CTEs so FK substitution cannot bypass a CTE shadowing `otherTable`),
+ * and `selectAliases` is a set from `collectSelectAliases` when the caller already scanned
+ * `parsed.selects` without changing it afterward.
  */
 export function pruneUnusedJoins(
   parsed: ParsedFindQuery,
   keepAliases: string[],
-  inheritedCtes: ReadonlySet<string> = new Set(),
+  opts: { inheritedCtes?: ReadonlySet<string>; selectAliases?: ReadonlySet<string> } = {},
 ): void {
-  const visibleCtes = new Set([...inheritedCtes, ...(parsed.ctes ?? []).map((cte) => cte.alias)]);
-  pruneIdOnlyJoins(parsed, keepAliases, visibleCtes);
+  const { inheritedCtes, selectAliases = collectSelectAliases(parsed) } = opts;
+  const visibleCtes =
+    inheritedCtes?.size || parsed.ctes?.length
+      ? new Set([...(inheritedCtes ?? emptyCteSet), ...(parsed.ctes ?? []).map((cte) => cte.alias)])
+      : emptyCteSet;
+  pruneIdOnlyJoins(parsed, keepAliases, visibleCtes, selectAliases);
   const dt = new DependencyTracker();
 
   // First setup the alias -> alias dependencies...
@@ -45,22 +53,11 @@ export function pruneUnusedJoins(
   }
 
   // Mark all terminal usages
-  parsed.selects.forEach((s) => {
-    if (typeof s === "string") {
-      markSelectAliases(dt, parsed, s);
-    } else if ("aliases" in s) {
-      for (const a of s.aliases) dt.markRequired(a);
-      markSelectAliases(dt, parsed, s.sql);
-    }
-  });
+  for (const alias of selectAliases) dt.markRequired(alias);
   parsed.orderBys.forEach((o) => dt.markRequired(o.alias));
-  parsed.groupBys?.forEach((g) => {
-    if ("expression" in g) {
-      markSelectAliases(dt, parsed, g.expression);
-    } else {
-      dt.markRequired(g.alias);
-    }
-  });
+  if (parsed.groupBys?.length) {
+    for (const alias of collectGroupByAliases(parsed)) dt.markRequired(alias);
+  }
   keepAliases.forEach((a) => dt.markRequired(a));
   // Look recursively into CTE & lateral join conditions
   const todo2 = [{ query: parsed, filterPruneable: true }];
@@ -117,20 +114,25 @@ export function pruneUnusedJoins(
  * When an author has no join-table row, both `t.id` and `att.tag_id` are NULL,
  * so the replacement also preserves conditions that accept missing memberships.
  */
-function pruneIdOnlyJoins(query: ParsedFindQuery, keepAliases: string[], visibleCtes: ReadonlySet<string>): void {
+function pruneIdOnlyJoins(
+  query: ParsedFindQuery,
+  keepAliases: string[],
+  visibleCtes: ReadonlySet<string>,
+  selectAliases: ReadonlySet<string>,
+): void {
   const conditions = deepFindConditions(query.condition, false);
   // Each subquery needs the full pruning pass: substituting `t.id` with `att.tag_id` alone
   // leaves the unused `tags t` join in its FROM list. The enclosing query's dependency tracker
   // cannot remove joins from a subquery, so recurse through pruneUnusedJoins, not just this helper.
   for (const condition of conditions) {
-    if (condition.kind === "exists") pruneUnusedJoins(condition.subquery, [], visibleCtes);
+    if (condition.kind === "exists") pruneUnusedJoins(condition.subquery, [], { inheritedCtes: visibleCtes });
   }
   for (const table of query.tables) {
-    if (table.join === "lateral") pruneUnusedJoins(table.query, [], visibleCtes);
+    if (table.join === "lateral") pruneUnusedJoins(table.query, [], { inheritedCtes: visibleCtes });
     // A join's ON condition can hold its own EXISTS subqueries.
     if ((table.join === "inner" || table.join === "outer") && table.condition) {
       for (const condition of deepFindConditions(table.condition, false)) {
-        if (condition.kind === "exists") pruneUnusedJoins(condition.subquery, [], visibleCtes);
+        if (condition.kind === "exists") pruneUnusedJoins(condition.subquery, [], { inheritedCtes: visibleCtes });
       }
     }
   }
@@ -170,13 +172,7 @@ function pruneIdOnlyJoins(query: ParsedFindQuery, keepAliases: string[], visible
     }
 
     // A projection reads the otherTable row; rewriting only its conditions would not remove the lookup.
-    if (
-      query.selects.some((s) =>
-        typeof s === "string"
-          ? selectReferencesAlias(s, alias)
-          : s.aliases.includes(alias) || selectReferencesAlias(s.sql, alias),
-      )
-    ) {
+    if (selectAliases.has(alias)) {
       continue;
     }
 
@@ -237,62 +233,111 @@ export function joinDependencies(t: JoinTable): string[] {
   return aliases.filter((alias) => alias !== t.alias);
 }
 
-/** Marks aliases used by select strings, including generated CTI expressions like `COALESCE(st0.col, st1.col)`. */
-function markSelectAliases(dt: DependencyTracker, parsed: ParsedFindQuery, select: string): void {
-  for (const table of parsed.tables) {
-    if (selectReferencesAlias(select, table.alias)) {
-      dt.markRequired(table.alias);
+/**
+ * Returns every table alias from `query.selects`, including aliases inside CTI expressions
+ * and raw plugin selects.
+ *
+ * Includes explicit `select.aliases` metadata and also scans the SQL text. String selects
+ * (such as `COALESCE(p_s0.col, p_s1.col)`) have no metadata, and plugin selects may leave
+ * `aliases` empty.
+ */
+export function collectSelectAliases(query: ParsedFindQuery): Set<string> {
+  const sqlExpressions: string[] = [];
+  const found = new Set<string>();
+  for (const select of query.selects) {
+    if (typeof select === "string") {
+      sqlExpressions.push(select);
+    } else {
+      for (const alias of select.aliases) found.add(alias);
+      sqlExpressions.push(select.sql);
     }
   }
-}
-
-/** Returns true if a raw select expression references `alias.column` or the whole-row `alias`. */
-export function selectReferencesAlias(select: string, alias: string): boolean {
-  // Most selects are simple `a.*`, but CTI adds expressions like
-  // `COALESCE(p_s0.shared_column, p_s1.shared_column) as shared_column`.
-  // Those expressions must keep the subtype joins, but `parseAlias` only sees
-  // the leading function name. Instead of parsing SQL, scan for the only alias
-  // forms Joist generates in selects: `alias.column`, `"alias".column`, and whole-row aliases.
-  return (
-    selectReferencesCandidate(select, `${alias}.`) ||
-    selectReferencesCandidate(select, `"${alias}".`) ||
-    selectReferencesCandidate(select, alias) ||
-    selectReferencesCandidate(select, `"${alias}"`)
-  );
+  return collectSqlAliases(sqlExpressions, query.tables, found);
 }
 
 /**
- * Returns true when `candidate` is present at a SQL identifier boundary.
- *
- * Scans the select string for literal candidate matches, then verifies the characters before/after the match are not
- * part of a larger identifier or dotted path. I.e. `row_to_json("ap")` matches, but `foo_"ap"` and `foo.ap` do not.
+ * Returns every table alias from `query.groupBys`, combining column group-bys with
+ * aliases scanned out of raw `groupBy.expression` strings.
  */
-function selectReferencesCandidate(select: string, candidate: string): boolean {
-  let index = select.indexOf(candidate);
-  const quoted = candidate.startsWith('"');
-  while (index !== -1) {
-    // Each loop inspects one literal occurrence of `candidate`, then either accepts it as a real alias reference or
-    // advances to the next occurrence if the surrounding characters show it is part of a larger token.
-    // Avoid treating `foo.a.id` as a reference to `a`; Joist-generated aliases
-    // appear at the start of an expression or after punctuation/whitespace.
-    const previous = select[index - 1];
-    const next = select[index + candidate.length];
-    if (
-      (index === 0 || (previous !== "." && !isSqlIdentifierChar(previous))) &&
-      !isSqlIdentifierChar(next) &&
-      (quoted || (previous !== '"' && next !== '"'))
-    ) {
-      return true;
+export function collectGroupByAliases(query: ParsedFindQuery, found: Set<string> = new Set()): Set<string> {
+  if (!query.groupBys?.length) return found;
+  const expressions: string[] = [];
+  for (const groupBy of query.groupBys) {
+    if ("expression" in groupBy) {
+      expressions.push(groupBy.expression);
+    } else {
+      found.add(groupBy.alias);
     }
-    // Continue scanning after the current occurrence; `indexOf` returns -1 once there are no more candidates.
-    index = select.indexOf(candidate, index + candidate.length);
   }
-  return false;
+  return collectSqlAliases(expressions, query.tables, found);
 }
 
-/** Returns true for characters that can be part of an unquoted SQL identifier. */
-function isSqlIdentifierChar(char: string | undefined): boolean {
-  return char !== undefined && /[A-Za-z0-9_]/.test(char);
+/**
+ * Scans `sqlExpressions` and adds each matching alias from `tables` into `found`.
+ *
+ * Matches `alias.col`, `"alias".col`, and whole-row `alias` or `"alias"` (such as
+ * `row_to_json("ap")`) without running a full SQL parser.
+ */
+export function collectSqlAliases(
+  sqlExpressions: readonly string[],
+  tables: readonly { alias: string }[],
+  found: Set<string> = new Set(),
+): Set<string> {
+  if (sqlExpressions.length === 0 || tables.length === 0) return found;
+
+  // Skip aliases already in `found` (such as explicit `select.aliases` metadata) and remove each alias
+  // as it matches so the loops stop as soon as every alias has been seen.
+  const unfound = new Set<string>();
+  for (let i = 0; i < tables.length; i++) {
+    const alias = tables[i].alias;
+    if (alias.length > 0 && !found.has(alias)) unfound.add(alias);
+  }
+
+  for (let s = 0; s < sqlExpressions.length && unfound.size > 0; s++) {
+    const sql = sqlExpressions[s];
+    const len = sql.length;
+    let i = 0;
+    while (i < len && unfound.size > 0) {
+      const ch = sql.charCodeAt(i);
+      let token: string | undefined;
+      if (ch === 34) {
+        // Handle a quoted identifier (`34` is `"`, `46` is `.`), i.e. `"alias"` or `"alias".col`.
+        // Reject `"a"` after `.` or next to an identifier char so `foo."a".id`, `foo_"a".id`,
+        // and `"a"_foo` do not match `a`. Require a closing quote (`end < len`).
+        const prev = i > 0 ? sql.charCodeAt(i - 1) : 0;
+        const start = i + 1;
+        let end = start;
+        while (end < len && sql.charCodeAt(end) !== 34) end++;
+        if (end < len && end > start && prev !== 46 && !isSqlIdentifierCharCode(prev)) {
+          const next = end + 1 < len ? sql.charCodeAt(end + 1) : 0;
+          if (!isSqlIdentifierCharCode(next)) token = sql.slice(start, end);
+        }
+        i = end + 1;
+      } else if (isSqlIdentifierCharCode(ch)) {
+        // Handle an unquoted identifier, i.e. `alias.col` or whole-row `alias`.
+        // Reject column names after `.` (such as `foo.a`) and tokens next to `"` (such as `a"foo"` or `"foo"a`).
+        const prev = i > 0 ? sql.charCodeAt(i - 1) : 0;
+        const start = i;
+        i++;
+        while (i < len && isSqlIdentifierCharCode(sql.charCodeAt(i))) i++;
+        if (prev !== 46 && prev !== 34) {
+          const next = i < len ? sql.charCodeAt(i) : 0;
+          if (next !== 34) token = sql.slice(start, i);
+        }
+      } else {
+        i++;
+      }
+      if (token !== undefined && unfound.delete(token)) {
+        found.add(token);
+      }
+    }
+  }
+  return found;
+}
+
+/** Returns true for ASCII character codes that can appear in an unquoted SQL identifier (`[A-Za-z0-9_]`). */
+function isSqlIdentifierCharCode(ch: number): boolean {
+  return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 95;
 }
 
 /** Track join dependencies for `pruneUnusedJoins`. */
@@ -305,15 +350,19 @@ class DependencyTracker {
   }
 
   markRequired(alias: string): void {
-    const marked = new Set<string>();
+    if (this.required.has(alias)) return;
     const todo = [alias];
     while (todo.length > 0) {
-      const alias = todo.pop()!;
-      if (!marked.has(alias)) {
-        marked.add(alias);
-        todo.push(...(this.nodes.get(alias) || []));
+      const current = todo.pop()!;
+      if (!this.required.has(current)) {
+        this.required.add(current);
+        const deps = this.nodes.get(current);
+        if (deps) {
+          for (let i = 0; i < deps.length; i++) {
+            if (!this.required.has(deps[i])) todo.push(deps[i]);
+          }
+        }
       }
     }
-    this.required = new Set([...this.required, ...marked]);
   }
 }

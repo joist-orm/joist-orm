@@ -1,6 +1,7 @@
 import { recursiveChildrenBatchLoader } from "src/batchloaders/recursiveChildrenBatchLoader.ts";
 import { recursiveM2mBatchLoader } from "src/batchloaders/recursiveM2mBatchLoader.ts";
 import { recursiveParentsBatchLoader } from "src/batchloaders/recursiveParentsBatchLoader.ts";
+import type { Cacheable } from "src/CacheManager.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import {
@@ -21,7 +22,6 @@ import {
   isOneToOneReference,
   isReference,
 } from "src/index.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type ReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
@@ -83,10 +83,10 @@ export function hasRecursiveM2m<T extends Entity, U extends Entity>(
  *
  * We could probably move some of this into AbstractRelationImpl?
  */
-abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entity> extends AbstractRelationImpl<
-  T,
-  U[]
-> {
+abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entity>
+  extends AbstractRelationImpl<T, U[]>
+  implements Cacheable
+{
   abstract fieldName: string;
   protected loaded = false;
   #get: U[] | undefined;
@@ -135,7 +135,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     if (this.loaded) return true;
     // Only cache true. Loading the last missing mentor can complete the path without changing a field.
     if (!this.isGraphLoaded()) return false;
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     this.loaded = true;
     return true;
   }
@@ -144,7 +144,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
    * Clears the cached members and loaded flag because changing any ancestor or descendant
    * can change both the collection's membership and which relations we need to load.
    */
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.loaded = false;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
@@ -156,7 +156,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     // Both getters share the traversal result. Plugins check visibility on each read.
     if (!this.#getWithDeleted) {
       this.#getWithDeleted = Object.freeze(this.doGet()) as U[];
-      getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+      getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     }
     if (withDeleted) return this.#getWithDeleted;
     return (this.#get ??= Object.freeze(
@@ -170,7 +170,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
 export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
   extends AbstractRecursiveCollectionImpl<T, U>
-  implements ReadOnlyCollection<T, U>, IsLoadedCachable
+  implements ReadOnlyCollection<T, U>
 {
   readonly #fieldName: keyof T & string;
   readonly #m2oName: keyof T & string;
@@ -189,7 +189,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
       if (opts.forceReload) {
-        this.resetIsLoaded();
+        this.resetCache();
       }
       // If we have `[grandchild, newlyCreatedParent, existingGrandparent, ...more...]`, skip up to the
       // `existingGrandparent`, because if we `.load(entity)` (i.e. where we are the `grandchild`) then
@@ -280,7 +280,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
 
 export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
   extends AbstractRecursiveCollectionImpl<T, U>
-  implements ReadOnlyCollection<T, U>, IsLoadedCachable
+  implements ReadOnlyCollection<T, U>
 {
   readonly #fieldName: keyof T & string;
   readonly #o2mName: keyof T & string;
@@ -299,7 +299,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
       if (opts.forceReload) {
-        this.resetIsLoaded();
+        this.resetCache();
       }
       if (!this.entity.isNewEntity) {
         await (this.#loadPromise ??= recursiveChildrenBatchLoader(this.entity.em, this)
@@ -393,7 +393,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
 
 export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
   extends AbstractRecursiveCollectionImpl<T, U>
-  implements ReadOnlyCollection<T, U>, IsLoadedCachable
+  implements ReadOnlyCollection<T, U>
 {
   readonly #fieldName: keyof T & string;
   readonly #m2mName: keyof T & string;
@@ -412,7 +412,7 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
       if (opts.forceReload) {
-        this.resetIsLoaded();
+        this.resetCache();
       }
       if (!this.entity.isNewEntity) {
         await (this.#loadPromise ??= recursiveM2mBatchLoader(this.entity.em, this)

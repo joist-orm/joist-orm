@@ -10,6 +10,7 @@ import { populateBatchLoader, type populateOperation } from "src/batchloaders/po
 import { type recursiveChildrenOperation } from "src/batchloaders/recursiveChildrenBatchLoader.ts";
 import { type recursiveM2mOperation } from "src/batchloaders/recursiveM2mBatchLoader.ts";
 import { type recursiveParentsOperation } from "src/batchloaders/recursiveParentsBatchLoader.ts";
+import { CacheManager } from "src/CacheManager.ts";
 import { assertClientId, clientIdTag, isClientId } from "src/clientIds.ts";
 import { type ReactiveRule, constraintNameToValidationError } from "src/config.ts";
 import { getConstructorFromTag, getMetadataForType } from "src/configure.ts";
@@ -94,7 +95,6 @@ import {
 } from "src/index.ts";
 import { IndexManager } from "src/IndexManager.ts";
 import { isDeleted, stateOf } from "src/InstanceData.ts";
-import { IsLoadedCache } from "src/loading/IsLoadedCache.ts";
 import {
   type LoadHint,
   type Loaded,
@@ -396,7 +396,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   readonly #preloader: PreloadPlugin | undefined;
   #fieldLogger: FieldLogger = noopFieldLogger;
   #metrics: EntityMetrics | undefined;
-  #isLoadedCache = new IsLoadedCache();
+  #cacheManager = new CacheManager();
   #merging: Set<EntityW> | undefined;
   /** Track `a#1`, `a#2`, etc indexes for `em.create`-d entities. */
   #createCounter: Map<string, number> | undefined = undefined;
@@ -492,7 +492,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       hooks: this.#hooks,
       rm: this.#rm,
       indexManager: this.#indexManager,
-      isLoadedCache: this.#isLoadedCache,
+      cacheManager: this.#cacheManager,
       pluginManager,
 
       markMaybePending(entity: EntityW): void {
@@ -2801,7 +2801,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
         // First swap out the old row with the new row
         const instanceData = getInstanceData(entity);
-        this.#isLoadedCache.resetOnUntrackedChange();
+        this.#cacheManager.invalidateAll();
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
         rowData.retain?.(i);
@@ -3395,7 +3395,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     // Even without a load hint, importing a book changes what a custom collection can find in em.entities.
-    this.#isLoadedCache.resetOnUntrackedChange();
+    this.#cacheManager.invalidateAll();
     return result as any;
   }
 
@@ -3597,7 +3597,7 @@ export interface EntityManagerInternalApi {
   isMerging: (entity: Entity) => boolean;
   get fieldLogger(): FieldLogger;
   readonly metrics: EntityMetrics | undefined;
-  get isLoadedCache(): IsLoadedCache;
+  get cacheManager(): CacheManager;
   pluginManager: PluginManager;
   clearDataloaders(): void;
   clearPreloadedRelations(): void;

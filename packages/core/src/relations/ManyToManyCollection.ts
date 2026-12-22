@@ -1,4 +1,5 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
+import type { Cacheable } from "src/CacheManager.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
@@ -40,7 +41,7 @@ export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<
 
 export class ManyToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements Collection<T, U>
+  implements Collection<T, U>, Cacheable
 {
   readonly #field: ManyToManyField;
   #loadPromise: any;
@@ -133,13 +134,13 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   add(other: U, percolated = false): void {
     ensureNotDeleted(this.entity);
     this.#state = this.#state.add(other, percolated);
-    this.resetIsLoaded();
+    this.resetCache();
   }
 
   remove(other: U, percolated = false): void {
     ensureNotDeleted(this.entity, "pending");
     this.#state = this.#state.remove(other, percolated);
-    this.resetIsLoaded();
+    this.resetCache();
   }
 
   get isLoaded(): boolean {
@@ -147,7 +148,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   /** Clear both snapshots without unloading the collection. A member can be deleted or restored without changing join rows. */
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -188,7 +189,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     if (cached) return cached;
 
     const entities = this.#state.doGet();
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
     if (withDeleted) {
       // The state mutates its array in place, so freeze a separate snapshot.
       this.#getWithDeleted = Object.freeze([...entities]) as U[];
@@ -209,7 +210,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   set(values: readonly U[]): void {
     ensureNotDeleted(this.entity);
     this.#state = this.#state.set(values);
-    this.resetIsLoaded();
+    this.resetCache();
   }
 
   removeAll(): void {
@@ -224,7 +225,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   setFromOpts(others: U[]): void {
     this.#state = new LoadedState<T, U>(this, [], false);
-    this.resetIsLoaded();
+    this.resetCache();
     others.forEach((o) => this.add(o));
   }
 
@@ -245,7 +246,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     });
     if (this.#state instanceof LoadedState) {
       this.#state.setLoaded([]);
-      this.resetIsLoaded();
+      this.resetCache();
     }
   }
 

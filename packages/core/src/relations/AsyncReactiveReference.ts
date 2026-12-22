@@ -108,8 +108,8 @@ export class AsyncReactiveReferenceImpl<
     this.#fn = fn;
   }
 
-  override resetIsLoaded(): void {
-    super.resetIsLoaded();
+  override resetCache(): void {
+    super.resetCache();
     this.#isRecalced = false;
   }
 

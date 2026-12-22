@@ -1,7 +1,7 @@
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 
-type Preloadable = { entity: Entity; fieldName: string; isLoaded: boolean };
+type Preloadable = { entity: Entity; fieldName: string; isLoaded: boolean; hasBeenSet?: boolean };
 
 /** Returns whether the relation can use preloaded data instead of querying the database. */
 export function isPreloaded(relation: Preloadable): boolean {
@@ -15,7 +15,7 @@ export function isPreloaded(relation: Preloadable): boolean {
 export function getPreloadedForLoad<U>(relation: Preloadable): U[] | undefined {
   const values = lookup<U>(relation);
   // Replacing a loaded relation can change the members of a cached custom or recursive collection.
-  if (values) getEmInternalApi(relation.entity.em).isLoadedCache.resetOnForceReload(relation);
+  if (values) getEmInternalApi(relation.entity.em).cacheManager.invalidateForceReload(relation);
   return values;
 }
 

@@ -1,7 +1,7 @@
+import type { Cacheable, ReactiveCacheable } from "src/CacheManager.ts";
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { type LoadHint, type Loaded, isLoaded } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
@@ -66,7 +66,9 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 }
 
 /** Loads dependencies and caches `.get` values for `hasProperty` and `hasReactiveProperty`. */
-export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
+export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V>
+  implements Property<T, V>, Cacheable
+{
   #loaded = false;
   #isCheckingLoaded = false;
   #loadPromise: Promise<V> | undefined;
@@ -84,7 +86,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
 
   abstract get loadHint(): H;
 
-  /** Registers this property so `IsLoadedCache` clears `#loaded` and `#value` when entity data changes. */
+  /** Registers this property so `CacheManager` clears `#loaded` and `#value` when entity data changes. */
   protected abstract registerCache(): void;
 
   load(): Promise<V> {
@@ -102,7 +104,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
    * the value only when reading `.get`.
    */
   async loadDependencies(forceReload?: boolean): Promise<void> {
-    if (forceReload) this.resetIsLoaded();
+    if (forceReload) this.resetCache();
     await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload });
     // Clear `#value` in case `.get` cached a result while `populate` ran, so the next read uses fresh data.
     this.#value = notCached;
@@ -112,8 +114,8 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   get get(): V {
     if (this.#value !== notCached) return this.#value;
     const value = this.#fn(this.entity as Loaded<T, H>);
-    // A caller can read `.get` directly before `#markLoaded` registers this property in `IsLoadedCache`.
-    // Register it now so `IsLoadedCache` clears `#value` when entity data changes. When `#loaded` is true,
+    // A caller can read `.get` directly before `#markLoaded` registers this property in `CacheManager`.
+    // Register it now so `CacheManager` clears `#value` when entity data changes. When `#loaded` is true,
     // `#markLoaded` already registered it.
     if (!this.#loaded) this.registerCache();
     this.#value = value;
@@ -128,7 +130,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     this.#isCheckingLoaded = true;
     try {
       const loaded = isLoaded(this.entity, this.loadHint);
-      // Only cache `true`. If a caller loads missing dependencies directly, `IsLoadedCache` does not run
+      // Only cache `true`. If a caller loads missing dependencies directly, `CacheManager` does not run
       // and cannot clear a cached `false`.
       if (loaded) this.#markLoaded();
       return loaded;
@@ -137,7 +139,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     }
   }
 
-  resetIsLoaded(): void {
+  resetCache(): void {
     this.#loaded = false;
     this.#value = notCached;
   }
@@ -169,14 +171,14 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> extends Ba
   }
 
   protected registerCache(): void {
-    getEmInternalApi(this.entity.em).isLoadedCache.addNaive(this);
+    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
   }
 }
 
 /** Implements `hasReactiveProperty` and clears its cache only when a field in its reactive hint changes. */
 export class ReactivePropertyImpl<T extends Entity, H extends ReactiveHint<T>, V>
   extends BasePropertyImpl<T, LoadHint<T>, V>
-  implements IsLoadedCachable
+  implements ReactiveCacheable
 {
   readonly reactiveHint: H;
 
@@ -193,8 +195,8 @@ export class ReactivePropertyImpl<T extends Entity, H extends ReactiveHint<T>, V
 
   protected registerCache(): void {
     // `configure.ts` registers `reactiveHint` as a cache reactable,
-    // so `IsLoadedCache` resets this property only when a watched field changes.
-    getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+    // so `CacheManager` resets this property only when a watched field changes.
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
   }
 }
 

@@ -1,7 +1,7 @@
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
-import type { IsLoadedCachable } from "src/loading/IsLoadedCache.ts";
 import { isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
@@ -23,7 +23,7 @@ export function hasReactiveAsyncMethod<T extends Entity, const H extends Reactiv
 }
 
 export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>, A extends unknown[], V>
-  implements AsyncMethod<T, A, V>, IsLoadedCachable
+  implements AsyncMethod<T, A, V>, ReactiveCacheable
 {
   [AsyncMethodM]: undefined;
   private loaded: boolean | undefined;
@@ -48,7 +48,7 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
         await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload: true });
       } finally {
         // Even a failed reload can replace some dependencies. Let the application clear stale results.
-        this.resetIsLoaded();
+        this.resetCache();
       }
     } else if (!this.isLoaded) {
       this.loadPromise ??= this.entity.em.populate(this.entity, this.loadHint);
@@ -83,13 +83,13 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
   get isLoaded(): boolean {
     if (this.loaded === undefined) {
       this.loaded = isLoaded(this.entity, this.loadHint);
-      getEmInternalApi(this.entity.em).isLoadedCache.add(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(this);
     }
     return this.loaded;
   }
 
   /** Clears application state synchronously, before the next calculation or flush. */
-  resetIsLoaded(): void {
+  resetCache(): void {
     // Reloading a dependency can already have notified the application before the method's `finally` runs.
     if (this.loaded === undefined) return;
     this.loaded = undefined;

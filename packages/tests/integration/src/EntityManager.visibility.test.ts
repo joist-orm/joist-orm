@@ -523,7 +523,22 @@ describe("EntityManager.visibility", () => {
     expect(second).toBe(first);
   });
 
-  it("hides a collection member after an edit changes its visibility", async () => {
+  it("reuses the filtered book list when an edit does not invalidate permissions", async () => {
+    // Given an author with one visible book and one hidden book
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Public", author_id: 1 });
+    await insertBook({ title: "secret", author_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(new SecretTitlePlugin());
+    const author = await em.load(Author, "a:1", "books");
+    const visible = author.books.get;
+    // When the author changes her name
+    author.firstName = "Anne";
+    // Then Joist returns the same filtered list
+    expect(author.books.get).toBe(visible);
+  });
+
+  it("hides a newly restricted book even when a later hook reads the list before the edit", async () => {
     // Given a plugin that hides books titled "secret"
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -532,10 +547,45 @@ describe("EntityManager.visibility", () => {
     const author = await em.load(Author, "a:1", "books");
     // And the caller has already seen the book
     expect(author.books.get).toMatchEntity([{ title: "b1" }]);
-    // When the caller retitles the book as secret
+    // And another plugin reads the visible books before Joist assigns the new title
+    em.addPlugin(
+      new (class extends Plugin {
+        beforeSetField(): void {
+          void author.books.get;
+        }
+      })(),
+    );
+    // When the caller changes the title to "secret" and the visibility plugin invalidates permissions
     author.books.get[0].title = "secret";
     // Then the book disappears from the author's books
     expect(author.books.get).toMatchEntity([]);
+  });
+
+  it("rechecks field access when a hook reads a protected field before a policy change takes effect", async () => {
+    // Given an author whose first name is public until she changes her last name
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    em.addPlugin(
+      new (class extends Plugin {
+        beforeGetField(entity: Entity, field: string): void {
+          if (entity instanceof Author && field === "firstName" && entity.lastName === "Smith") {
+            throw new Error("Cannot read firstName");
+          }
+        }
+
+        beforeSetField(entity: Entity, field: string): void {
+          if (!(entity instanceof Author) || field !== "lastName") return;
+          this.invalidatePermissions();
+          // The hook can still read the first name under the old policy.
+          void entity.firstName;
+        }
+      })(),
+    );
+    const author = await em.load(Author, "a:1");
+    // When the author changes her last name
+    author.lastName = "Smith";
+    // Then the caller cannot reuse the hook's approval
+    expect(() => author.firstName).toThrow("Cannot read firstName");
   });
 
   it("hides a collection member after a second plugin denies it", async () => {
@@ -634,6 +684,10 @@ class VisibilityPlugin extends Plugin {
 
 /** Hides books by their title, so a field edit can change what the caller sees. */
 class SecretTitlePlugin extends Plugin {
+  beforeSetField(entity: Entity, field: string): void {
+    if (entity instanceof Book && field === "title") this.invalidatePermissions();
+  }
+
   canViewEntity(entity: Entity): boolean {
     return !(entity instanceof Book) || entity.title !== "secret";
   }

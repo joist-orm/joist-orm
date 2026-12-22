@@ -2,15 +2,23 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { fail } from "src/utils.ts";
 
-/** A relation or property that owns cached state such as an `isLoaded` flag or a sorted array. */
+/** A relation or property that caches state in memory (e.g. an `isLoaded` flag or a frozen `.get` array). */
 export interface Cacheable {
   resetCache(): void;
 }
 
-/** A `Cacheable` whose reactive hint lets `CacheManager` reset it only when a watched field changes. */
+/**
+ * A `Cacheable` target with a schema-wide `cacheSlot`, so `CacheManager` resets it only when a
+ * trigger field for that slot changes.
+ */
 export interface ReactiveCacheable extends Cacheable {
   fieldName: string;
-  /** Assigned by `LazyRelation.create` from `CacheSlots`; optional because `getProperties` creates fake instances before boot finishes. */
+  /**
+   * This target's slot in `CacheManager.#cachesBySlot` (not a trigger list).
+   *
+   * Set by `LazyRelation.create` from `CacheSlots`; optional because `getProperties` creates fake
+   * instances before boot finishes and collections with untrackable `orderBy` lack a slot.
+   */
   cacheSlot?: number;
 }
 
@@ -19,20 +27,30 @@ export interface ReactiveCacheable extends Cacheable {
  *
  * `setField` must invalidate caches synchronously before the next read, when intermediate relations
  * may be unloaded. Unlike `ReactionsManager` (async, **instance-level** at flush), `CacheManager`
- * uses **type-level** slot lists precomputed by `CacheSlots` at boot.
+ * uses **type-level** slot lists precomputed by `CacheSlots` at boot:
  *
- * I.e. if `Publisher.foo` watches book titles and has slot 5, `Book.title.cacheSlots` includes 5.
- * Changing one title resets every registered `Publisher.foo` in this EM without loading the publisher.
- * Targets without known dependencies register for every write instead.
+ * - Each **cache target** (derived field/ref/m2m, reactive property/method, or built-in collection)
+ *   is assigned one schema-wide target slot and registers its live instances in `#cachesBySlot[slot]`.
+ * - Each **trigger field** carries `Field.cacheSlots`: the target slots to reset when it changes.
+ *
+ * I.e. `Publisher.foo` is slot 5 and watches `Book.title`, so `Book.title.cacheSlots` includes 5.
+ * Changing any book's title resets every registered `Publisher.foo` in `#cachesBySlot[5]` without
+ * loading the publisher. Caches without trackable dependencies use `registerAnyWrite` instead.
  */
 export class CacheManager {
-  // Indexed by schema-wide slot; i.e. if `Publisher.foo` is slot 5, `#cachesBySlot[5]` holds `Set { p1.foo, p2.foo }`.
+  // Live instances registered per target slot; i.e. if `Publisher.foo` is slot 5, `#cachesBySlot[5]` holds `Set { p1.foo, p2.foo }`.
   #cachesBySlot: (Set<Cacheable> | undefined)[] = [];
-  // Count of non-empty slots so writes can skip invalidation in O(1).
+  // Count of non-empty target slots so writes can skip invalidation in O(1).
   #activeSlots = 0;
   #anyWriteCaches = new Set<Cacheable>();
 
-  /** Registers `target` so Joist resets its cache when a field in its reactive hint changes. */
+  /**
+   * Registers a cache target under its `cacheSlot` so Joist resets it when a trigger field for that slot changes.
+   *
+   * I.e. `Author.someDerivedField` is slot 10, and we know at boot that changing `Author.firstName`
+   * invalidates slot 10, so by calling `register`, `someDerivedField` is telling us that whenever
+   * `firstName` changes (or any trigger field that invalidates slot 10), to call its `resetCache` method.
+   */
   register(target: ReactiveCacheable): void {
     const slot = target.cacheSlot ?? fail(`Missing cache slot for ${target.fieldName}`);
     const set = (this.#cachesBySlot[slot] ??= new Set());
@@ -90,7 +108,7 @@ export class CacheManager {
     if (this.#activeSlots) this.#reset(union(fields, (field) => field.relationCacheSlots!));
   }
 
-  /** Resets all any-write caches (collections, custom relations, and untracked properties). */
+  /** Resets all any-write caches (custom relations, untracked properties, and collections with untrackable sort keys). */
   invalidateAnyWrite(): void {
     if (!this.#anyWriteCaches.size) return;
     for (const target of this.#anyWriteCaches) target.resetCache();
@@ -119,8 +137,9 @@ export class CacheManager {
 }
 
 /** Returns each slot once per batch. A second reset would clear fresh results from the first callback. */
-function union<T>(items: Iterable<T>, slots: (item: T) => readonly number[]): Set<number> {
+function union<T>(items: Iterable<T>, slots: (item: T) => readonly number[]): number[] {
   const result = new Set<number>();
   for (const item of items) for (const slot of slots(item)) result.add(slot);
-  return result;
+  // Restore collection-first order across fields (see CacheSlots).
+  return [...result].sort((a, b) => a - b);
 }

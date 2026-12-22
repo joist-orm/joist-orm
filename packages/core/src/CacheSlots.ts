@@ -1,41 +1,99 @@
-import { type EntityMetadata, type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type Field, getBaseMeta, getMetadata, getMetadataForField } from "src/EntityMetadata.ts";
 import { getLazyFields } from "src/getProperties.ts";
 import type { ReactiveTarget } from "src/reactivity/reactiveHints.ts";
 
-/** Compiles reactive hints into type-level invalidation lists once, during metadata configuration. */
+/**
+ * Boot-time builder that assigns each cache target a schema-wide slot number and computes the
+ * type-level trigger lists installed on trigger fields (`Field.cacheSlots`, `relationCacheSlots`)
+ * and entity metadata (`deleteCacheSlots`, `overwriteCacheSlots`).
+ */
 export class CacheSlots {
-  // Maps base meta -> field/method name -> schema-wide slot, so subtypes share a slot for inherited caches.
+  // Maps base meta -> target field/method name -> target slot, so subtypes share one slot for inherited caches.
   readonly #slotsByFamily = new Map<EntityMetadata, Map<string, number>>();
 
   /**
-   * Maps each slot back to the `Field` copies in its inheritance family (base + subtypes), so `install`
-   * can follow transitive dependencies (`#familyFieldsBySlot.length` is the next free slot). Reactive
-   * methods have no `Field` and keep an empty array.
+   * Reverse map from a target slot to the derived `Field` copies in its inheritance family (base + subtypes),
+   * used by `install` to expand transitive chains (`#familyFieldsBySlot.length` is the next free slot).
+   * Reactive methods and collection views are leaf targets and keep an empty array.
    *
    * I.e. `#familyFieldsBySlot[2]` holds `Publisher.favoriteAuthor`, `SmallPublisher.favoriteAuthor`, and
-   * `LargePublisher.favoriteAuthor`; looking up each in `#direct` finds downstream caches like
+   * `LargePublisher.favoriteAuthor`; looking up each in `#direct` finds downstream target slots like
    * `Publisher.favoriteAuthorName` (slot 5).
    */
   readonly #familyFieldsBySlot: Field[][] = [];
 
   /**
-   * Maps each input `Field` to the slots it invalidates (direct at first; `install` adds transitive ones).
+   * Maps each trigger `Field` to the target slots it invalidates (direct at first; `install` expands transitive hops).
    *
-   * I.e. if `Publisher.favoriteAuthor` is slot 2 and watches books, `#direct.get(Book.author)` includes 2.
+   * I.e. `Publisher.favoriteAuthor` is slot 2 and watches `{ authors: "books" }` (reversed onto `Author.publisher`
+   * and `Book.author`), so `#direct.get(Book.author)` includes 2.
    */
   readonly #direct = new Map<Field, Set<number>>();
 
-  /** Records at boot which input fields can invalidate the named cache. */
+  /**
+   * Assigns target slots for built-in collections (`o2m`, `m2m`, `m2mEnum`), except `ReactiveManyToMany`
+   * whose `cacheSlot` tracks its reactive hint (its frozen `.get` views stay on `registerAnyWrite`).
+   *
+   * Call before `indexReactiveHint` so collections get the lowest slot numbers; `CacheManager` resets slots
+   * in ascending order so `onInvalidate` callbacks that read a collection (i.e. `author.books.get` after a
+   * soft delete) don't see a stale frozen array.
+   */
+  indexCollections(metas: EntityMetadata[]): void {
+    for (const meta of metas) {
+      for (const field of Object.values(meta.allFields)) {
+        if (field.kind !== "o2m" && field.kind !== "m2m" && field.kind !== "m2mEnum") continue;
+        if (field.kind === "m2m" && field.derived === "async") continue;
+
+        // Inherited collections share their base field's slot so subtypes don't duplicate entries in `cacheSlots`.
+        const owner = getMetadataForField(meta, field.fieldName);
+        if (owner !== meta) {
+          const slot = this.#slotsByFamily.get(getBaseMeta(meta))?.get(field.fieldName);
+          if (slot !== undefined && field.kind !== "o2m") {
+            // Join-row writes on a subtype call `invalidateField` on the subtype's own `allFields` entry.
+            this.#add(field, slot);
+          }
+          continue;
+        }
+
+        if (field.kind === "o2m" && field.orderBy) {
+          const sort = field.otherMetadata().allFields[field.orderBy.field];
+          // Custom getters and synchronous derivations lack reactive hints, so Joist cannot tell
+          // which edits change the sort order. Reset these collections on every write.
+          if (!sort || ("derived" in sort && sort.derived === "sync")) continue;
+        }
+
+        // Collection views are leaf targets: `#getOrCreateSlot` leaves `#familyFieldsBySlot[slot]` empty
+        // (downstream reactive caches already watch the underlying FK/join-row fields via `indexReactiveHint`).
+        const slot = this.#getOrCreateSlot(meta, field.fieldName);
+        // When join rows change (i.e. `book.tags.add(tag)` or `publisher.logoColors.add(Color.Red)`),
+        // `JoinRows` calls `cacheManager.invalidateField(field)` directly on the `m2m`/`m2mEnum` field itself,
+        // so `field.cacheSlots` must include its own `cacheSlot` to reset its frozen array (for `m2mEnum`,
+        // there is no other-side entity field at all). `o2m` fields never run `invalidateField`—they watch the
+        // inverse FK below.
+        if (field.kind !== "o2m") this.#add(field, slot);
+        // Enum codes have no related entity whose fields could change the view.
+        if (field.kind === "m2mEnum") continue;
+
+        // Watch the inverse relation (FK edits / hard deletes), `deletedAt` (soft deletes), and `orderBy`
+        // across `[other, ...other.subTypes]` because `setField` looks up the concrete subtype's `Field` copy.
+        const other = field.otherMetadata();
+        const filtersDeleted = field.softDeletes !== "include" || (field.kind === "m2m" && field.derived);
+        const deletedAt = filtersDeleted && getBaseMeta(other).timestampFields?.deletedAt;
+        for (const type of [other, ...other.subTypes]) {
+          this.#add(type.allFields[field.otherFieldName], slot);
+          if (deletedAt) this.#add(type.allFields[deletedAt], slot);
+          if (field.kind === "o2m" && field.orderBy) this.#add(type.allFields[field.orderBy.field], slot);
+        }
+      }
+    }
+  }
+
+  /** Assigns a target slot for `meta.name` and records which trigger fields invalidate it. */
   indexReactiveHint(meta: EntityMetadata, name: string, targets: readonly ReactiveTarget[]): void {
-    const base = getBaseMeta(meta);
-    let names = this.#slotsByFamily.get(base);
-    if (!names) this.#slotsByFamily.set(base, (names = new Map()));
     // Subtypes share a slot for the same name (see `#familyFieldsBySlot`).
-    const slot = names.get(name) ?? this.#familyFieldsBySlot.length;
-    names.set(name, slot);
-    const familyFields = (this.#familyFieldsBySlot[slot] ??= []);
+    const slot = this.#getOrCreateSlot(meta, name);
     const field = meta.allFields[name];
-    if (field) familyFields.push(field);
+    if (field) this.#familyFieldsBySlot[slot].push(field);
 
     // Include read-only inputs: they don't trigger flush recalcs, but cached in-memory reads still go stale.
     // Add to every subtype's `allFields` copy because `setField` looks up the concrete entity's `Field`.
@@ -47,7 +105,7 @@ export class CacheSlots {
     }
   }
 
-  /** Resolves transitive chains after all hints are indexed, then installs slot lists onto metadata and factories. */
+  /** Expands transitive chains across derived targets, then installs trigger lists onto metadata and factories. */
   install(metas: EntityMetadata[]): void {
     for (const [field, slots] of this.#direct) {
       // Expand transitive dependencies across derived fields so a write resets downstream caches
@@ -60,7 +118,7 @@ export class CacheSlots {
           for (const next of this.#direct.get(familyField) ?? []) slots.add(next);
         }
       }
-      field.cacheSlots = [...slots];
+      field.cacheSlots = sorted(slots);
     }
 
     for (const meta of metas) {
@@ -96,22 +154,46 @@ export class CacheSlots {
           for (const type of [other, ...other.subTypes]) {
             for (const slot of type.allFields[field.otherFieldName]?.cacheSlots ?? []) slots.add(slot);
           }
-          field.relationCacheSlots = [...slots];
+          field.relationCacheSlots = sorted(slots);
         } else if (fk || field.kind === "m2mEnum") {
           field.relationCacheSlots = own;
         }
       }
-      meta.overwriteCacheSlots = [...overwrite];
-      meta.deleteCacheSlots = [...deletion];
+      meta.overwriteCacheSlots = sorted(overwrite);
+      meta.deleteCacheSlots = sorted(deletion);
     }
   }
 
-  /** Records that changes to `input` invalidate `slot`. */
-  #add(input: Field | undefined, slot: number): void {
+  /** Returns the target slot for `name` within `meta`'s inheritance family, allocating one if needed. */
+  #getOrCreateSlot(meta: EntityMetadata, name: string): number {
+    const base = getBaseMeta(meta);
+    let names = this.#slotsByFamily.get(base);
+    if (!names) this.#slotsByFamily.set(base, (names = new Map()));
+    let slot = names.get(name);
+    if (slot === undefined) {
+      slot = this.#familyFieldsBySlot.length;
+      names.set(name, slot);
+      this.#familyFieldsBySlot.push([]);
+    }
+    return slot;
+  }
+
+  /** Records that changes to `trigger` invalidate target `slot`. */
+  #add(trigger: Field | undefined, slot: number): void {
     // Skip subtypes that don't declare this field.
-    if (!input) return;
-    let slots = this.#direct.get(input);
-    if (!slots) this.#direct.set(input, (slots = new Set()));
+    if (!trigger) return;
+    let slots = this.#direct.get(trigger);
+    if (!slots) this.#direct.set(trigger, (slots = new Set()));
     slots.add(slot);
   }
+}
+
+/**
+ * Sorts slots ascending so collections (assigned lowest) reset before reactive `onInvalidate` callbacks.
+ *
+ * Otherwise an `onInvalidate` callback that reads a collection (i.e. `author.books.get` after soft-deleting
+ * a book) would see the stale frozen array before the collection resets.
+ */
+function sorted(slots: Set<number>): number[] {
+  return [...slots].sort((a, b) => a - b);
 }

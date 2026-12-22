@@ -109,8 +109,11 @@ interface PluginMethods {
    * mutation and keep this lookup cheap. Joist skips this hook in trusted context. Relation factories select
    * subclasses at construction, so install this hook before accessing relations.
    *
-   * Collections cache this hook's answers until the next ORM mutation or flush. If an answer can change for
-   * another reason, i.e. the plugin loads a new permission grant, call {@link Plugin.invalidatePermissions}.
+   * Collections can reuse visibility decisions across field edits. If a decision can change, call
+   * {@link Plugin.invalidatePermissions} before the next read. Otherwise a collection can still show
+   * an entity after the caller loses access.
+   *
+   * I.e. if a book's title controls access, invalidate permissions in `beforeSetField` for `Book.title`.
    */
   canViewEntity?(entity: Entity): boolean;
 }
@@ -183,7 +186,7 @@ export class PluginManager implements Required<PluginMethods> {
    * these plugins can compare to zero, and not two `hasHook` lookups.
    */
   fieldReadHooks = 0;
-  /** Increments when plugin answers can change without an ORM mutation, so `VisibleMembersCache` refilters. */
+  /** Tells collections to recheck visibility even when they reuse the same membership array. */
   visibilityVersion = 0;
   constructor(
     public readonly em: EntityManager,
@@ -232,6 +235,16 @@ export class PluginManager implements Required<PluginMethods> {
               return true;
             };
             this.onVisibilityHook();
+          } else if (method === "beforeSetField") {
+            this.beforeSetField = function (entity, field, newValue) {
+              const version = this.visibilityVersion;
+              for (const plugin of this.#pluginsByCallback.beforeSetField!) {
+                plugin.beforeSetField!(entity, field, newValue);
+              }
+              // Joist assigns the new value after these hooks return. If a hook calls `invalidatePermissions()`,
+              // a read before assignment (i.e. in a later plugin) would re-cache approvals against the old value.
+              if (version !== this.visibilityVersion) this.invalidatePermissions();
+            };
           } else if (method === "canReadField") {
             // Like `canViewEntity`, every plugin must grant the read
             this.canReadField = function (entity, field) {

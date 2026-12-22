@@ -1,5 +1,5 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
-import type { Cacheable } from "src/CacheManager.ts";
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import type { ManyToManyLike } from "src/flush/JoinRows.ts";
@@ -41,8 +41,9 @@ export function hasReactiveManyToManyOtherSide<T extends Entity, U extends Entit
 
 export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike, Cacheable
+  implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike, ReactiveCacheable
 {
+  cacheSlot?: number;
   #field: ManyToManyField;
   // Loading state
   #isLoaded: boolean = false;
@@ -175,7 +176,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
       const api = getEmInternalApi(this.entity.em);
       const members = api.joinRows(this).getOthers(this.columnName, this.entity);
       this.#getWithDeleted = Object.freeze(members) as U[];
-      api.cacheManager.registerAnyWrite(this);
+      api.cacheManager.register(this);
     }
     if (withDeleted) return this.#getWithDeleted;
     return (this.#get ??= Object.freeze(

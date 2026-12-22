@@ -121,7 +121,7 @@ export function resolveOtherMeta(entity: Entity, fieldName: string): EntityMetad
 /** Wraps `has...` relation constructors in an easily-identifiable container. */
 export class LazyRelation<T extends Entity> {
   #fn: (entity: T, fieldName: string, field: any) => any;
-  /** The `CacheManager` slot for reactive relations; set by `CacheSlots` during metadata configuration. */
+  /** This cache target's slot in `CacheManager`; set by `CacheSlots` at boot and copied onto each created relation. */
   cacheSlot?: number;
   constructor(fn: (entity: T, fieldName: string, field: any) => any) {
     this.#fn = fn;

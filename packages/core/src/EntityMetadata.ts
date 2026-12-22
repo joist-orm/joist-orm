@@ -72,9 +72,9 @@ export interface EntityMetadata<T extends Entity = any> {
   /** Whether this type is abstract (cannot be instantiated directly). */
   ctiAbstract?: boolean;
   tagName: string;
-  /** Cache slots to reset when an entity of this type is deleted (union of its relation fields' slots). */
+  /** Target slots to reset when an entity of this type is deleted (union of its relation trigger fields' `cacheSlots`). */
   deleteCacheSlots?: readonly number[];
-  /** Cache slots to reset when refresh/hydration overwrites a row (union of its stored fields' slots). */
+  /** Target slots to reset when refresh/hydration overwrites a row (union of its stored trigger fields' `cacheSlots`). */
   overwriteCacheSlots?: readonly number[];
   fields: Record<string, Field>;
   /** Physical storage descriptors, without CTI base columns; STI metadata shares its base table. */
@@ -158,9 +158,9 @@ export type Field = (
   readIndex?: number;
   /** Instance-level work: at flush, ReactionsManager follows each path from the entity that changed. */
   downstream?: readonly Reactable[];
-  /** Type-level work: on write, CacheManager resets these slots across all instances, including read-only dependencies. */
+  /** Type-level trigger list: target slots for `CacheManager` to reset when this field changes (includes read-only deps). */
   cacheSlots?: readonly number[];
-  /** Cache slots to reset when this relation is force-reloaded or imported (includes the other side's slots). */
+  /** Type-level trigger list: target slots to reset when this relation is force-reloaded or imported (includes the other side). */
   relationCacheSlots?: readonly number[];
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;

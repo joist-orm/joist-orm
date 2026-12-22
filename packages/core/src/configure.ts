@@ -355,6 +355,8 @@ function copyAsyncDefaults(metas: EntityMetadata[]): void {
 // Now hook up our reactivity
 function reverseIndexReactivity(metas: EntityMetadata[]): void {
   const slots = new CacheSlots();
+  // Index collections first so they get the lowest slot numbers and reset before `onInvalidate` callbacks.
+  slots.indexCollections(metas);
   for (const meta of metas) {
     // Look for reactive validation rules to reverse
     for (const { name, hint, fn } of meta.config.__data.rules) {

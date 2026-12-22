@@ -309,6 +309,19 @@ describe("ReactiveManyToMany", () => {
       a.bestReviews.get;
       expect(a.transientFields.bestReviewsCalcInvoked).toBe(2);
     });
+
+    it("reuses the inverse collection after an unrelated edit", async () => {
+      // Given a five-star review in an author's best reviews
+      const em = newEntityManager();
+      const author = newAuthor(em, { books: [{ reviews: [{ rating: 5 }] }] });
+      await em.flush();
+      const review = author.books.get[0].reviews.get[0];
+      const bestAuthors = await review.bestReviewAuthors.load();
+      // When the book changes title
+      author.books.get[0].title = "New title";
+      // Then the review keeps the same list of best-review authors
+      expect(review.bestReviewAuthors.get).toBe(bestAuthors);
+    });
   });
 
   describe("recursive collections", () => {

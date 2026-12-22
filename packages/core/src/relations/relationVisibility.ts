@@ -48,11 +48,9 @@ export class VisibleMembersCache<U extends Entity> {
     const { entity } = this.relation;
     const plugins = getEmInternalApi(entity.em).pluginManager;
 
-    // Each base collection caches a frozen `members` array, and `CacheManager` discards that array on any ORM
-    // mutation. So if the collection returns the same `members` array as last time, every entity is unchanged
-    // since we filtered it, and the plugin hooks would give the same answers. `visibilityVersion` catches the
-    // changes that keep the same `members` array: a plugin calling `invalidatePermissions`, adding another
-    // `canViewEntity` plugin, or Joist assigning ids and saving new entities.
+    // The collection replaces `members` when its contents or order change. Plugins must call
+    // `invalidatePermissions()` when their decisions change independently of that array.
+    // Joist also bumps `visibilityVersion` when adding a visibility plugin, assigning ids, or saving new entities.
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
     if (cached?.members === members && cached.version === plugins.visibilityVersion) return cached.visible;
 

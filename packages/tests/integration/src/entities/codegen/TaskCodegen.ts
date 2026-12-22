@@ -12,7 +12,7 @@ import {
   type FieldsOf,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasManyToMany,
@@ -308,11 +308,11 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 256) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 256) !== 0 ? this.__values.id : getColdField(this, "id", 8);
   }
 
   get durationInDays(): number {
-    return (this.__readFields & 128) !== 0 ? this.__values.durationInDays : getField(this, "durationInDays");
+    return (this.__readFields & 128) !== 0 ? this.__values.durationInDays : getColdField(this, "durationInDays", 7);
   }
 
   set durationInDays(durationInDays: number) {
@@ -320,7 +320,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get deletedAt(): Date | undefined {
-    return (this.__readFields & 64) !== 0 ? this.__values.deletedAt : getField(this, "deletedAt");
+    return (this.__readFields & 64) !== 0 ? this.__values.deletedAt : getColdField(this, "deletedAt", 6);
   }
 
   set deletedAt(deletedAt: Date | undefined) {
@@ -328,7 +328,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get syncDefault(): string | undefined {
-    return (this.__readFields & 65536) !== 0 ? this.__values.syncDefault : getField(this, "syncDefault");
+    return (this.__readFields & 65536) !== 0 ? this.__values.syncDefault : getColdField(this, "syncDefault", 16);
   }
 
   set syncDefault(syncDefault: string | undefined) {
@@ -336,7 +336,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get asyncDefault_1(): string | undefined {
-    return (this.__readFields & 1) !== 0 ? this.__values.asyncDefault_1 : getField(this, "asyncDefault_1");
+    return (this.__readFields & 1) !== 0 ? this.__values.asyncDefault_1 : getColdField(this, "asyncDefault_1", 0);
   }
 
   set asyncDefault_1(asyncDefault_1: string | undefined) {
@@ -344,7 +344,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get asyncDefault_2(): string | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.asyncDefault_2 : getField(this, "asyncDefault_2");
+    return (this.__readFields & 2) !== 0 ? this.__values.asyncDefault_2 : getColdField(this, "asyncDefault_2", 1);
   }
 
   set asyncDefault_2(asyncDefault_2: string | undefined) {
@@ -356,15 +356,15 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   abstract readonly asyncDerived: ReactiveField<Task, string | undefined>;
 
   get createdAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 5);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 524288) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 524288) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 19);
   }
 
   get type(): TaskType | undefined {
-    return (this.__readFields & 262144) !== 0 ? this.__values.type : getField(this, "type");
+    return (this.__readFields & 262144) !== 0 ? this.__values.type : getColdField(this, "type", 18);
   }
 
   get typeDetails(): TaskTypeDetails | undefined {

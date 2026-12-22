@@ -202,7 +202,7 @@ export {
 } from "src/configure.ts";
 export { driverApi } from "src/drivers/driverApi.ts";
 export * from "src/drivers/index.ts";
-export { getField, isChangeableField, isFieldSet, setField } from "src/fields.ts";
+export { getColdField, getField, isChangeableField, isFieldSet, setField } from "src/fields.ts";
 export * from "src/getProperties.ts";
 export * from "src/json.ts";
 export * from "src/keys.ts";

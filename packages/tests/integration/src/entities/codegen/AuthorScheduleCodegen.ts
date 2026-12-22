@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   hasOne,
@@ -204,11 +204,11 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 
   get overview(): string | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__values.overview : getField(this, "overview");
+    return (this.__readFields & 8) !== 0 ? this.__values.overview : getColdField(this, "overview", 3);
   }
 
   set overview(overview: string | undefined) {
@@ -216,11 +216,11 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 1);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 5);
   }
 
   /**

@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
@@ -153,11 +153,11 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get rating(): number {
-    return (this.__readFields & 4) !== 0 ? this.__values.rating : getField(this, "rating");
+    return (this.__readFields & 4) !== 0 ? this.__values.rating : getColdField(this, "rating", 2);
   }
 
   set rating(rating: number) {

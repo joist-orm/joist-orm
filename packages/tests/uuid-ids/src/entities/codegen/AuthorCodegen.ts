@@ -10,7 +10,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   type IdOf,
@@ -150,11 +150,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 
   get firstName(): string {
-    return (this.__readFields & 2) !== 0 ? this.__values.firstName : getField(this, "firstName");
+    return (this.__readFields & 2) !== 0 ? this.__values.firstName : getColdField(this, "firstName", 1);
   }
 
   set firstName(firstName: string) {
@@ -162,7 +162,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, st
   }
 
   get lastName(): string | undefined {
-    return (this.__readFields & 8) !== 0 ? this.__values.lastName : getField(this, "lastName");
+    return (this.__readFields & 8) !== 0 ? this.__values.lastName : getColdField(this, "lastName", 3);
   }
 
   set lastName(lastName: string | undefined) {
@@ -170,11 +170,11 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, st
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 4);
   }
 
   /**

@@ -35,29 +35,28 @@ import { fail } from "src/utils.ts";
  * Install plugins before reading entities; adding one later does not replay cached reads.
  * Generated getters and direct application calls are protected by default. Only ORM
  * housekeeping should pass `isInternal`, not domain logic in hooks, rules, or reactions.
- * The field name is a string because generated getters and ORM internals know its type.
+ * The field name is a string because ORM internals already know the field's type.
  */
 export function getField(entity: Entity, fieldName: string, isInternal = false): any {
   const instanceData = getInstanceData(entity);
   const index = instanceData.metadata.fieldReadIndexes[fieldName];
   if (typeof index !== "number") fail(`Unknown field ${instanceData.metadata.type}.${fieldName}`);
-  // Once a field is warm, the getters don't even call getField anymore. Other callers do call
-  // getField directly, so check whether the field is warm, and if so just return it, to stay on
-  // the fast path.
+  // Return warm values here so reads by name don't run the hooks again.
   if ((getFieldReadWord(entity, index >>> 5) & (1 << (index & 31))) !== 0) {
     return instanceData.data[fieldName];
   }
-  // Test the trusted bit before asking which context we are in: the bit test is cheaper than the
-  // context lookup, and it usually lets us skip the lookup. The bit is only set after trusted code
-  // has read this field on a visibility-aware EM, i.e. a hook or reactive field that used it, and
-  // that is true for few of the fields a caller reads. Ordinary EMs never set it.
-  if (
-    hasReadField(instanceData.trustedReadFields, instanceData.trustedReadFieldsExtra, index) &&
-    isInTrustedContext()
-  ) {
-    return instanceData.data[fieldName];
-  }
   return readField(entity, instanceData, fieldName, isInternal, index);
+}
+
+/**
+ * Returns a cold field's value for a generated getter. Codegen knows the index and the getter
+ * already checked the warm bit, so we skip both steps here.
+ *
+ * Other callers should use `getField` to look up the index by name. A mismatched index could
+ * warm another field and cause its getter to skip read hooks and column conversion.
+ */
+export function getColdField(entity: Entity, fieldName: string, index: number): any {
+  return readField(entity, getInstanceData(entity), fieldName, false, index);
 }
 
 /** Makes the next read of each of `entity`'s fields run its read hooks again; see `invalidatePermissions`. */
@@ -354,10 +353,10 @@ export function equal(a: any, b: any): boolean {
 }
 
 /**
- * Performs read callbacks, protection, and lazy conversion before publishing the warm-read bit.
+ * Returns a cold field's value after any required read hooks, read locking and column conversion.
  *
- * Reentrant reads may inspect the value, but only the outer read can publish a warm bit
- * after its hooks succeed.
+ * A hook may read the field again while it decides. Only the outer read can warm the field,
+ * after the hooks succeed.
  */
 function readField(
   entity: Entity,
@@ -366,9 +365,17 @@ function readField(
   isInternal: boolean,
   index: number,
 ): any {
+  // Only trusted callers can reuse a trusted read. Untrusted callers still need to run the hooks.
+  // Check the bit first to avoid a context lookup on most reads. Only visibility-aware EMs set it.
+  if (
+    hasReadField(instanceData.trustedReadFields, instanceData.trustedReadFieldsExtra, index) &&
+    isInTrustedContext()
+  ) {
+    return instanceData.data[fieldName];
+  }
+
   const { em, metadata } = instanceData;
-  // Ordinary EMs pay this check only once, as once its __readFields bit is set, then
-  // getField/readField is never called on subsequent getter calls.
+  // Once the field is warm, both generated getters and getField skip this plugin lookup.
   const plugins = getEmInternalApi(em).pluginManager;
   const isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
 

@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
@@ -165,11 +165,11 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, number, stri
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 
   get title(): string {
-    return (this.__readFields & 8) !== 0 ? this.__values.title : getField(this, "title");
+    return (this.__readFields & 8) !== 0 ? this.__values.title : getColdField(this, "title", 3);
   }
 
   set title(title: string) {
@@ -177,11 +177,11 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, number, stri
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 1);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 4);
   }
 
   /**

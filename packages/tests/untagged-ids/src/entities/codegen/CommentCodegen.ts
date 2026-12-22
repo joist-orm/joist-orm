@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   hasOnePolymorphic,
   type IdOf,
   isEntity,
@@ -169,11 +169,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get text(): string {
-    return (this.__readFields & 8) !== 0 ? this.__values.text : getField(this, "text");
+    return (this.__readFields & 8) !== 0 ? this.__values.text : getColdField(this, "text", 3);
   }
 
   set text(text: string) {
@@ -181,11 +181,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 16) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 4);
   }
 
   /**

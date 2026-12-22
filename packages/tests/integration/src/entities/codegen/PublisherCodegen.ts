@@ -12,7 +12,7 @@ import {
   type FieldsOf,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasEnumCollection,
   hasMany,
@@ -413,11 +413,11 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4096) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4096) !== 0 ? this.__values.id : getColdField(this, "id", 12);
   }
 
   get name(): string {
-    return (this.__readFields & 32768) !== 0 ? this.__values.name : getField(this, "name");
+    return (this.__readFields & 32768) !== 0 ? this.__values.name : getColdField(this, "name", 15);
   }
 
   set name(name: string) {
@@ -425,7 +425,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get latitude(): number | undefined {
-    return (this.__readFields & 8192) !== 0 ? this.__values.latitude : getField(this, "latitude");
+    return (this.__readFields & 8192) !== 0 ? this.__values.latitude : getColdField(this, "latitude", 13);
   }
 
   set latitude(latitude: number | undefined) {
@@ -433,7 +433,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get longitude(): number | undefined {
-    return (this.__readFields & 16384) !== 0 ? this.__values.longitude : getField(this, "longitude");
+    return (this.__readFields & 16384) !== 0 ? this.__values.longitude : getColdField(this, "longitude", 14);
   }
 
   set longitude(longitude: number | undefined) {
@@ -441,7 +441,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get hugeNumber(): number | undefined {
-    return (this.__readFields & 2048) !== 0 ? this.__values.hugeNumber : getField(this, "hugeNumber");
+    return (this.__readFields & 2048) !== 0 ? this.__values.hugeNumber : getColdField(this, "hugeNumber", 11);
   }
 
   set hugeNumber(hugeNumber: number | undefined) {
@@ -454,7 +454,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   abstract readonly numberOfBookReviews: ReactiveField<Publisher, number>;
 
   get deletedAt(): Date | undefined {
-    return (this.__readFields & 128) !== 0 ? this.__values.deletedAt : getField(this, "deletedAt");
+    return (this.__readFields & 128) !== 0 ? this.__values.deletedAt : getColdField(this, "deletedAt", 7);
   }
 
   set deletedAt(deletedAt: Date | undefined) {
@@ -477,7 +477,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   abstract readonly numberOfBookAdvancesSnapshot: ReactiveField<Publisher, string | undefined>;
 
   get baseSyncDefault(): string {
-    return (this.__readFields & 4) !== 0 ? this.__values.baseSyncDefault : getField(this, "baseSyncDefault");
+    return (this.__readFields & 4) !== 0 ? this.__values.baseSyncDefault : getColdField(this, "baseSyncDefault", 2);
   }
 
   set baseSyncDefault(baseSyncDefault: string) {
@@ -485,7 +485,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get baseAsyncDefault(): string {
-    return (this.__readFields & 2) !== 0 ? this.__values.baseAsyncDefault : getField(this, "baseAsyncDefault");
+    return (this.__readFields & 2) !== 0 ? this.__values.baseAsyncDefault : getColdField(this, "baseAsyncDefault", 1);
   }
 
   set baseAsyncDefault(baseAsyncDefault: string) {
@@ -493,11 +493,11 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 64) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 64) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 6);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 67108864) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 67108864) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 26);
   }
   /**
    * Example of a ReactiveField reacting to ReactiveReferences (where p.favoriteAuthor is not unique) .
@@ -506,7 +506,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   abstract readonly favoriteAuthorName: ReactiveField<Publisher, string | undefined>;
 
   get rating(): number | undefined {
-    return (this.__readFields & 262144) !== 0 ? this.__values.rating : getField(this, "rating");
+    return (this.__readFields & 262144) !== 0 ? this.__values.rating : getColdField(this, "rating", 18);
   }
 
   set rating(rating: number | undefined) {
@@ -514,7 +514,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get size(): PublisherSize | undefined {
-    return (this.__readFields & 2097152) !== 0 ? this.__values.size : getField(this, "size");
+    return (this.__readFields & 2097152) !== 0 ? this.__values.size : getColdField(this, "size", 21);
   }
 
   get sizeDetails(): PublisherSizeDetails | undefined {
@@ -534,7 +534,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get status(): PublisherStatus | undefined {
-    return (this.__readFields & 8388608) !== 0 ? this.__values.status : getField(this, "status");
+    return (this.__readFields & 8388608) !== 0 ? this.__values.status : getColdField(this, "status", 23);
   }
 
   get statusDetails(): PublisherStatusDetails | undefined {
@@ -554,7 +554,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get type(): PublisherType {
-    return (this.__readFields & 33554432) !== 0 ? this.__values.type : getField(this, "type");
+    return (this.__readFields & 33554432) !== 0 ? this.__values.type : getColdField(this, "type", 25);
   }
 
   get typeDetails(): PublisherTypeDetails {

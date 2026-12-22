@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
@@ -205,19 +205,19 @@ export abstract class BookAdvanceCodegen extends BaseEntity<EntityManager, strin
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 4) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 
   get createdAt(): Date {
-    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getField(this, "createdAt");
+    return (this.__readFields & 2) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 1);
   }
 
   get updatedAt(): Date {
-    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getField(this, "updatedAt");
+    return (this.__readFields & 32) !== 0 ? this.__values.updatedAt : getColdField(this, "updatedAt", 5);
   }
 
   get status(): AdvanceStatus {
-    return (this.__readFields & 16) !== 0 ? this.__values.status : getField(this, "status");
+    return (this.__readFields & 16) !== 0 ? this.__values.status : getColdField(this, "status", 4);
   }
 
   get statusDetails(): AdvanceStatusDetails {

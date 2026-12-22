@@ -9,7 +9,7 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasMany,
   type IdOf,
@@ -148,11 +148,11 @@ export abstract class SmallPublisherGroupCodegen extends PublisherGroup implemen
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__values.id : getField(this, "id");
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get smallName(): string | undefined {
-    return (this.__readFields & 32) !== 0 ? this.__values.smallName : getField(this, "smallName");
+    return (this.__readFields & 32) !== 0 ? this.__values.smallName : getColdField(this, "smallName", 5);
   }
 
   set smallName(smallName: string | undefined) {

@@ -31,6 +31,7 @@ The first name is important.
 `joist-codegen` injects the doc onto the `firstName` getter in the generated `AuthorCodegen.ts`, tagged with `@generated Author.md` so it's clear the JSDoc is managed by (and should be edited in) the `.md` file:
 
 ```ts
+// Simplified to show where Joist places the JSDoc.
 export abstract class AuthorCodegen {
   /**
    * The first name is important.

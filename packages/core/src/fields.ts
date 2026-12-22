@@ -139,23 +139,24 @@ export function isFieldSet(entity: Entity, fieldName: string): boolean {
  */
 export function setField(entity: Entity, fieldName: string, newValue: any): boolean {
   ensureNotDeleted(entity, "pending");
-  const { em } = entity;
+  const instanceData = getInstanceData(entity);
+  const { em } = instanceData;
   const api = getEmInternalApi(em);
   const { rm, pluginManager, indexManager, fieldLogger, isLoadedCache } = api;
 
   // If we're flushing, only allow writes from hooks
   api.checkWritesAllowed();
 
-  const instanceData = getInstanceData(entity);
   const { data, originalData, flushedData } = instanceData;
 
   // Do string sanitization
-  const field = getMetadata(entity).allFields[fieldName];
+  const field = instanceData.metadata.allFields[fieldName];
   if (field.kind === "primitive" && field.type === "string" && field.sanitize !== false) {
     newValue = cleanStringValue(newValue);
   }
 
-  const currentValue = getField(entity, fieldName, true);
+  // Read the old value internally so setting a field doesn't mark the entity for read locking.
+  const currentValue = getFieldByIndex(entity, instanceData, fieldName, field.readIndex, true);
   const isReference = field.kind === "m2o" || field.kind === "poly";
   // An old link to the current target must not mark the relationship dirty.
   newValue = normalizeFieldId(field, newValue);

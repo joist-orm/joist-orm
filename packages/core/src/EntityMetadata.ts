@@ -84,11 +84,9 @@ export interface EntityMetadata<T extends Entity = any> {
   transitions?: ReadonlyMap<string, FieldTransitions>;
   /** The lazy list of non-read-only reactables for this metadata and its base types. */
   reactables?: Reactable[];
-  /** The lazy lookup of non-read-only reactables by source field name. */
-  reactablesByField?: ReadonlyMap<string, Reactable[]>;
-  /** The lazy list of all reactables for this metadata and its base types. */
+  /** All reactables for this type and its base types, including read-only dependencies. */
   reactablesIncludingReadOnly?: Reactable[];
-  /** The lazy lookup of all reactables by source field name. */
+  /** All reactables by source field name, including read-only dependencies for cache invalidation. */
   reactablesIncludingReadOnlyByField?: ReadonlyMap<string, Reactable[]>;
   /** The lazy list of reactive validation rules for this metadata and its subtypes. */
   reactiveRules?: ReactiveRule[];
@@ -156,6 +154,8 @@ export type Field = (
    * `configureMetadata` sets it only on stored fields in `allFields`. The originals in `fields` lack it.
    */
   readIndex?: number;
+  /** Reactive fields, reactions, and caches that depend on this field, including read-only dependencies. */
+  downstream?: readonly Reactable[];
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;
 };

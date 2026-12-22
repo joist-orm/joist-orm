@@ -294,6 +294,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
   }
 
+  get field(): ManyToManyField {
+    return this.#field;
+  }
+
   get fieldName(): string {
     return this.#field.fieldName;
   }

@@ -207,10 +207,10 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
 
       fieldLogger.logSet(entity, fieldName, newValue);
       if (isReference && instanceData.getReferenceHistory(fieldName).length > 0) {
-        rm.queueDownstreamReactables(entity, fieldName);
+        rm.queueDownstreamReactables(entity, field);
       } else {
         // For normal reverts, the field is clean again, so any pending downstream work can be removed.
-        rm.dequeueDownstreamReactables(entity, fieldName);
+        rm.dequeueDownstreamReactables(entity, field);
       }
 
       return true;
@@ -230,7 +230,7 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
     instanceData.markFieldDirty(fieldName, currentValue);
   }
   fieldLogger.logSet(entity, fieldName, newValue);
-  rm.queueDownstreamReactables(entity, fieldName);
+  rm.queueDownstreamReactables(entity, field);
 
   indexManager.maybeUpdateFieldIndex(entity, fieldName, currentValue, newValue);
 
@@ -260,6 +260,8 @@ export function normalizeFieldId(field: Field, value: unknown): unknown {
  * has loaded the db value, if it equals the current value, the set didn't change anything, so we
  * mark the field clean and dequeue its reactions, like `setField` does when a field reverts.
  * Otherwise the field stays dirty, but `changes.originalValue` reports the real db value.
+ *
+ * Pass the field from the entity's own `allFields` so we can identify its subtype's reactions.
  */
 export function resolveOriginalValue(entity: Entity, field: Field, dbValue: unknown): void {
   const { fieldName } = field;
@@ -275,7 +277,7 @@ export function resolveOriginalValue(entity: Entity, field: Field, dbValue: unkn
 
   if (isUnchanged) {
     instanceData.markFieldClean(fieldName);
-    getEmInternalApi(entity.em).rm.dequeueDownstreamReactables(entity, fieldName);
+    getEmInternalApi(entity.em).rm.dequeueDownstreamReactables(entity, field);
   } else {
     instanceData.markFieldDirty(fieldName, dbValue);
   }

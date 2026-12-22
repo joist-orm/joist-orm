@@ -189,7 +189,10 @@ function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldNam
       const value = field.serde.fromRow(rowData, i);
       // If the field was set before it was loaded, keep the set value, and record the db value as its original
       if (instanceData.originalData[fieldName] === notLoadedValue) {
-        resolveOriginalValue(entity, field, value);
+        // Subtypes in this batch can share a column but have different reactions.
+        // Use each entity's field so resolveOriginalValue checks the right reactions.
+        const concrete = instanceData.metadata === meta ? field : instanceData.metadata.allFields[fieldName];
+        resolveOriginalValue(entity, concrete, value);
       } else {
         instanceData.data[fieldName] = value;
       }

@@ -20,6 +20,7 @@ import {
   PublisherGroup,
   SmallPublisher,
   Task,
+  TaskItem,
   TaskNew,
   TaskOld,
 } from "./entities";
@@ -282,5 +283,24 @@ describe("EntityMetadata", () => {
     it("fails when passed undefined", () => {
       expect(() => getMetadata(undefined as any)).toThrow("Cannot getMetadata of undefined");
     });
+  });
+
+  it("lists a derived field once among a collection's dependents", () => {
+    // Given an author whose tagsOfAllBooks depends on each book's tags
+    const tags = Book.metadata.allFields.tags;
+    // When we look for tagsOfAllBooks among the dependents of Book.tags
+    const derived = tags.downstream?.filter((r) => r.cstr === Author && r.name === "tagsOfAllBooks");
+    // Then Book.tags lists tagsOfAllBooks exactly once
+    expect(derived).toHaveLength(1);
+  });
+
+  it("lists a derived field once when two dependencies use the same reference", () => {
+    // Given TaskOld.asyncDerived depends on both the oldTaskTaskItems collection and each item's oldTask
+    // And Joist tracks changes to the collection through that same oldTask reference
+    const oldTask = TaskItem.metadata.allFields.oldTask;
+    // When we look for asyncDerived among the dependents of that reference
+    const derived = oldTask.downstream?.filter((r) => r.cstr === TaskOld && r.name === "asyncDerived");
+    // Then the reference lists the derived field once
+    expect(derived).toHaveLength(1);
   });
 });

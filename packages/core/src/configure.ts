@@ -97,26 +97,25 @@ function installMetadataGetters(metas: EntityMetadata[]): void {
   }
 }
 
-/** Installs lazy getters for reactivity caches after reactivity has been reverse-indexed. */
+/** Attaches dependencies to each field and installs lazy getters for the other reactivity lookups. */
 function installReactiveMetadataGetters(metas: EntityMetadata[]): void {
   for (const meta of metas) {
     // Config-dependent getters are installed after afterMetadata callbacks finish adding config.
     defineLazyGetter(meta, "transitions", function buildTransitions() {
       return buildFieldTransitions(meta);
     });
+    // Setters read field.downstream directly. Populate it during configuration so the first write
+    // can queue reactions before anyone reads the lazy metadata getters.
+    // Each subtype can add dependencies to an inherited field. Keep them on its own copy in allFields.
+    const all = getBaseAndSelfMetas(meta).flatMap((m) => m.config.__data.reactables);
+    meta.reactablesIncludingReadOnly = all;
+    const byField = indexReactablesByField(all);
+    meta.reactablesIncludingReadOnlyByField = byField;
+    for (const [name, field] of Object.entries(meta.allFields)) {
+      field.downstream = byField.get(name);
+    }
     defineLazyGetter(meta, "reactables", function buildReactables() {
-      return getBaseAndSelfMetas(meta)
-        .flatMap((m) => m.config.__data.reactables)
-        .filter((r) => !r.isReadOnly);
-    });
-    defineLazyGetter(meta, "reactablesByField", function buildReactablesByField() {
-      return indexReactablesByField(meta.reactables!);
-    });
-    defineLazyGetter(meta, "reactablesIncludingReadOnly", function buildReactablesIncludingReadOnly() {
-      return getBaseAndSelfMetas(meta).flatMap((m) => m.config.__data.reactables);
-    });
-    defineLazyGetter(meta, "reactablesIncludingReadOnlyByField", function buildReactablesIncludingReadOnlyByField() {
-      return indexReactablesByField(meta.reactablesIncludingReadOnly!);
+      return all.filter((r) => !r.isReadOnly);
     });
     defineLazyGetter(meta, "reactiveRules", function buildReactiveRules() {
       // We use "AndSub" because `reactiveRules` is called with `todo.metadata`, which is always
@@ -539,7 +538,7 @@ function copyRunBeforeBooksToBaseType(meta: EntityMetadata[]): void {
   }
 }
 
-/** Indexes reactables once so field setters don't scan every reactable's fields. */
+/** Groups reactables by source field so setters can find dependencies without scanning every reactable. */
 function indexReactablesByField(reactables: readonly Reactable[]): Map<string, Reactable[]> {
   const byField = new Map<string, Reactable[]>();
   for (const reactable of reactables) {

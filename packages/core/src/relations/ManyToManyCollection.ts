@@ -261,6 +261,10 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return this.#field.joinTableName;
   }
 
+  get field(): ManyToManyField {
+    return this.#field;
+  }
+
   get fieldName(): string {
     return this.#field.fieldName;
   }

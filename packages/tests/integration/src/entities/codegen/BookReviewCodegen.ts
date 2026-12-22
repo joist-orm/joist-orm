@@ -242,7 +242,7 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   }
 
   set rating(rating: number) {
-    setField(this, "rating", rating);
+    setField(this, 7, rating);
   }
 
   abstract readonly isPublic: ReactiveField<BookReview, boolean>;

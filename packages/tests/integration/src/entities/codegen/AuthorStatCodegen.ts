@@ -251,7 +251,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set smallint(smallint: number) {
-    setField(this, "smallint", smallint);
+    setField(this, 17, smallint);
   }
 
   get integer(): number {
@@ -259,7 +259,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set integer(integer: number) {
-    setField(this, "integer", integer);
+    setField(this, 10, integer);
   }
 
   get nullableInteger(): number | undefined {
@@ -267,7 +267,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set nullableInteger(nullableInteger: number | undefined) {
-    setField(this, "nullableInteger", nullableInteger);
+    setField(this, 13, nullableInteger);
   }
 
   get bigint(): bigint {
@@ -275,7 +275,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set bigint(bigint: bigint) {
-    setField(this, "bigint", bigint);
+    setField(this, 0, bigint);
   }
 
   get decimal(): number {
@@ -283,7 +283,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set decimal(decimal: number) {
-    setField(this, "decimal", decimal);
+    setField(this, 5, decimal);
   }
 
   get real(): number {
@@ -291,7 +291,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set real(real: number) {
-    setField(this, "real", real);
+    setField(this, 15, real);
   }
 
   get smallserial(): number {
@@ -299,7 +299,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set smallserial(smallserial: number) {
-    setField(this, "smallserial", smallserial);
+    setField(this, 18, smallserial);
   }
 
   get serial(): number {
@@ -307,7 +307,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set serial(serial: number) {
-    setField(this, "serial", serial);
+    setField(this, 16, serial);
   }
 
   get bigserial(): bigint {
@@ -315,7 +315,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set bigserial(bigserial: bigint) {
-    setField(this, "bigserial", bigserial);
+    setField(this, 2, bigserial);
   }
 
   get doublePrecision(): number {
@@ -323,7 +323,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set doublePrecision(doublePrecision: number) {
-    setField(this, "doublePrecision", doublePrecision);
+    setField(this, 8, doublePrecision);
   }
 
   get nullableText(): string | undefined {
@@ -331,7 +331,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set nullableText(nullableText: string | undefined) {
-    setField(this, "nullableText", nullableText);
+    setField(this, 14, nullableText);
   }
 
   get json(): Object | undefined {
@@ -339,7 +339,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set json(json: Object | undefined) {
-    setField(this, "json", json);
+    setField(this, 11, json);
   }
 
   get createdAt(): Date {
@@ -355,7 +355,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set decimalSamples(decimalSamples: number[] | undefined) {
-    setField(this, "decimalSamples", decimalSamples);
+    setField(this, 6, decimalSamples);
   }
 
   get bigintSamples(): bigint[] | undefined {
@@ -363,7 +363,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set bigintSamples(bigintSamples: bigint[] | undefined) {
-    setField(this, "bigintSamples", bigintSamples);
+    setField(this, 1, bigintSamples);
   }
 
   get name(): string | undefined {
@@ -371,7 +371,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set name(name: string | undefined) {
-    setField(this, "name", name);
+    setField(this, 12, name);
   }
 
   get days(): number[] | undefined {
@@ -379,7 +379,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set days(days: number[] | undefined) {
-    setField(this, "days", days);
+    setField(this, 4, days);
   }
 
   get deletedAt(): Date | undefined {
@@ -387,7 +387,7 @@ export abstract class AuthorStatCodegen extends BaseEntity<EntityManager, string
   }
 
   set deletedAt(deletedAt: Date | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 7, deletedAt);
   }
 
   /**

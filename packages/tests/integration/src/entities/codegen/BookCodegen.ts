@@ -323,7 +323,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 12, title);
   }
 
   get order(): number {
@@ -331,7 +331,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set order(order: number) {
-    setField(this, "order", order);
+    setField(this, 7, order);
   }
 
   get notes(): string {
@@ -339,7 +339,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set notes(notes: string) {
-    setField(this, "notes", notes);
+    setField(this, 6, notes);
   }
 
   get acknowledgements(): string | undefined {
@@ -347,7 +347,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set acknowledgements(acknowledgements: string | undefined) {
-    setField(this, "acknowledgements", acknowledgements);
+    setField(this, 0, acknowledgements);
   }
 
   get authorsNickNames(): string | undefined {
@@ -355,7 +355,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set authorsNickNames(authorsNickNames: string | undefined) {
-    setField(this, "authorsNickNames", authorsNickNames);
+    setField(this, 2, authorsNickNames);
   }
   /**
    * For testing accessing `book.author.get` when it's undefined.
@@ -368,7 +368,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set deletedAt(deletedAt: Date | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 4, deletedAt);
   }
 
   get createdAt(): Date {

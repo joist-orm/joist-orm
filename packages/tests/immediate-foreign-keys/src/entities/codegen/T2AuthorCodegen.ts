@@ -168,7 +168,7 @@ export abstract class T2AuthorCodegen extends BaseEntity<EntityManager, number, 
   }
 
   set firstName(firstName: string) {
-    setField(this, "firstName", firstName);
+    setField(this, 1, firstName);
   }
 
   /**

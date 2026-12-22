@@ -235,7 +235,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 7, title);
   }
 
   get publishedAt(): Temporal.ZonedDateTime {
@@ -243,7 +243,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set publishedAt(publishedAt: Temporal.ZonedDateTime) {
-    setField(this, "publishedAt", publishedAt);
+    setField(this, 5, publishedAt);
   }
 
   get timestampTzs(): Temporal.ZonedDateTime[] {
@@ -251,7 +251,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set timestampTzs(timestampTzs: Temporal.ZonedDateTime[]) {
-    setField(this, "timestampTzs", timestampTzs);
+    setField(this, 6, timestampTzs);
   }
 
   get maybeTimestampTzs(): Temporal.ZonedDateTime[] | undefined {
@@ -261,7 +261,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set maybeTimestampTzs(maybeTimestampTzs: Temporal.ZonedDateTime[] | undefined) {
-    setField(this, "maybeTimestampTzs", maybeTimestampTzs);
+    setField(this, 4, maybeTimestampTzs);
   }
 
   get createdAt(): Temporal.ZonedDateTime {
@@ -277,7 +277,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set deletedAt(deletedAt: Temporal.ZonedDateTime | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 2, deletedAt);
   }
 
   /**

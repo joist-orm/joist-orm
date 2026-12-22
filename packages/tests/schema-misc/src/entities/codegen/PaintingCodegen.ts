@@ -171,7 +171,7 @@ export abstract class PaintingCodegen extends BaseEntity<EntityManager, string, 
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 3, title);
   }
 
   get createdAt(): Date {

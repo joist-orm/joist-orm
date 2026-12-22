@@ -316,7 +316,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set durationInDays(durationInDays: number) {
-    setField(this, "durationInDays", durationInDays);
+    setField(this, 7, durationInDays);
   }
 
   get deletedAt(): Date | undefined {
@@ -324,7 +324,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set deletedAt(deletedAt: Date | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 6, deletedAt);
   }
 
   get syncDefault(): string | undefined {
@@ -332,7 +332,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set syncDefault(syncDefault: string | undefined) {
-    setField(this, "syncDefault", syncDefault);
+    setField(this, 16, syncDefault);
   }
 
   get asyncDefault_1(): string | undefined {
@@ -340,7 +340,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set asyncDefault_1(asyncDefault_1: string | undefined) {
-    setField(this, "asyncDefault_1", asyncDefault_1);
+    setField(this, 0, asyncDefault_1);
   }
 
   get asyncDefault_2(): string | undefined {
@@ -348,7 +348,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set asyncDefault_2(asyncDefault_2: string | undefined) {
-    setField(this, "asyncDefault_2", asyncDefault_2);
+    setField(this, 1, asyncDefault_2);
   }
 
   abstract get syncDerived(): string | undefined;
@@ -372,7 +372,7 @@ export abstract class TaskCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   set type(type: TaskType | undefined) {
-    setField(this, "type", type);
+    setField(this, 18, type);
   }
 
   get isOld(): boolean {

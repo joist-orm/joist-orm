@@ -247,7 +247,7 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   set specialOldField(specialOldField: number) {
-    setField(this, "specialOldField", specialOldField);
+    setField(this, 14, specialOldField);
   }
 
   get specialOldFieldWithDefault(): number {
@@ -257,7 +257,7 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   set specialOldFieldWithDefault(specialOldFieldWithDefault: number) {
-    setField(this, "specialOldFieldWithDefault", specialOldFieldWithDefault);
+    setField(this, 15, specialOldFieldWithDefault);
   }
 
   get sharedSubtypeField(): number | undefined {
@@ -267,7 +267,7 @@ export abstract class TaskOldCodegen extends Task implements Entity {
   }
 
   set sharedSubtypeField(sharedSubtypeField: number | undefined) {
-    setField(this, "sharedSubtypeField", sharedSubtypeField);
+    setField(this, 11, sharedSubtypeField);
   }
 
   /**

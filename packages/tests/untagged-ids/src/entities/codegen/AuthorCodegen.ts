@@ -183,7 +183,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, st
   }
 
   set firstName(firstName: string) {
-    setField(this, "firstName", firstName);
+    setField(this, 1, firstName);
   }
 
   get lastName(): string | undefined {
@@ -191,7 +191,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, st
   }
 
   set lastName(lastName: string | undefined) {
-    setField(this, "lastName", lastName);
+    setField(this, 3, lastName);
   }
 
   get createdAt(): Date {

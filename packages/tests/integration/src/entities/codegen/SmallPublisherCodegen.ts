@@ -231,7 +231,7 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
   }
 
   set city(city: string) {
-    setField(this, "city", city);
+    setField(this, 4, city);
   }
 
   get sharedColumn(): string | undefined {
@@ -239,7 +239,7 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
   }
 
   set sharedColumn(sharedColumn: string | undefined) {
-    setField(this, "sharedColumn", sharedColumn);
+    setField(this, 20, sharedColumn);
   }
 
   abstract readonly allAuthorNames: ReactiveField<SmallPublisher, string | undefined>;

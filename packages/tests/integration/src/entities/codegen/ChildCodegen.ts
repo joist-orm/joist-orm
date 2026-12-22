@@ -151,7 +151,7 @@ export abstract class ChildCodegen extends BaseEntity<EntityManager, string, num
   }
 
   set name(name: string | undefined) {
-    setField(this, "name", name);
+    setField(this, 2, name);
   }
 
   get createdAt(): Date {

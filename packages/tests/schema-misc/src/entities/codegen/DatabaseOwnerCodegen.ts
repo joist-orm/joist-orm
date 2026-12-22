@@ -147,7 +147,7 @@ export abstract class DatabaseOwnerCodegen extends BaseEntity<EntityManager, str
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 1, name);
   }
 
   /**

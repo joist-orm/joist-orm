@@ -230,7 +230,7 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
   }
 
   set fileName(fileName: string) {
-    setField(this, "fileName", fileName);
+    setField(this, 3, fileName);
   }
 
   get createdAt(): Date {
@@ -250,7 +250,7 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
   }
 
   set type(type: ImageType) {
-    setField(this, "type", type);
+    setField(this, 6, type);
   }
 
   get isBookImage(): boolean {

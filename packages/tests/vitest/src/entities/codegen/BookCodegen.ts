@@ -180,7 +180,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, number, numb
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 4, title);
   }
 
   get deletedAt(): Date | undefined {
@@ -188,7 +188,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, number, numb
   }
 
   set deletedAt(deletedAt: Date | undefined) {
-    setField(this, "deletedAt", deletedAt);
+    setField(this, 2, deletedAt);
   }
 
   get createdAt(): Date {

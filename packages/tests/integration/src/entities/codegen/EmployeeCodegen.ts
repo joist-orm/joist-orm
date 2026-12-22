@@ -197,7 +197,7 @@ export abstract class EmployeeCodegen extends BaseEntity<EntityManager, string, 
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 3, name);
   }
 
   get createdAt(): Date {

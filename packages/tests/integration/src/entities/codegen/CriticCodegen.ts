@@ -236,7 +236,7 @@ export abstract class CriticCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   set name(name: string) {
-    setField(this, "name", name);
+    setField(this, 4, name);
   }
 
   get createdAt(): Date {

@@ -348,16 +348,18 @@ export class JoinRows {
   #reactToChange(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
     const { em } = this.m2m.entity;
     const api = getEmInternalApi(e1.em);
-    api.isLoadedCache.resetIsLoaded(e1, m2m.fieldName);
-    this.rm.queueDownstreamReactables(e1, m2m.field);
-    if (getBaseAndSelfMetas(e1).some((meta) => meta.config.__data.touchOnChange.has(m2m.fieldName))) {
+    const { field } = m2m;
+    api.isLoadedCache.resetIsLoaded(field);
+    this.rm.queueDownstreamReactables(e1, field);
+    if (getBaseAndSelfMetas(e1).some((meta) => meta.config.__data.touchOnChange.has(field.fieldName))) {
       em.touch(e1);
     }
     if (!m2m.otherEnum) {
       const other = e2 as Entity;
       const otherFieldName = m2m.otherFieldName!;
-      api.isLoadedCache.resetIsLoaded(other, otherFieldName);
-      this.rm.queueDownstreamReactables(other, getMetadata(other).allFields[otherFieldName]);
+      const otherField = getMetadata(other).allFields[otherFieldName];
+      api.isLoadedCache.resetIsLoaded(otherField);
+      this.rm.queueDownstreamReactables(other, otherField);
       if (getBaseAndSelfMetas(other).some((meta) => meta.config.__data.touchOnChange.has(otherFieldName))) {
         em.touch(other);
       }

@@ -200,7 +200,7 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
       // Wait until after we've assigned the new value to invalidate the cache. We used to
       // invalidate it before calling beforeSetField, but then a hook could read the old value
       // and put it right back in the cache.
-      isLoadedCache.resetIsLoaded(entity, fieldName);
+      isLoadedCache.resetIsLoaded(field);
       if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
         instanceData.flushHooksCurrent = false;
       instanceData.markFieldClean(fieldName);
@@ -237,7 +237,7 @@ export function setField(entity: Entity, fieldName: string, newValue: any): bool
   pluginManager.beforeSetField(entity, fieldName, newValue);
   data[fieldName] = newValue;
   // A beforeSetField hook can cache the old value, e.g. a tag's books before a soft delete.
-  isLoadedCache.resetIsLoaded(entity, fieldName);
+  isLoadedCache.resetIsLoaded(field);
   // Writing back a synchronous getter after hooks does not change what the hooks already saw.
   if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
     instanceData.flushHooksCurrent = false;

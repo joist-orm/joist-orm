@@ -103,6 +103,10 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     this.#isLoaded = false;
   }
 
+  get field(): ManyToManyField {
+    return this.#field;
+  }
+
   get fieldName(): string {
     return this.#field.fieldName;
   }

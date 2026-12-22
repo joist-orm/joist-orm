@@ -110,7 +110,6 @@ function installReactiveMetadataGetters(metas: EntityMetadata[]): void {
     const all = getBaseAndSelfMetas(meta).flatMap((m) => m.config.__data.reactables);
     meta.reactablesIncludingReadOnly = all;
     const byField = indexReactablesByField(all);
-    meta.reactablesIncludingReadOnlyByField = byField;
     for (const [name, field] of Object.entries(meta.allFields)) {
       field.downstream = byField.get(name);
     }
@@ -421,8 +420,8 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
     for (const [name, prop] of Object.entries(getProperties(meta))) {
       if (!(prop instanceof ReactiveAsyncMethodImpl || prop instanceof ReactivePropertyImpl)) continue;
       for (const { kind, entity, path, fields } of reverseReactiveHint(meta.cstr, meta.cstr, prop.reactiveHint)) {
-        // `reverseReactiveHint` always emits a root target with `fields: []` so flush reacts to new entities.
-        // `IsLoadedCache` only looks up reactables by changed field name, so skip targets with no fields.
+        // Flush needs a root target for new entities even when the hint watches no fields on the root.
+        // Skip empty targets here because cache invalidation starts at a changed field.
         if (fields.length === 0) continue;
         getMetadata(entity).config.__data.reactables.push({
           kind: "cache",

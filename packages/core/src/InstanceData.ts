@@ -1,6 +1,6 @@
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
-import { type EntityMetadata } from "src/EntityMetadata.ts";
+import type { EntityMetadata, Field } from "src/EntityMetadata.ts";
 import { type RowData, emptyRowData } from "src/RowData.ts";
 import { hasAnyKey } from "src/utils.ts";
 
@@ -261,6 +261,8 @@ export class InstanceData {
   resetAfterFlushed() {
     if (this.#writes !== undefined) {
       this.#writes.originalData = undefined;
+      this.#writes.dirtyFields = 0;
+      this.#writes.dirtyFieldsExtra = 0n;
       this.#writes.referenceHistory = undefined;
       this.#writes.flushedData = undefined;
     }
@@ -292,7 +294,16 @@ export class InstanceData {
 
   /** Our public-facing `isDirtyEntity`. */
   get isDirtyEntity(): boolean {
-    return hasAnyKey(this.#writes?.originalData);
+    const writes = this.#writes;
+    return writes !== undefined && (writes.dirtyFields !== 0 || writes.dirtyFieldsExtra !== 0n);
+  }
+
+  /** Does this stored field have an original value, even if that value is undefined? */
+  isFieldDirty(index: number): boolean {
+    const writes = this.#writes;
+    if (!writes) return false;
+    if (index < 32) return (writes.dirtyFields & (1 << index)) !== 0;
+    return (writes.dirtyFieldsExtra & extraDirtyBit(index)) !== 0n;
   }
 
   /** This is our internal "is pending flush", which is aware of RQF micro-flush loops. */
@@ -313,9 +324,10 @@ export class InstanceData {
       // Per ^, if `newOp === Flushed`, we fall through to check if micro-flush UPDATEs are required
       return "insert";
     } else if (this.#writes?.flushedData) {
+      // A micro-flush only needs changes since the last SQL write. The dirty bits cover the whole flush.
       return hasAnyKey(this.#writes.flushedData) ? "update" : "none";
     } else {
-      return this.isTouched || hasAnyKey(this.#writes?.originalData) ? "update" : "none";
+      return this.isTouched || this.isDirtyEntity ? "update" : "none";
     }
   }
 
@@ -362,14 +374,23 @@ export class InstanceData {
   }
 
   /** Marks a field as dirty with its pre-mutation value. */
-  markFieldDirty(fieldName: string, value: any): void {
-    ((this.#writes ??= new WriteState()).originalData ??= {})[fieldName] = value;
+  markFieldDirty(field: Field, value: any): void {
+    const writes = (this.#writes ??= new WriteState());
+    (writes.originalData ??= {})[field.fieldName] = value;
+    const index = field.readIndex!;
+    if (index < 32) writes.dirtyFields |= 1 << index;
+    else writes.dirtyFieldsExtra |= extraDirtyBit(index);
     this.markMaybePending();
   }
 
   /** Marks a reverted field as clean again. */
-  markFieldClean(fieldName: string): void {
-    if (this.#writes?.originalData) delete this.#writes.originalData[fieldName];
+  markFieldClean(field: Field): void {
+    if (this.#writes?.originalData) {
+      delete this.#writes.originalData[field.fieldName];
+      const index = field.readIndex!;
+      if (index < 32) this.#writes.dirtyFields &= ~(1 << index);
+      else this.#writes.dirtyFieldsExtra &= ~extraDirtyBit(index);
+    }
     this.markMaybePending();
   }
 
@@ -419,6 +440,10 @@ export class InstanceData {
 
 /** The state that only new, mutated, or flushing entities use; see `InstanceData` for why it is separate. */
 class WriteState {
+  /** Tracks which fields at indexes 0–31 have an entry in originalData. */
+  dirtyFields = 0;
+  /** Tracks indexes 32 and above without growing an array just to mark one field like updatedAt. */
+  dirtyFieldsExtra = 0n;
   /** A bag to keep the original values, allocated on first mutation (most entities are never mutated). */
   originalData: Record<any, any> | undefined = undefined;
   /** Reference values that were set during this unit of work, allocated on first m2o/poly change. */
@@ -432,6 +457,13 @@ class WriteState {
    * database have none.
    */
   clientId: string | undefined = undefined;
+}
+
+/** Returns the dirty mask for a field at index 32 or higher. */
+function extraDirtyBit(index: number): bigint {
+  // JavaScript number shifts wrap after 32 bits. Start the bigint at index 32 to avoid collisions.
+  // I.e. Author.ssn at index 33 uses bit 1 here, while Author.age uses bit 1 in dirtyFields.
+  return 1n << BigInt(index - 32);
 }
 
 /** An enum to track our insert/delete state progression. */

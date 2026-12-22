@@ -188,7 +188,8 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   }
 
   // "Un-dirty" our originalData if newValue is reverting to originalData
-  if (fieldName in originalData) {
+  const wasDirty = instanceData.isFieldDirty(field.readIndex!);
+  if (wasDirty) {
     if (fieldValueEquals(field, originalData[fieldName], newValue)) {
       indexManager.maybeUpdateFieldIndex(entity, field, currentValue, newValue);
 
@@ -200,7 +201,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
       isLoadedCache.resetIsLoaded(field);
       if (instanceData.flushHooksCurrent && !("derived" in field && field.derived === "sync"))
         instanceData.flushHooksCurrent = false;
-      instanceData.markFieldClean(fieldName);
+      instanceData.markFieldClean(field);
 
       fieldLogger.logSet(entity, fieldName, newValue);
       if (isReference && instanceData.getReferenceHistory(fieldName).length > 0) {
@@ -223,8 +224,8 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   }
 
   // Only save the currentValue on the 1st change of this field
-  if (!(fieldName in originalData)) {
-    instanceData.markFieldDirty(fieldName, currentValue);
+  if (!wasDirty) {
+    instanceData.markFieldDirty(field, currentValue);
   }
   fieldLogger.logSet(entity, fieldName, newValue);
   rm.queueDownstreamReactables(entity, field);
@@ -273,10 +274,10 @@ export function resolveOriginalValue(entity: Entity, field: Field, dbValue: unkn
   }
 
   if (isUnchanged) {
-    instanceData.markFieldClean(fieldName);
+    instanceData.markFieldClean(field);
     getEmInternalApi(entity.em).rm.dequeueDownstreamReactables(entity, field);
   } else {
-    instanceData.markFieldDirty(fieldName, dbValue);
+    instanceData.markFieldDirty(field, dbValue);
   }
 }
 

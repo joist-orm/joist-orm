@@ -1040,6 +1040,32 @@ describe("EntityManager", () => {
     expect(b1.isDeletedEntity).toBe(true);
   });
 
+  it("keeps an entity dirty when only one of two changes reverts", async () => {
+    // Given an author whose age and SSN use bit 1 in separate dirty masks (indexes 1 and 33)
+    await insertAuthor({ first_name: "Alice", age: 42, ssn: "123" });
+    const author = await newEntityManager().load(Author, "1");
+    // And the author corrects the age
+    author.age = 43;
+    // And the author corrects the SSN
+    author.ssn = "456";
+    // When the author reverts only the age
+    author.age = 42;
+    // Then the author is still dirty
+    expect(author.isDirtyEntity).toBe(true);
+  });
+
+  it("marks an entity clean when its last change reverts", async () => {
+    // Given an author with an SSN on file
+    await insertAuthor({ first_name: "Alice", ssn: "123" });
+    const author = await newEntityManager().load(Author, "1");
+    // And a pending correction
+    author.ssn = "456";
+    // When the author restores the original SSN
+    author.ssn = "123";
+    // Then the author has no pending changes
+    expect(author.isDirtyEntity).toBe(false);
+  });
+
   it("can save entities", async () => {
     const em = newEntityManager();
     const a1 = em.create(Author, { firstName: "a1" });
@@ -1107,31 +1133,33 @@ describe("EntityManager", () => {
   });
 
   describe("touch", () => {
-    it("can touch an entity to force it to be flushed", async () => {
-      await insertAuthor({ first_name: "a1" });
+    it("flushes a touched entity even when its fields haven't changed", async () => {
+      // Given an author whose updatedAt is in the past
+      // The insert and flush can happen in the same millisecond and give the author identical timestamps.
+      await insertAuthor({ first_name: "a1", updated_at: jan1 });
       const em = newEntityManager();
-      // Given an existing author
       const a1 = await em.load(Author, "1");
-      // When we touch it
+      // When we touch the author without changing any fields
       em.touch(a1);
-      // Then it's not considered dirty
+      // Then the author is touched but still clean
       const { updatedAt } = a1;
       expect(a1.isDirtyEntity).toBe(false);
       expect(a1.isNewEntity).toBe(false);
       expect(a1.isDeletedEntity).toBe(false);
       expect(getInstanceData(a1).isTouched).toBe(true);
-      // But when we flush
+      // When we flush the touched author
       const result = await em.flush();
+      // Then Joist saves the author and clears the touch flag
       expect(result).toEqual([a1]);
       expect(getInstanceData(a1).isTouched).toBe(false);
-      // Then the hooks were ran
+      // And Joist ran beforeFlush and beforeUpdate but skipped beforeCreate and the mentor rule
       expect(a1.transientFields).toMatchObject({
         beforeFlushRan: true,
         beforeUpdateRan: true,
         beforeCreateRan: false,
         mentorRuleInvoked: 0,
       });
-      // And updatedAt bumped
+      // And the author has a new timestamp
       expect(a1.updatedAt).not.toEqual(updatedAt);
     });
 

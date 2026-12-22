@@ -2823,7 +2823,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             data[fieldName] = serde.fromRow(rowData, i);
             // Make the field look not-dirty
             if (changedFields.includes(fieldName)) {
-              instanceData.markFieldClean(fieldName);
+              instanceData.markFieldClean(field);
             }
           }
         }
@@ -3269,7 +3269,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         const fields = Object.keys(oldEntity.isNewEntity ? oldData : oldOriginalData);
         for (const field of fields) {
           // copy over originalData so .changes is consistent across ems
-          if (field in oldOriginalData) newInstanceData.markFieldDirty(field, maybeEntity(oldOriginalData[field]));
+          if (field in oldOriginalData) {
+            newInstanceData.markFieldDirty(
+              newInstanceData.metadata.allFields[field],
+              maybeEntity(oldOriginalData[field]),
+            );
+          }
           newData[field] = maybeEntity(oldData[field]);
         }
       }
@@ -4155,7 +4160,7 @@ function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, n
         const field = orm.metadata.allFields[updatedAt];
         // The clock can return the same timestamp twice. `setField` skips equal values, so mark the
         // field dirty ourselves to save the original timestamp for optimistic locking.
-        orm.markFieldDirty(updatedAt, getField(e, updatedAt, true));
+        orm.markFieldDirty(field, getField(e, updatedAt, true));
         const serde = field.serde as TimestampSerde<unknown>;
         orm.data[updatedAt] = serde.mapFromNow(now);
         rm.queueDownstreamReactables(e, field);

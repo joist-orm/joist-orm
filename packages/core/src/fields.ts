@@ -53,7 +53,7 @@ export function getField(entity: Entity, fieldName: string, isInternal = false):
  * already checked the warm bit, so we skip both steps here.
  *
  * Other callers should use `getField` to look up the index by name. A mismatched index could
- * warm another field and cause its getter to skip read hooks and column conversion.
+ * cache another column's value under `fieldName` and let that other field's getter skip its read hooks.
  */
 export function getColdField(entity: Entity, fieldName: string, index: number): any {
   return readField(entity, getInstanceData(entity), fieldName, false, index);
@@ -379,7 +379,7 @@ function readField(
   const plugins = getEmInternalApi(em).pluginManager;
   const isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
 
-  const field = metadata.allFields[fieldName];
+  const field = metadata.fieldsByIndex![index];
   if (!isInternal && field?.assertUnchanged) em.assertUnchanged(entity);
   // Hooks may replace a cached value, so inspect current storage only after they finish.
   const { data } = instanceData;

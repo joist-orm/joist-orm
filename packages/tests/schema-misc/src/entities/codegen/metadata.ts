@@ -5,8 +5,9 @@ import { Author } from "../Author";
 import { Book } from "../Book";
 import { DatabaseOwner } from "../DatabaseOwner";
 import { Painting } from "../Painting";
+import { Publisher } from "../Publisher";
 import { Tag } from "../Tag";
-import { artistConfig, authorConfig, bookConfig, databaseOwnerConfig, newArtist, newAuthor, newBook, newDatabaseOwner, newPainting, newTag, paintingConfig, tagConfig } from "../entities";
+import { artistConfig, authorConfig, bookConfig, databaseOwnerConfig, newArtist, newAuthor, newBook, newDatabaseOwner, newPainting, newPublisher, newTag, paintingConfig, publisherConfig, tagConfig } from "../entities";
 
 setRuntimeConfig({ temporal: false });
 
@@ -41,6 +42,7 @@ const paintingMetaColumns = {
   "updatedAt": new Column("updatedAt", false, false, false, true, true, undefined, new DateSerde("timestamp without time zone")),
   "artistId": new Column("artistId", false, false, false, false, true, () => artistMeta, new KeySerde("artist", "uuid")),
 } satisfies ColumnDescriptors;
+const publisherMetaColumns = { "id": new Column("id", false, true, false, false, true, () => publisherMeta, new KeySerde("publisher", "int")), "name": new Column("name", false, false, false, false, true, undefined, new PrimitiveSerde("character varying")) } satisfies ColumnDescriptors;
 const tagMetaColumns = { "id": new Column("id", false, true, false, false, true, () => tagMeta, new KeySerde("t", "int")), "title": new Column("title", false, false, false, false, true, undefined, new PrimitiveSerde("character varying")) } satisfies ColumnDescriptors;
 
 export const artistMeta: EntityMetadata<Artist> = {
@@ -194,6 +196,33 @@ export const paintingMeta: EntityMetadata<Painting> = {
 
 (Painting as any).metadata = paintingMeta;
 
+export const publisherMeta: EntityMetadata<Publisher> = {
+  cstr: Publisher,
+  type: "Publisher",
+  baseType: undefined,
+  idType: "tagged-string",
+  idDbType: "int",
+  tagName: "publisher",
+  tableName: "Publisher",
+  supportsEmExecute: true,
+  fields: {
+    "id": { kind: "primaryKey", fieldName: "id", fieldIdName: undefined, required: true, serde: new SimpleFieldSerde("id", publisherMetaColumns["id"]), immutable: true },
+    "name": { kind: "primitive", fieldName: "name", fieldIdName: undefined, derived: false, required: true, protected: false, type: "string", serde: new SimpleFieldSerde("name", publisherMetaColumns["name"]), immutable: false },
+  },
+  columns: publisherMetaColumns,
+  allFields: {},
+  fieldReadIndexes: { "id": 0, "name": 1 },
+  fieldReadWordCount: 1,
+  orderBy: undefined,
+  timestampFields: { createdAt: undefined, updatedAt: undefined, deletedAt: undefined },
+  config: publisherConfig,
+  factory: newPublisher,
+  baseTypes: [],
+  subTypes: [],
+};
+
+(Publisher as any).metadata = publisherMeta;
+
 export const tagMeta: EntityMetadata<Tag> = {
   cstr: Tag,
   type: "Tag",
@@ -224,5 +253,5 @@ export const tagMeta: EntityMetadata<Tag> = {
 
 (Tag as any).metadata = tagMeta;
 
-export const allMetadata = [artistMeta, authorMeta, bookMeta, databaseOwnerMeta, paintingMeta, tagMeta];
+export const allMetadata = [artistMeta, authorMeta, bookMeta, databaseOwnerMeta, paintingMeta, publisherMeta, tagMeta];
 configureMetadata(allMetadata);

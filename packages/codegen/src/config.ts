@@ -192,8 +192,6 @@ export type Config = z.infer<typeof config> & {
   __tableToEntityName?: Record<string, string>;
 };
 
-export const ormMaintainedFields = ["createdAt", "updatedAt"];
-
 /** Ensure the user doesn't have any typos in their config. */
 export function warnInvalidConfigEntries(config: Config, db: DbMetadata): void {
   const entitiesByName = groupBy(db.entities, (e) => e.name);

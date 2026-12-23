@@ -1,5 +1,6 @@
-import { CustomCollection, type Entity, Plugin } from "joist-orm";
+import { CustomCollection, type Entity, type Loaded, Plugin } from "joist-orm";
 import { insertAuthor, insertBook, insertBookReview, insertImage, insertPublisher } from "src/entities/inserts";
+import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
 import { newEntityManager } from "src/testEm";
 
 import { Author, Book, Image, ImageType, Publisher, newAuthor, newBookReview } from "../entities";
@@ -305,5 +306,19 @@ describe("CustomCollection", () => {
     // Then the reactive field reuses its cached value without recalculating
     expect(author.numberOfBooks.get).toBe(1);
     expect(author.transientFields.numberOfBooksCalcInvoked).toBe(calcsBefore);
+  });
+
+  it("recalculates .get after flush saves new entities", async () => {
+    // Given an author has a new book
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{}] });
+    // And a plugin caches their unsaved books after Joist writes the book, but before Joist marks it as saved
+    const cacheUnsavedBooks = () =>
+      void (author as Loaded<Author, "unsavedBooksCollection">).unsavedBooksCollection.get;
+    em.addPlugin(new AfterWritePlugin(cacheUnsavedBooks));
+    // When Joist saves the book
+    await em.flush();
+    // Then the author has no unsaved books
+    expect(await author.unsavedBooksCollection.load()).toEqual([]);
   });
 });

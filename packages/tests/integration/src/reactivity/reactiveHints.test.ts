@@ -20,6 +20,7 @@ import {
   Critic,
   Publisher,
   PublisherGroup,
+  Tag,
   TaskOld,
   User,
   newAuthor,
@@ -104,6 +105,28 @@ describe("reactiveHints", () => {
     expect(reverse(Book, Book, { tags: "name" })).toEqual([
       { entity: "Book", fields: ["tags"], path: [] },
       { entity: "Tag", fields: ["name"], path: ["books"] },
+    ]);
+  });
+
+  it("watches deletedAt on soft-deleted m2m members unless softDeletes is include", () => {
+    // Given Tag.books excludes soft-deleted books by default
+    // When reversing a hint through Tag.books
+    // Then Book.deletedAt triggers updates on Tag
+    expect(reverse(Tag, Tag, { books: "title" })).toEqual([
+      { entity: "Tag", fields: ["books"], path: [] },
+      { entity: "Book", fields: ["deletedAt", "title"], path: ["tags"] },
+    ]);
+    // And a read-only m2m hint keeps deletedAt read-only
+    expect(reverse(Tag, Tag, "books:ro")).toEqual([
+      { entity: "Tag", fields: [], path: [] },
+      { entity: "Tag", kind: "read-only", fields: ["books"], path: [] },
+      { entity: "Book", kind: "read-only", fields: ["deletedAt"], path: ["tags"] },
+    ]);
+    // When reversing a hint through Tag.authors, which has softDeletes: "include"
+    // Then Author.deletedAt is not added
+    expect(reverse(Tag, Tag, { authors: "firstName" })).toEqual([
+      { entity: "Tag", fields: ["authors"], path: [] },
+      { entity: "Author", fields: ["firstName"], path: ["tags"] },
     ]);
   });
 

@@ -54,6 +54,10 @@ export function hasProperty<T extends Entity, const H extends LoadHint<T>, V>(
  *
  * Call `someProperty.load()` to load the dependencies and calculate the value.
  * `em.populate` loads the dependencies so you can calculate the value later with `someProperty.get`.
+ *
+ * Only changes to fields in `reactiveHint` invalidate the cached value: include `"id"` if the callback reads
+ * `id`/`idMaybe`, include a collection's `orderBy` field if the result depends on sort order, and use
+ * `hasProperty` instead if it depends on lifecycle state like `isNewEntity`.
  */
 export function hasReactiveProperty<T extends Entity, const H extends ReactiveHint<T>, V>(
   reactiveHint: H,

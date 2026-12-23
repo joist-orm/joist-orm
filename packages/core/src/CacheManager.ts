@@ -71,7 +71,26 @@ export class CacheManager {
     if (this.#activeSlots && field.cacheSlots) this.#reset(field.cacheSlots);
   }
 
-  /** Resets caches affected by deleting an entity of `meta` (changes relation membership without calling `setField`). */
+  /**
+   * Batched `invalidateField` for non-`setField` state changes (i.e. `em.assignNewIds` assigning `id`, or
+   * `em.flush` assigning `id` and flipping `isNewEntity`).
+   *
+   * Built-in collections stay cached because assigning an id or saving an entity doesn't change membership.
+   *
+   * Reactive targets (`hasReactiveProperty`, `hasReactiveAsyncMethod`, `hasReactiveField`, etc.) are
+   * intentionally NOT unconditionally reset here: their contract is to only invalidate for fields declared
+   * in their reactive hint. Callbacks that read `id`/`idMaybe` must include `"id"` in their hint (so
+   * `fields` containing `Entity.id` resets them); callbacks that depend on `isNewEntity` should use
+   * `hasProperty` instead of `hasReactiveProperty`.
+   */
+  invalidateFields(fields: Iterable<Field>): void {
+    // Built-in collections use slots in `#cachesBySlot`, so `invalidateAnyWrite` clears `hasProperty`
+    // and custom relations without evicting `o2m`/`m2m`/`m2mEnum` arrays.
+    this.invalidateAnyWrite();
+    if (this.#activeSlots) this.#reset(union(fields, (field) => field.cacheSlots ?? []));
+  }
+
+  /** Resets caches affected by deleting an entity of `meta` (hides it from both ends of its relations without `setField`). */
   invalidateDelete(meta: EntityMetadata): void {
     this.invalidateAnyWrite();
     if (this.#activeSlots) this.#reset(meta.deleteCacheSlots!);

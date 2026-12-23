@@ -149,7 +149,7 @@ import { AsyncMethodPopulateSecret } from "src/relations/AsyncMethodSymbols.ts";
 import { AsyncPropertyImpl } from "src/relations/AsyncProperty.ts";
 import { type Collection } from "src/relations/Collection.ts";
 import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } from "src/relations/index.ts";
-import { LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
+import { type LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
 import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCollection.ts";
 import { PojoRowData, type RowData } from "src/RowData.ts";
@@ -2068,11 +2068,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       try {
         await this.driver.assignNewIds(this, todos);
       } finally {
-        // Ids are assigned without calling setField; we don't need to reset collection caches, but we do reset
-        // visibility b/c auth plugins often check ids. Do this even after a partial failure.
+        // Reset visibility b/c auth plugins often check ids; do this even after a partial failure.
         this.__api.pluginManager.visibilityVersion++;
       }
-      for (const e of entities) this.#entitiesById.set(e.idTagged, e);
+      // The driver assigns ids without calling `setField`. Register the entities before clearing caches so
+      // `onInvalidate` callbacks can call `em.getEntity`, and pass each type's `id` field for hints watching `id`.
+      const idFields = new Set<Field>();
+      for (const e of entities) {
+        this.#entitiesById.set(e.idTagged, e);
+        idFields.add(getMetadata(e).allFields["id"]);
+      }
+      this.#cacheManager.invalidateFields(idFields);
       return entities;
     })
       .loadMany(pendingEntities)
@@ -2450,22 +2456,28 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         await afterCommit(this.ctx, allFlushedEntities);
 
         // Update the `InstanceData` to reflect the new state
+        // Collect `id` fields for newly saved entities so caches watching `id` reset without `setField`
+        const changedFields = new Set<Field>();
         for (const e of allFlushedEntities) {
           const instanceData = getInstanceData(e);
-          if (e.isNewEntity && !e.isDeletedEntity) this.#entitiesById.set(e.idTagged, e);
+          if (e.isNewEntity && !e.isDeletedEntity) {
+            this.#entitiesById.set(e.idTagged, e);
+            // The driver might have just assigned this entity's id
+            changedFields.add(instanceData.metadata.allFields["id"]);
+          }
           instanceData.resetAfterFlushed();
           // Our own completed deletions have no remaining row version to protect.
           if (e.isDeletedEntity) this.#readSet.delete(e);
-          // Reset AsyncQueryProperties & LazyFields since DB state may have changed
+          // Reset AsyncQueryProperties since DB state may have changed
           const relations = stateOf(e).__relations;
           if (relations) {
             for (const rel of Object.values(relations)) {
-              if (rel instanceof AsyncPropertyImpl || rel instanceof LazyFieldImpl) rel.resetAfterFlush();
+              if (rel instanceof AsyncPropertyImpl) rel.resetAfterFlush();
             }
           }
         }
-        // `resetAfterFlushed` saves new entities without calling setField; we don't need to reset collection caches,
-        // but we do reset visibility b/c auth plugins often treat new entities differently.
+        // `resetAfterFlushed` marks new entities as saved without calling `setField`. Reset visibility b/c auth plugins
+        // often treat new entities differently. We call `invalidateFields` below to reset the other caches.
         this.__api.pluginManager.visibilityVersion++;
         // Update the joinRows refs to reflect the new state
         for (const joinRow of Object.values(joinRowTodos)) {
@@ -2481,6 +2493,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         this.#dataloaders = {};
         this.#batchLoaders = {};
         this.#preloadedRelations = new Map();
+
+        // Wait until we've updated everything above so `onInvalidate` callbacks see the flushed state
+        // (i.e. `em.getEntity` finds newly saved entities, and `isNewEntity` is `false`).
+        this.#cacheManager.invalidateFields(changedFields);
       }
 
       // Fixup the `deleted` field on entities that were created then immediately deleted
@@ -4141,6 +4157,9 @@ function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, n
         orm.markFieldDirty(updatedAt, getField(e, updatedAt, true));
         const serde = field.serde as TimestampSerde<unknown>;
         orm.data[updatedAt] = serde.mapFromNow(now);
+        // We skipped `setField`, so reset caches here. Otherwise a ReactiveField could read an old value from
+        // a property and save it. I.e. the property might return the author's latest `book.updatedAt`.
+        getEmInternalApi(e.em).cacheManager.invalidateField(field);
         rm.queueDownstreamReactables(e, field);
       }
     }

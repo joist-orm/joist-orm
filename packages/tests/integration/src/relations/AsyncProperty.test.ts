@@ -1,6 +1,7 @@
 import { isLoaded } from "joist-orm";
 import { Author, Publisher, SmallPublisher, newAuthor, newBook } from "src/entities";
 import { insertAuthor, insertComment, insertPublisher } from "src/entities/inserts";
+import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
 import { newEntityManager } from "src/testEm";
 
 describe("AsyncProperty", () => {
@@ -81,6 +82,35 @@ describe("AsyncProperty", () => {
     await em.populate(ann, { hint: "latestComments", forceReload: true });
     // Then her latest comments include both comments
     expect(ann.latestComments.get.map((c) => c.text)).toEqual(["First", "Second"]);
+  });
+
+  it("recalculates .get when a field changes, even if its callback updates a ReactiveField", async () => {
+    // Given Ann has loaded her books
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "1", ["books", "numberOfBooks", "nameWithBookCount"]);
+    // And she has a new book, so reading her name with its count also updates `numberOfBooks`.
+    // That update clears Joist's caches while the property is still calculating.
+    newBook(em, { author: ann });
+    expect(ann.nameWithBookCount.get).toBe("Ann (1)");
+    // When Ann changes her first name
+    ann.firstName = "Anna";
+    // Then the property returns the new name
+    expect(ann.nameWithBookCount.get).toBe("Anna (1)");
+  });
+
+  it("recalculates .get after flush saves new entities", async () => {
+    // Given Ann has a new book
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "1", "unsavedBooks");
+    newBook(em, { author: ann });
+    // And a plugin reads her unsaved books after Joist writes the book, but before Joist marks it as saved
+    em.addPlugin(new AfterWritePlugin(() => void ann.unsavedBooks.get));
+    // When Joist saves the book
+    await em.flush();
+    // Then Ann has no unsaved books
+    expect(ann.unsavedBooks.get).toEqual([]);
   });
 
   it("can load recursive properties", async () => {

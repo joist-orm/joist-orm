@@ -187,10 +187,7 @@ export function reverseReactiveHint<T extends Entity>(
   // to our `title` changing, `reactForOtherSide` tells us to react to our `author` field as well.
   if (reactForOtherSide) {
     const _fields = reactForOtherSideIsReadOnly ? readOnlyFields : fields;
-    _fields.push(reactForOtherSide);
-    if (meta.timestampFields?.deletedAt) {
-      _fields.push(meta.timestampFields.deletedAt);
-    }
+    _fields.push(...membershipFields(meta, reactForOtherSide));
   }
 
   // Look through the hint for our own fields, i.e. `["firstName", "lastName]`, and nested hints like `{ books: "title" }`.
@@ -274,15 +271,20 @@ function reverseSubHint(
         // "the other/reverse side", and JoinRows will trigger `queueDownstreamReactables` explicitly, instead of
         // `setField` which handles regular/non-m2m mutations.
         _fields.push(field.fieldName);
+        const otherMeta = field.otherMetadata();
         const otherFieldName = maybeAddTypeFilterSuffix(meta, field);
+        // For m2m, don't watch the opposite m2m collection (that causes over-reactivity), but still watch
+        // `deletedAt` when this m2m hides soft-deleted members so membership stays accurate on soft-delete.
+        const deletedAt =
+          field.softDeletes !== "include" || field.derived
+            ? getBaseMeta(otherMeta).timestampFields?.deletedAt
+            : undefined;
         return reverseReactiveHint(
           rootType,
-          field.otherMetadata().cstr,
+          otherMeta.cstr,
           subHint,
-          // For m2m, we can always pass undefined here, as otherwise having the opposite m2m collection
-          // recalc all of its children will cause over-reactivity
-          undefined,
-          false,
+          deletedAt,
+          isReadOnly ? "hint-read-only" : false,
           false,
         ).map(appendPath(otherFieldName));
       }
@@ -290,7 +292,9 @@ function reverseSubHint(
       case "o2o": {
         const isOtherReadOnly = field.otherMetadata().allFields[field.otherFieldName].immutable;
         const otherFieldName = maybeAddTypeFilterSuffix(meta, field);
-        // This is not a field, but we want our reverse side to be reactive, so pass reactForOtherSide
+        // This is not a field, but we want our reverse side to be reactive, so pass reactForOtherSide.
+        // Note we intentionally don't implicitly watch `o2m.orderBy`: most rules/RFs (e.g. counts/sums) don't
+        // depend on sort order, so order-sensitive hints should list the sort field explicitly.
         return reverseReactiveHint(
           rootType,
           field.otherMetadata().cstr,
@@ -309,7 +313,7 @@ function reverseSubHint(
       case "primaryKey":
       case "primitive":
       case "enum":
-        _fields.push(key);
+        if (!_fields.includes(key)) _fields.push(key);
         return [];
       case "m2mEnum":
         // An enum m2m is a leaf of enum codes (no "other side" entity to recurse into); like a m2m,
@@ -377,7 +381,7 @@ function reverseSubHint(
       maybeRecursive.push({
         kind: isReadOnly ? "read-only" : "update",
         entity: entityType,
-        fields: recursiveMembershipFields(meta, m2oFieldName),
+        fields: membershipFields(meta, m2oFieldName),
         path: [otherFieldName],
       });
       // Any reactables who were watching `parentsRecursive`, we'll back down to by going through `childrenRecursive`
@@ -397,7 +401,7 @@ function reverseSubHint(
       maybeRecursive.push({
         kind: isReadOnly ? "read-only" : "update",
         entity: entityType,
-        fields: recursiveMembershipFields(meta, m2oFieldName), // i.e. parent
+        fields: membershipFields(meta, m2oFieldName), // i.e. parent
         path: [otherFieldName], // i.e. parentsRecursive to tell them "observe your new childrenRecursive"
       });
       // Any reactables who were watching `childrenRecursive`, we'll up to by going through `parentsRecursive`
@@ -418,7 +422,7 @@ function reverseSubHint(
       maybeRecursive.push({
         kind: isReadOnly ? "read-only" : "update",
         entity: entityType,
-        fields: recursiveMembershipFields(meta, m2mFieldName),
+        fields: membershipFields(meta, m2mFieldName),
         path: [otherFieldName],
       });
       // Any reactables who were watching this recursive collection, we'll reach via the other direction
@@ -726,10 +730,16 @@ function appendPath(reverseField: string): (rt: ReactiveTarget) => ReactiveTarge
   };
 }
 
-/** Recursive membership changes on soft deletion or resurrection, even when the underlying relation is unchanged. */
-function recursiveMembershipFields(meta: EntityMetadata, fieldName: string): string[] {
+/**
+ * Returns the fields on `meta` that can change a collection's members.
+ *
+ * I.e. setting `Book.author` moves a book between authors. Setting `Book.deletedAt` hides the book from
+ * `author.books.get`, even though `Book.author` stays the same.
+ */
+function membershipFields(meta: EntityMetadata, fieldName: string): string[] {
+  // Only the base type has `timestampFields`, i.e. `SmallPublisher` inherits `Publisher.deletedAt`
   const deletedAt = getBaseMeta(meta).timestampFields?.deletedAt;
-  return deletedAt ? [fieldName, deletedAt] : [fieldName];
+  return deletedAt && deletedAt !== fieldName ? [fieldName, deletedAt] : [fieldName];
 }
 
 function isAllReadOnly(hint: any): boolean {

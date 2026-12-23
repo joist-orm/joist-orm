@@ -44,6 +44,7 @@ import {
   toJSON,
   type ToJsonHint,
   updatePartial,
+  type ValidJsonHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -571,7 +572,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
    * @see {@link https://joist-orm.io/advanced/json-payloads | Json Payloads} on the Joist docs
    */
   toJSON(): object;
-  toJSON<const H extends ToJsonHint<User>>(hint: H): Promise<JsonPayload<User, H>>;
+  toJSON<const H extends ToJsonHint<User>>(hint: H & ValidJsonHint<User, H>): Promise<JsonPayload<User, H>>;
   toJSON(hint?: any): object {
     return !hint || typeof hint === "string" ? super.toJSON() : toJSON(this, hint);
   }

@@ -11,6 +11,7 @@ import {
   type PublisherId,
   newAuthor,
   newSmallPublisher,
+  newUser,
 } from "src/entities";
 import {
   insertAuthor,
@@ -406,6 +407,80 @@ describe("Entity.json", () => {
     // Then the missing id does not prevent nested serialization
     expect(payload).toEqual({ books: [{ id: null, title: "New book" }] });
     expectTypeOf(payload).toEqualTypeOf<{ books: { id: BookId | null; title: string }[] }>();
+  });
+
+  it("rejects unknown keys that have no lambda", async () => {
+    // Given an author
+    const a = newAuthor(newEntityManager());
+    // When a hint misspells `lastName` next to a valid key
+    // @ts-expect-error lastNmae is not a key of Author
+    const payload = toJSON(a, { firstName: true, lastNmae: true });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("lastNmae");
+  });
+
+  it("rejects unknown keys in nested hints", async () => {
+    // Given an author with a book
+    const a = newAuthor(newEntityManager(), { books: [{}] });
+    // When the hint for the author's books misspells `title` next to a valid key
+    // @ts-expect-error ttile is not a key of Book
+    const payload = a.toJSON({ books: { order: true, ttile: true } });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("ttile");
+  });
+
+  it("rejects unknown keys for a property that returns a list of entities", async () => {
+    // Given an author with a comment, which the `latestComments` property returns
+    const a = newAuthor(newEntityManager(), { comments: [{}] });
+    // When the hint for the latest comments misspells `text` next to a valid key
+    // @ts-expect-error txet is not a key of Comment
+    const payload = toJSON(a, { latestComments: { id: true, txet: true } });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("txet");
+  });
+
+  it("rejects id keys that don't use the singular relation name", async () => {
+    // Given an author
+    const a = newAuthor(newEntityManager());
+    // When a hint asks for `booksIds` instead of `bookIds`
+    // @ts-expect-error booksIds is not a key of Author
+    const payload = toJSON(a, { firstName: true, booksIds: true });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("booksIds");
+  });
+
+  it("rejects id keys for derived relations that aren't stored in the database", async () => {
+    // Given an author, whose `latestComment` is calculated from other relations
+    const a = newAuthor(newEntityManager());
+    // When a hint asks for the latest comment's id
+    // @ts-expect-error latestCommentId is not a key of Author
+    const payload = toJSON(a, { firstName: true, latestCommentId: true });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("latestCommentId");
+  });
+
+  it("accepts the id keys of collections with irregular plurals", async () => {
+    // Given a user with a child. The id key for `children` is `childIds`, because its singular is `child`.
+    const em = newEntityManager();
+    const user = newUser(em);
+    const child = newUser(em, { parents: [user] });
+    await em.flush();
+    // When we request the children's ids
+    const payload = await user.toJSON({ childIds: true });
+    // Then we output only the ids
+    expect(payload).toEqual({ childIds: [child.id] });
+  });
+
+  it("accepts the id keys of reactive references", async () => {
+    // Given an author with a mentor, who is also the author's reactive `rootMentor`
+    const em = newEntityManager();
+    const mentor = newAuthor(em);
+    const author = newAuthor(em, { mentor });
+    await em.flush();
+    // When we request the root mentor's id
+    const payload = await author.toJSON({ rootMentorId: true });
+    // Then we output only the id
+    expect(payload).toEqual({ rootMentorId: mentor.id });
   });
 
   it("unwraps selected persisted lazy fields", async () => {

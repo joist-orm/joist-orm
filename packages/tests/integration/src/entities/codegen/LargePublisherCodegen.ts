@@ -35,6 +35,7 @@ import {
   toJSON,
   type ToJsonHint,
   updatePartial,
+  type ValidJsonHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -361,7 +362,9 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
    * @see {@link https://joist-orm.io/advanced/json-payloads | Json Payloads} on the Joist docs
    */
   toJSON(): object;
-  toJSON<const H extends ToJsonHint<LargePublisher>>(hint: H): Promise<JsonPayload<LargePublisher, H>>;
+  toJSON<const H extends ToJsonHint<LargePublisher>>(
+    hint: H & ValidJsonHint<LargePublisher, H>,
+  ): Promise<JsonPayload<LargePublisher, H>>;
   toJSON(hint?: any): object {
     return !hint || typeof hint === "string" ? super.toJSON() : toJSON(this, hint);
   }

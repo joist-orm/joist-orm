@@ -33,6 +33,10 @@ export function applyInheritanceUpdates(config: Config, db: DbMetadata): void {
       })),
       nonDeferredFks: meta.nonDeferredFks,
       nonDeferredManyToManyFks: meta.nonDeferredManyToManyFks,
+      // Read the tag from `meta`, because `assignTags` sets the tags of new entities after we make this copy
+      get tagName(): string {
+        return meta.tagName;
+      },
     };
     for (const timestamp of ["createdAt", "updatedAt", "deletedAt"] as const) {
       meta.physicalMetadata[timestamp] = meta.physicalMetadata.primitives.find(

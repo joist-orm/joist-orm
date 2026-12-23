@@ -1,5 +1,5 @@
 import { enumCollectionBatchLoader } from "src/batchloaders/enumCollectionBatchLoader.ts";
-import type { Cacheable } from "src/CacheManager.ts";
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { type EnumMetadata } from "src/EnumMetadata.ts";
 import {
   type Entity,
@@ -69,8 +69,9 @@ export function hasEnumCollection<T extends Entity, E>(): EnumCollection<T, E> {
 
 export class EnumCollectionImpl<T extends Entity, E>
   extends AbstractRelationImpl<T, E[]>
-  implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike, Cacheable
+  implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike, ReactiveCacheable
 {
+  cacheSlot?: number;
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
   #get: E[] | undefined;
@@ -159,7 +160,7 @@ export class EnumCollectionImpl<T extends Entity, E>
     }
     if (!this.#get) {
       this.#get = Object.freeze(this.#codesFor(this.entity)) as E[];
-      getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(this);
     }
     return this.#get;
   }

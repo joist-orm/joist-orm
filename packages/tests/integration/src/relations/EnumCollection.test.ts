@@ -485,18 +485,30 @@ describe("EnumCollection", () => {
     });
   });
 
-  it("reuses the frozen array until set changes the collection", () => {
-    // Given a publisher with a red logo
-    const publisher = newSmallPublisher(newEntityManager(), { logoColors: [Color.Red] });
-    // When we read its colors twice
-    const colors = publisher.logoColors.get;
-    // Then we get the same immutable list
-    expect(publisher.logoColors.get).toBe(colors);
-    expect(Object.isFrozen(colors)).toBe(true);
-    // When the publisher replaces its logo colors
-    publisher.logoColors.set([Color.Blue, Color.Green]);
-    // Then the new list follows enum order
-    expect(publisher.logoColors.get).toEqual([Color.Green, Color.Blue]);
+  describe("caching", () => {
+    it("reuses the frozen array until set changes the collection", () => {
+      // Given a publisher with a red logo
+      const publisher = newSmallPublisher(newEntityManager(), { logoColors: [Color.Red] });
+      // When we read its colors twice
+      const colors = publisher.logoColors.get;
+      // Then we get the same immutable list
+      expect(publisher.logoColors.get).toBe(colors);
+      expect(Object.isFrozen(colors)).toBe(true);
+      // When the publisher replaces its logo colors
+      publisher.logoColors.set([Color.Blue, Color.Green]);
+      // Then the new list follows enum order
+      expect(publisher.logoColors.get).toEqual([Color.Green, Color.Blue]);
+    });
+
+    it("reuses logo colors when a publisher changes name", () => {
+      // Given a publisher with a red logo
+      const publisher = newSmallPublisher(newEntityManager(), { logoColors: [Color.Red] });
+      const colors = publisher.logoColors.get;
+      // When the publisher changes name
+      publisher.name = "New name";
+      // Then the publisher keeps its color list
+      expect(publisher.logoColors.get).toBe(colors);
+    });
   });
 
   it("includes externally added values after a forced reload", async () => {

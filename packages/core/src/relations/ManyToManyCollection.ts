@@ -1,5 +1,5 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
-import type { Cacheable } from "src/CacheManager.ts";
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
@@ -41,8 +41,9 @@ export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<
 
 export class ManyToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements Collection<T, U>, Cacheable
+  implements Collection<T, U>, ReactiveCacheable
 {
+  cacheSlot?: number;
   readonly #field: ManyToManyField;
   #loadPromise: any;
   #state: M2MState<T, U>;
@@ -189,7 +190,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     if (cached) return cached;
 
     const entities = this.#state.doGet();
-    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this);
     if (withDeleted) {
       // The state mutates its array in place, so freeze a separate snapshot.
       this.#getWithDeleted = Object.freeze([...entities]) as U[];

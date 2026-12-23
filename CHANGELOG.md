@@ -5,7 +5,7 @@
 * Assigning an entity from another `EntityManager` to a many-to-one reference now throws. Load the target in the same `EntityManager` as the owner or assign its ID.
 * Many-to-many, reactive many-to-many, recursive, custom, and enum collections now cache and freeze the arrays returned by `get`, `getWithDeleted` (where available), and `load()`, like one-to-many collections. Calls such as `book.tags.get.push(tag)` now throw. Use `book.tags.add(tag)` to change membership or `[...book.tags.get]` for a mutable copy.
 * Joist now reuses the result of custom collection getters, including `hasManyThrough` and `hasManyDerived`, between ORM mutations. If a getter depends on external state, repopulate it when that state changes, e.g. `await publisher.populate({ hint: "publicReviews", forceReload: true })`.
-* On EMs with a `canViewEntity` plugin, collections cache the plugin's answers until the next ORM mutation or flush, so repeated `get` calls return the same array. If a plugin's answer changes for another reason, i.e. it loads a new permission grant, it must call `this.invalidatePermissions()` before the next read. Otherwise collections keep returning the old members.
+* Collections can reuse cached `canViewEntity` decisions across field edits. Plugins must call `this.invalidatePermissions()` whenever a decision can change, including when a field edit affects access. For example, if a book's title controls access, invalidate permissions in `beforeSetField` for `Book.title`. Otherwise a collection can still show a book after the caller loses access.
 
 ## [2.0.3](https://github.com/joist-orm/joist-orm/compare/v2.0.2...v2.0.3) (2026-01-23)
 

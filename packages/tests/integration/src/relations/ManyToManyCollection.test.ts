@@ -1349,5 +1349,25 @@ describe("ManyToManyCollection", () => {
       // Then Joist saves exactly one assignment for the same book and tag
       expect(await select("books_to_tags")).toMatchObject([{ book_id: 1, tag_id: 1 }]);
     });
+
+    it("reuses the tag's author list when it includes soft-deleted authors", () => {
+      // Given a tag that includes soft-deleted authors
+      const tag = newTag(newEntityManager(), { authors: [{}] });
+      const authors = tag.authors.get;
+      // When an author is soft-deleted
+      authors[0].deletedAt = new Date();
+      // Then the tag retains the same list
+      expect(tag.authors.get).toBe(authors);
+    });
+
+    it("reuses a book's tags after a title change", () => {
+      // Given a book with one tag
+      const book = newBook(newEntityManager(), { tags: [{}] });
+      const tags = book.tags.get;
+      // When the book changes title
+      book.title = "New title";
+      // Then the book keeps its tag list
+      expect(book.tags.get).toBe(tags);
+    });
   });
 });

@@ -1,5 +1,5 @@
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
-import type { Cacheable } from "src/CacheManager.ts";
+import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { getStoredField, isSoftDeleted } from "src/fields.ts";
@@ -40,8 +40,9 @@ export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> 
 
 export class OneToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements Collection<T, U>, Cacheable
+  implements Collection<T, U>, ReactiveCacheable
 {
+  cacheSlot?: number;
   readonly #field: OneToManyField;
   #state: O2MState<T, U>;
   #loadPromise: any;
@@ -135,7 +136,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (this.#getSorted !== undefined) return this.#getSorted;
     this.#getSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: false })) as U[];
-    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+    this.#registerCache();
     return this.#getSorted;
   }
 
@@ -143,8 +144,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (this.#allSorted !== undefined) return this.#allSorted;
     this.#allSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: true })) as U[];
-    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+    this.#registerCache();
     return this.#allSorted;
+  }
+
+  #registerCache(): void {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    // Collections with a sync-derived or custom `orderBy` have no slot and fall back to any-write invalidation.
+    if (this.cacheSlot !== undefined) cacheManager.register(this);
+    else cacheManager.registerAnyWrite(this);
   }
 
   set(values: readonly U[]): void {

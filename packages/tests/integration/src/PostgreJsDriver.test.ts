@@ -1,7 +1,7 @@
 import { EntityManager, newPgConnectionConfig } from "joist-orm";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
 import { BindParam, Pool } from "postgrejs";
-import { Author } from "src/entities";
+import { Author, Tag } from "src/entities";
 import { insertAuthor } from "src/entities/inserts";
 import { knex, newEntityManager } from "src/testEm";
 
@@ -85,6 +85,23 @@ describe("PostgreJsDriver", () => {
     const reloaded = await new EntityManager({}, { driver: new PostgreJsDriver(pool) }).load(Author, author.id);
     // Then bytes outside the certificate view were not persisted
     expect(Array.from(reloaded.certificate!)).toEqual([0, 128, 255]);
+  });
+
+  it("flushes new entities when the pool has a single connection", async () => {
+    // Given a pool with one connection, so a query outside the flush's transaction waits forever for a connection
+    const { ssl, ...config } = newPgConnectionConfig();
+    const singlePool = new Pool({ ...config, ssl: ssl ? {} : undefined, requireSSL: !!ssl, timezone: "UTC", max: 1 });
+    // And a new tag. The flush assigns its id inside the transaction, because the tag has no reactive field that needs
+    // the id earlier.
+    const ctx = { ...newEntityManager().ctx };
+    const em = new EntityManager(ctx, { driver: new PostgreJsDriver(singlePool) });
+    // Point the context's `em` at our new `EntityManager`, because hooks read it, i.e. Author's `beforeFlush`
+    Object.assign(ctx, { em });
+    em.create(Tag, { name: "t1" });
+    // When we flush
+    await em.flush().finally(() => singlePool.close());
+    // Then the tag is saved
+    expect(await knex.select("id", "name").from("tags")).toEqual([{ id: 1, name: "t1" }]);
   });
 
   it("accepts explicit bytea parameters without Buffer methods", async () => {

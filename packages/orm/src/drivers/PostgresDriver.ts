@@ -71,7 +71,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
 
     // Sequences assign IDs before bulk insertion, including mutually dependent new entities.
     this.#idAssigner =
-      opts?.idAssigner ?? new SequenceIdAssigner(async (sql) => (await this.query(undefined, sql, [])).rows);
+      opts?.idAssigner ??
+      new SequenceIdAssigner(async (sql, txn) => (await this.query(txn as pg.PoolClient | undefined, sql, [])).rows);
 
     this.lazyRows = !!opts?.lazyRows && ensureLazyDataRows();
     this.executeFindRowData = this.lazyRows
@@ -109,8 +110,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   }
 
   /** Assigns identifiers with the configured strategy before dependent writes. */
-  async assignNewIds(_: EntityManager, todos: Record<string, Todo>): Promise<void> {
-    await this.#idAssigner.assignNewIds(todos);
+  async assignNewIds(em: EntityManager, todos: Record<string, Todo>): Promise<void> {
+    await this.#idAssigner.assignNewIds(todos, em.txn);
   }
 
   /** Flushes PostgreSQL operations on the active node-pg transaction. */
@@ -120,7 +121,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     joinRows: Record<string, JoinRowTodo>,
   ): Promise<void> {
     const txn = (em.txn ?? fail("Expected EntityManager.txn to be set")) as pg.PoolClient;
-    await this.#idAssigner.assignNewIds(entityTodos);
+    await this.#idAssigner.assignNewIds(entityTodos, txn);
     await flushPostgres((sql, bindings) => this.query(txn, sql, bindings), entityTodos, joinRows);
   }
 

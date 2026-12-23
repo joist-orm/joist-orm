@@ -32,7 +32,7 @@ export class BunPgDriver implements Driver<TransactionSQL> {
 
   constructor(_sql: SQL = sql) {
     this.#sql = _sql;
-    this.#idAssigner = new SequenceIdAssigner((s) => this.#sql.unsafe(s));
+    this.#idAssigner = new SequenceIdAssigner((s, txn) => ((txn as TransactionSQL | undefined) ?? this.#sql).unsafe(s));
   }
 
   executeFind(
@@ -75,7 +75,7 @@ export class BunPgDriver implements Driver<TransactionSQL> {
 
   async flush(em: EntityManager, todos: Record<string, Todo>, joinRows: Record<string, JoinRowTodo>): Promise<void> {
     const sql = (em.txn ?? fail("Expected EntityManager.txn to be set")) as TransactionSQL;
-    await this.#idAssigner.assignNewIds(todos);
+    await this.#idAssigner.assignNewIds(todos, sql);
     const ops = generateOps(todos);
     // Do INSERTs+UPDATEs first so that we avoid DELETE cascades invalidating oplocks
     // See https://github.com/joist-orm/joist-orm/issues/591

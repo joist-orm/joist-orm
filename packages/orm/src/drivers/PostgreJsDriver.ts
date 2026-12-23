@@ -54,7 +54,8 @@ export class PostgreJsDriver implements Driver<Connection> {
     this.#preloadPlugin = opts?.preloadPlugin;
 
     this.#idAssigner =
-      opts?.idAssigner ?? new SequenceIdAssigner(async (sql) => (await this.query(undefined, sql, [])).rows);
+      opts?.idAssigner ??
+      new SequenceIdAssigner(async (sql, txn) => (await this.query(txn as Connection | undefined, sql, [])).rows);
   }
 
   /** Executes through the native pool or the transaction's native connection. */
@@ -79,8 +80,8 @@ export class PostgreJsDriver implements Driver<Connection> {
   }
 
   /** Assigns identifiers with the configured strategy before dependent writes. */
-  async assignNewIds(_: EntityManager, todos: Record<string, Todo>): Promise<void> {
-    await this.#idAssigner.assignNewIds(todos);
+  async assignNewIds(em: EntityManager, todos: Record<string, Todo>): Promise<void> {
+    await this.#idAssigner.assignNewIds(todos, em.txn);
   }
 
   /** Flushes PostgreSQL operations on the active native PostgreJS transaction. */
@@ -90,7 +91,7 @@ export class PostgreJsDriver implements Driver<Connection> {
     joinRows: Record<string, JoinRowTodo>,
   ): Promise<void> {
     const txn = (em.txn ?? fail("Expected EntityManager.txn to be set")) as Connection;
-    await this.#idAssigner.assignNewIds(entityTodos);
+    await this.#idAssigner.assignNewIds(entityTodos, txn);
     await flushPostgres((sql, bindings) => this.query(txn, sql, bindings), entityTodos, joinRows);
   }
 

@@ -5,12 +5,22 @@ import type { Todo } from "src/flush/Todo.ts";
 import { keyToTaggedId } from "src/keys.ts";
 
 export interface IdAssigner {
-  /** Assigns IDs only to inserts that have none; a previously assigned identity must never change. */
-  assignNewIds(todos: Record<string, Todo>): Promise<void>;
+  /**
+   * Assigns IDs only to inserts that have none; a previously assigned identity must never change.
+   *
+   * Assigners that query the database should use the `txn` connection when it is defined (see `QueryRunner`). The `txn`
+   * is the `EntityManager`'s open transaction, or undefined when it has none.
+   */
+  assignNewIds(todos: Record<string, Todo>, txn: unknown): Promise<void>;
 }
 
-/** Super-small/dumb wrapper around maybe-Knex/maybe-postgres.js/maybe-Bun-sql libraries. */
-type QueryRunner = (sql: string) => Promise<any[]>;
+/**
+ * Super-small/dumb wrapper around maybe-Knex/maybe-postgres.js/maybe-Bun-sql libraries.
+ *
+ * Runners should use the `txn` connection when it is defined. If they ask the pool for a second connection instead,
+ * concurrent flushes can deadlock. I.e. in a pool of 10, ten flushes each hold a connection and wait for an eleventh.
+ */
+type QueryRunner = (sql: string, txn: unknown) => Promise<any[]>;
 
 /**
  * Assigns all new entities an id directly from their corresponding sequence generator, instead of via INSERTs.
@@ -25,7 +35,7 @@ export class SequenceIdAssigner implements IdAssigner {
     this.#runner = runner;
   }
 
-  async assignNewIds(todos: Record<string, Todo>): Promise<void> {
+  async assignNewIds(todos: Record<string, Todo>, txn: unknown): Promise<void> {
     const seqStatements: string[] = [];
     Object.values(todos).forEach((todo) => {
       // Even if we have INSERTs, the user may have already assigned ids...
@@ -39,7 +49,7 @@ export class SequenceIdAssigner implements IdAssigner {
     if (seqStatements.length > 0) {
       // There will be 1 per table; 1 single insert should be fine but we might need to batch for super-large schemas?
       const sql = seqStatements.join(" UNION ALL ");
-      const result = await this.#runner(sql);
+      const result = await this.#runner(sql, txn);
       let i = 0;
       Object.values(todos).forEach((todo) => {
         for (const insert of todo.inserts.filter((e) => e.idMaybe === undefined)) {

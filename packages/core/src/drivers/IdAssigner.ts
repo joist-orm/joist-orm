@@ -3,6 +3,7 @@ import * as crypto from "crypto";
 import { getInstanceData } from "src/BaseEntity.ts";
 import type { Todo } from "src/flush/Todo.ts";
 import { keyToTaggedId } from "src/keys.ts";
+import { kq } from "src/queries/sql/keywords.ts";
 
 export interface IdAssigner {
   /**
@@ -41,7 +42,9 @@ export class SequenceIdAssigner implements IdAssigner {
       // Even if we have INSERTs, the user may have already assigned ids...
       const needsIds = todo.inserts.filter((e) => e.idMaybe === undefined);
       if (needsIds.length > 0) {
-        const sequenceName = `${todo.metadata.tableName}_id_seq`;
+        // Quote camel-cased names, because Postgres lower-cases an unquoted name, even inside `nextval('...')`.
+        // I.e. `nextval('Publisher_id_seq')` looks for a `publisher_id_seq` sequence.
+        const sequenceName = kq(`${todo.metadata.tableName}_id_seq`);
         const sql = `select nextval('${sequenceName}') from generate_series(1, ${needsIds.length})`;
         seqStatements.push(sql);
       }

@@ -84,4 +84,12 @@ exports.up = (b) => {
       PRIMARY KEY ("databaseOwnerId", "tagId")
     );
   `);
+
+  // For testing that Joist quotes the `Publisher_id_seq` sequence, because the table name has a capital letter
+  b.sql(`
+    CREATE TABLE "Publisher" (
+      id SERIAL PRIMARY KEY,
+      name varchar(255) NOT NULL
+    );
+  `);
 };

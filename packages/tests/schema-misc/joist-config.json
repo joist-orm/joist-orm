@@ -9,6 +9,7 @@
     "Book": { "tag": "b" },
     "DatabaseOwner": { "tag": "do" },
     "Painting": { "tag": "p" },
+    "Publisher": { "tag": "publisher" },
     "Tag": { "tag": "t" }
   },
   "entitiesDirectory": "./src/entities",

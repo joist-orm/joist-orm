@@ -72,7 +72,8 @@ interface PluginMethods {
   beforeSetField?(entity: Entity, field: string, newValue: any): void;
 
   /**
-   * Called before a find operation is executed.
+   * Joist calls `beforeFind` on each logical query before looking up a cached prepared find or grouping finds into a batch.
+   * Adding a predicate can separate batches. Changing only its bound value can still let the finds share SQL.
    *
    * @param meta Metadata for the entity type being queried
    * @param operation The type of find operation being performed

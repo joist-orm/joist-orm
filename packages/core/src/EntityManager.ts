@@ -27,6 +27,7 @@ import { findPaginatedDataLoader } from "src/dataloaders/findPaginatedDataLoader
 import { type lensOperation } from "src/dataloaders/lensDataLoader.ts";
 import type { manyToManyFindOperation } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import type { oneToManyFindOperation } from "src/dataloaders/oneToManyFindDataLoader.ts";
+import type { PreparedFind } from "src/dataloaders/prepareFind.ts";
 import { setAsyncDefaults, setSyncDefaults } from "src/defaults.ts";
 import { type Driver } from "src/drivers/index.ts";
 // We alias `Entity => EntityW` to denote "Entity wide" i.e. the non-narrowed Entity
@@ -373,6 +374,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   #hasVisibilityHook = false;
   #dataloaders: Record<string, LoaderCache> = {};
   #batchLoaders: Record<string, Record<string, BatchLoader<any>>> = {};
+  /** Reuses optimized queries across finds and flushes (`null` means known to return no rows, i.e. `{ id: [] }`). */
+  #preparedFindCache = new Map<string, PreparedFind | null>();
   readonly #joinRows: Record<string, JoinRows> = {};
   /** Stores any `source -> downstream` reactions to recalc during `em.flush`. */
   readonly #rm = new ReactionsManager(this);
@@ -550,6 +553,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       clearDataloaders() {
         em.#dataloaders = {};
         em.#batchLoaders = {};
+      },
+
+      get preparedFindCache() {
+        return em.#preparedFindCache;
       },
 
       clearPreloadedRelations() {
@@ -874,27 +881,24 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   /**
-   * Runs pre-SQL find hooks and optimizations against a parsed query.
+   * Runs `beforeFind` hooks and `optimizeCollectionJoins` on a parsed query before `executeFind`
+   * or `executeFindRowData` executes it.
    *
-   * This allows plugins to see "pre-batched" / "logical" query ASTs, instead of our
-   * more complicated `_find` batched queries. The flow would be:
-   *
-   * - A loader calls `prepareFind(originalQuery)`
-   * - Plugins inspect/modify the query as/if needed
-   * - The loader crafts a new, more complicated query that embeds the originalQuery
-   * - The loader calls `executePreparedFind` with the 2nd query
+   * Separating preparation from `executePreparedFind` lets plugins see "pre-batched" / "logical"
+   * query ASTs instead of our more complicated `_find` batched queries (batched find loaders run
+   * the same step via `prepareFindForBatch` so they can cache prepared queries).
    */
   private prepareFind(
     meta: EntityMetadata,
     operation: FindOperation,
     parsed: ParsedFindQuery,
     settings: FindSettings & { checkLimit?: boolean },
-  ) {
+  ): { checkLimit: boolean | undefined; findSettings: FindSettings } {
     const { checkLimit, ...findSettings } = settings;
     const { pluginManager } = getEmInternalApi(this);
-    // Plugins may mutate the settings object, so return the post-hook version that loaders must reuse.
+    // Plugins may mutate `findSettings`, so return the updated object instead of letting callers reuse `settings`.
     pluginManager.beforeFind(meta, operation, parsed, findSettings);
-    optimizeCollectionJoins(parsed, settings);
+    optimizeCollectionJoins(parsed, findSettings);
     return { checkLimit, findSettings };
   }
 
@@ -3599,6 +3603,7 @@ export interface EntityManagerInternalApi {
   get cacheManager(): CacheManager;
   pluginManager: PluginManager;
   clearDataloaders(): void;
+  readonly preparedFindCache: Map<string, PreparedFind | null>;
   clearPreloadedRelations(): void;
   markMaybePending(entity: EntityW): void;
   unmarkMaybePending(entity: EntityW): void;

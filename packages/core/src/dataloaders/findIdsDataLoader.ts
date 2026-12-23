@@ -1,9 +1,10 @@
+import { collectAndReplaceArgs, createColumnValuesFromPrepared } from "src/dataloaders/findDataLoader.ts";
 import {
-  collectAndReplaceArgs,
-  collectBindingsAndBatchKey,
-  createColumnValuesFromPrepared,
+  type FindBatchEntry,
+  cloneQueryWithBindings,
+  prepareFindForBatch,
   queryFilterHash,
-} from "src/dataloaders/findDataLoader.ts";
+} from "src/dataloaders/prepareFind.ts";
 import type { Entity } from "src/Entity.ts";
 import type { EntityManager, MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
@@ -15,7 +16,6 @@ import type {
   FindParseOptions,
 } from "src/queries/find/EntityFilter.ts";
 import { type ParsedFindQuery, parseFindQuery } from "src/queries/find/QueryParser.ts";
-import { isQueryProvablyEmpty } from "src/queries/find/QueryVisitor.ts";
 import { kq } from "src/queries/sql/keywords.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
 import { fail } from "src/utils.ts";
@@ -35,22 +35,21 @@ export function findIdsDataLoader<T extends Entity>(
 
   const meta = getMetadata(type);
   const query = parseFindQuery(meta, where, parseOpts);
-  const { findSettings } = em["prepareFind"](meta, findIdsOperation, query, { ...findOpts, limit: undefined });
-  if (isQueryProvablyEmpty(query)) return Promise.resolve([]);
-
-  const { bindings, batchKey } = collectBindingsAndBatchKey(meta, query);
-  const prepared = { query, bindings, findSettings };
+  const entry = prepareFindForBatch(em, meta, findIdsOperation, query, { ...findOpts, limit: undefined });
+  if (!entry) return Promise.resolve([]);
 
   return em
-    .getLoader<typeof prepared, string[]>(
+    .getLoader<FindBatchEntry, string[]>(
       findIdsOperation,
-      batchKey,
+      entry.prepared.batchKey,
       async (entries) => {
         // We're guaranteed that these queries all have the same structure
+        const { prepared, bindings } = entries[0];
+        const { findSettings } = prepared;
+        const query = cloneQueryWithBindings(prepared.query, bindings);
 
         // Don't bother with the CTE if there's only 1 query (or each query has exactly the same filter values)
         if (entries.length === 1) {
-          const { query, findSettings } = entries[0];
           const primary = query.tables.find((t) => t.join === "primary") ?? fail("No primary");
           query.selects = [`${kq(primary.alias)}.id as id`];
           query.orderBys = [{ alias: primary.alias, column: "id", order: "ASC" }];
@@ -69,7 +68,6 @@ export function findIdsDataLoader<T extends Entity>(
         // ) _data
 
         // Build the list of 'arg1', 'arg2', ... strings
-        const { query, findSettings } = entries[0];
         const args = collectAndReplaceArgs(query, entries);
         const argsColumns = [{ columnName: "tag", dbType: "int" }, ...args.map((a) => a.column)];
 
@@ -102,5 +100,5 @@ export function findIdsDataLoader<T extends Entity>(
       // Our filter/order tuple is a complex object, so use a stable cache key to ensure caching works.
       { cacheKeyFn: queryFilterHash },
     )
-    .load(prepared);
+    .load(entry);
 }

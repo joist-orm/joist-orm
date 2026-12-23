@@ -1,4 +1,4 @@
-import { type ParsedFindQuery, Plugin, aliases } from "joist-orm";
+import { type EntityMetadata, type FindOperation, type ParsedFindQuery, Plugin, aliases } from "joist-orm";
 import {
   AdvanceStatus,
   Author,
@@ -11,7 +11,14 @@ import {
   PublisherType,
   SmallPublisher,
 } from "src/entities";
-import { insertAuthor, insertPublisher } from "src/entities/inserts";
+import {
+  insertAuthor,
+  insertBook,
+  insertBookReview,
+  insertBookToTag,
+  insertPublisher,
+  insertTag,
+} from "src/entities/inserts";
 import { jan1 } from "src/testDates";
 import { newEntityManager, numberOfQueries, queries, resetQueryCount } from "src/testEm";
 import { zeroTo } from "src/utils";
@@ -796,5 +803,167 @@ describe("em.find / batch", () => {
     expect(impossible).toEqual([]);
     expect(viable).toMatchEntity([{ firstName: "a1" }]);
     expect(numberOfQueries).toBe(1);
+  });
+
+  describe("prepared find cache", () => {
+    class MinAgePlugin extends Plugin {
+      calls = 0;
+      constructor(public minAge?: number) {
+        super();
+      }
+
+      beforeFind(_meta: EntityMetadata, _operation: FindOperation, query: ParsedFindQuery): void {
+        this.calls++;
+        if (this.minAge === undefined) return;
+        query.condition ??= { kind: "exp", op: "and", conditions: [] };
+        query.condition.conditions.push({
+          kind: "column",
+          alias: "a",
+          column: "age",
+          dbType: "int",
+          cond: { kind: "gte", value: this.minAge },
+        });
+      }
+    }
+
+    it("separates batches when beforeFind restricts only one of two identical finds", async () => {
+      // Given a 25-year-old author
+      await insertAuthor({ first_name: "a1", age: 25 });
+      const em = newEntityManager();
+      // And a plugin that leaves trusted finds unrestricted
+      const plugin = new MinAgePlugin();
+      em.addPlugin(plugin);
+      resetQueryCount();
+      // When a trusted caller searches freely and an untrusted caller repeats the search with a minimum age of 30
+      const trusted = em.find(Author, { firstName: "a1" });
+      plugin.minAge = 30;
+      const [trustedAuthors, restrictedAuthors] = await Promise.all([trusted, em.find(Author, { firstName: "a1" })]);
+      // Then Joist runs separate queries and only the trusted caller sees the author
+      expect(numberOfQueries).toEqual(2);
+      expect(trustedAuthors).toMatchEntity([{ firstName: "a1" }]);
+      expect(restrictedAuthors).toEqual([]);
+    });
+
+    it("batches finds with different minimum ages and applies each caller's restriction", async () => {
+      // Given an author who meets only the lower age threshold
+      await insertAuthor({ first_name: "a1", age: 25 });
+      const em = newEntityManager();
+      // And a plugin that initially requires authors to be at least 20
+      const plugin = new MinAgePlugin(20);
+      em.addPlugin(plugin);
+      resetQueryCount();
+      // When the second caller requires authors to be at least 30
+      const first = em.find(Author, { firstName: "a1" });
+      plugin.minAge = 30;
+      const [firstAuthors, secondAuthors] = await Promise.all([first, em.find(Author, { firstName: "a1" })]);
+      // Then one SQL query returns the author only to the first caller
+      expect(numberOfQueries).toEqual(1);
+      expect(firstAuthors).toMatchEntity([{ firstName: "a1" }]);
+      expect(secondAuthors).toEqual([]);
+    });
+
+    it("applies a newly registered beforeFind plugin to a previously cached query shape", async () => {
+      // Given two young authors
+      await insertAuthor({ first_name: "a1", age: 15 });
+      await insertAuthor({ first_name: "a2", age: 15 });
+      const em = newEntityManager();
+      // And an initial find warms the prepared find cache before we add a plugin
+      const before = await em.find(Author, { firstName: "a1" });
+      expect(before).toMatchEntity([{ firstName: "a1" }]);
+
+      // When we add a beforeFind plugin and run the same query shape again
+      const plugin = new MinAgePlugin(20);
+      em.addPlugin(plugin);
+      const after = await em.find(Author, { firstName: "a2" });
+
+      // Then the new plugin filters out a2
+      expect(plugin.calls).toEqual(1);
+      expect(after).toEqual([]);
+    });
+
+    it("reuses a cached collection-join query with fresh bindings across batches", async () => {
+      // Given two publishers, each with an author, a book, a tag, and a review
+      await insertPublisher({ name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ first_name: "a2", publisher_id: 2 });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 2 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 2 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      await insertBookReview({ book_id: 2, rating: 3 });
+      const em = newEntityManager();
+      resetQueryCount();
+
+      // When two concurrent finds filter by publisher, tags, and reviews (rewriting both collections to EXISTS)
+      const [b1, b2] = await Promise.all([
+        em.find(Book, { author: { publisher: "p:1" }, tags: { name: "t1" }, reviews: { rating: 5 } }),
+        em.find(Book, { author: { publisher: "p:2" }, tags: { name: "t2" }, reviews: { rating: 3 } }),
+      ]);
+
+      // Then both batch into one query and each receives its matching book
+      expect(numberOfQueries).toEqual(1);
+      expect(b1).toMatchEntity([{ title: "b1" }]);
+      expect(b2).toMatchEntity([{ title: "b2" }]);
+
+      // When a second batch reuses the cached query with one mismatched tag/review pair and one match
+      const [miss, hit] = await Promise.all([
+        em.find(Book, { author: { publisher: "p:1" }, tags: { name: "t2" }, reviews: { rating: 5 } }),
+        em.find(Book, { author: { publisher: "p:2" }, tags: { name: "t2" }, reviews: { rating: 3 } }),
+      ]);
+
+      // Then each find uses its own bindings without leaking values from the first batch
+      expect(miss).toEqual([]);
+      expect(hit).toMatchEntity([{ title: "b2" }]);
+    });
+
+    it("keeps empty-in and non-empty-in queries separate in the prepared find cache", async () => {
+      // Given an existing author
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      resetQueryCount();
+
+      // When an empty-in find runs before a non-empty-in find and then runs again
+      const emptyFirst = await em.find(Author, { id: [] });
+      const found = await em.find(Author, { id: ["a:1"] });
+      const emptySecond = await em.find(Author, { id: [] });
+
+      // Then only the non-empty-in find queries the database
+      expect(emptyFirst).toEqual([]);
+      expect(found).toMatchEntity([{ firstName: "a1" }]);
+      expect(emptySecond).toEqual([]);
+      expect(numberOfQueries).toEqual(1);
+    });
+
+    it("runs beforeFind for every findIds, findCount, and paginated find", async () => {
+      // Given two adult authors and one underage author
+      await insertAuthor({ first_name: "a1", age: 25 });
+      await insertAuthor({ first_name: "a2", age: 30 });
+      await insertAuthor({ first_name: "young", age: 15 });
+      const em = newEntityManager();
+      // And a plugin that requires authors to be at least 20
+      const plugin = new MinAgePlugin(20);
+      em.addPlugin(plugin);
+
+      // When findIds, findCount, and paginated find each run twice with different filter values
+      const ids1 = await em.findIds(Author, { firstName: "a1" });
+      const ids2 = await em.findIds(Author, { firstName: "a2" });
+      const count1 = await em.findCount(Author, { firstName: "a1" });
+      const count2 = await em.findCount(Author, { firstName: "young" });
+      const page1 = await em.find(Author, { firstName: "a1" }, { limit: 1 });
+      const page2 = await em.find(Author, { firstName: "a2" }, { limit: 1 });
+
+      // Then beforeFind runs six times and excludes the underage author
+      expect(plugin.calls).toEqual(6);
+      expect(ids1).toEqual(["a:1"]);
+      expect(ids2).toEqual(["a:2"]);
+      expect(count1).toEqual(1);
+      expect(count2).toEqual(0);
+      expect(page1).toMatchEntity([{ firstName: "a1" }]);
+      expect(page2).toMatchEntity([{ firstName: "a2" }]);
+    });
   });
 });

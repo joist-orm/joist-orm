@@ -1,5 +1,5 @@
 import type DataLoader from "dataloader";
-import { whereFilterHash } from "src/dataloaders/findDataLoader.ts";
+import { whereFilterHash } from "src/dataloaders/prepareFind.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager, TooManyError, sameEntity } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";

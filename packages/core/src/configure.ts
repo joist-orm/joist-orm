@@ -129,6 +129,9 @@ function installReactiveMetadataGetters(metas: EntityMetadata[]): void {
       // Same "AndSub" reasoning as `reactiveRules`, just for the post-flush/pre-commit commit rules.
       return getBaseSelfAndSubMetas(meta).flatMap((m) => m.config.__data.reactiveCommitRules);
     });
+    defineLazyGetter(meta, "syncDefaults", function buildSyncDefaults() {
+      return Object.assign({}, ...getBaseAndSelfMetas(meta).map((m) => m.config.__data.syncDefaults));
+    });
     // Base-type rule callbacks are shared, but each concrete type needs its own metric name.
     defineLazyGetter(meta, "simpleRules", function buildSimpleRules() {
       return getBaseAndSelfMetas(meta)

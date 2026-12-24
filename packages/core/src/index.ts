@@ -371,8 +371,9 @@ export function setOpts<T extends Entity>(
   // own opt handling, but we still want the sync defaults applied after this opts handling.
   if (values !== undefined) {
     const meta = getMetadata(entity);
-    for (const [key, _value] of Object.entries(values as {})) {
-      setOpt(meta, entity, key, _value, partial, calledFromConstructor);
+    // Use keys instead of entries, to avoid creating a `[key, value]` array for each opt of every new entity
+    for (const key of Object.keys(values) as (keyof typeof values & string)[]) {
+      setOpt(meta, entity, key, values[key], partial, calledFromConstructor);
     }
   }
 }

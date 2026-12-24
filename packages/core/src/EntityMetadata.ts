@@ -94,6 +94,8 @@ export interface EntityMetadata<T extends Entity = any> {
   reactiveRules?: ReactiveRule[];
   /** The lazy list of reactive *commit* rules (post-flush/pre-commit) for this metadata and its subtypes. */
   reactiveCommitRules?: ReactiveRule[];
+  /** The lazy sync defaults by field name, where a subtype's default overrides its base type's. */
+  syncDefaults?: Record<string, unknown>;
   /** The lazy list of non-reactive validation rules, prepared for this concrete type. */
   simpleRules?: SimpleRule[];
   /** The lazy list of non-reactive commit rules, prepared for this concrete type. */

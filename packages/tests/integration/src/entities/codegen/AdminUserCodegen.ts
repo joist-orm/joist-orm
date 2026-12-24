@@ -28,6 +28,7 @@ import {
   toJSON,
   type ToJsonHint,
   updatePartial,
+  type ValidJsonHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -287,7 +288,9 @@ export abstract class AdminUserCodegen extends User implements Entity {
    * @see {@link https://joist-orm.io/advanced/json-payloads | Json Payloads} on the Joist docs
    */
   toJSON(): object;
-  toJSON<const H extends ToJsonHint<AdminUser>>(hint: H): Promise<JsonPayload<AdminUser, H>>;
+  toJSON<const H extends ToJsonHint<AdminUser>>(
+    hint: H & ValidJsonHint<AdminUser, H>,
+  ): Promise<JsonPayload<AdminUser, H>>;
   toJSON(hint?: any): object {
     return !hint || typeof hint === "string" ? super.toJSON() : toJSON(this, hint);
   }

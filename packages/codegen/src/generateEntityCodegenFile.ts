@@ -61,6 +61,7 @@ import {
   Scope,
   TaggedId,
   ToJsonHint,
+  ValidJsonHint,
   ValueFilter,
   ValueGraphQLFilter,
   Zod,
@@ -411,7 +412,7 @@ export function generateEntityCodegenFile(
 
       ${tsdocComments.entity.toJSON}
       toJSON(): object;
-      toJSON<const H extends ${ToJsonHint}<${entityName}>>(hint: H): Promise<${JsonPayload}<${entityName}, H>>;
+      toJSON<const H extends ${ToJsonHint}<${entityName}>>(hint: H & ${ValidJsonHint}<${entityName}, H>): Promise<${JsonPayload}<${entityName}, H>>;
       toJSON(hint?: any): object {
         return !hint || typeof hint === "string" ? super.toJSON() : ${toJSON}(this, hint);
       }

@@ -38,6 +38,7 @@ import {
   toJSON,
   type ToJsonHint,
   updatePartial,
+  type ValidJsonHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -370,7 +371,9 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
    * @see {@link https://joist-orm.io/advanced/json-payloads | Json Payloads} on the Joist docs
    */
   toJSON(): object;
-  toJSON<const H extends ToJsonHint<PublisherGroup>>(hint: H): Promise<JsonPayload<PublisherGroup, H>>;
+  toJSON<const H extends ToJsonHint<PublisherGroup>>(
+    hint: H & ValidJsonHint<PublisherGroup, H>,
+  ): Promise<JsonPayload<PublisherGroup, H>>;
   toJSON(hint?: any): object {
     return !hint || typeof hint === "string" ? super.toJSON() : toJSON(this, hint);
   }

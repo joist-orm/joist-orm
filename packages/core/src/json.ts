@@ -12,6 +12,8 @@ import {
   type Collection,
   type Property,
   type ReactiveGetter,
+  type ReactiveReference,
+  type ReadOnlyCollection,
   type Reference,
 } from "src/relations/index.ts";
 import { LazyFieldImpl } from "src/relations/LazyField.ts";
@@ -19,6 +21,7 @@ import { ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
 import { ReactiveGetterImpl } from "src/relations/ReactiveGetter.ts";
 import { UnauthorizedAccessError, visibleMembers } from "src/relations/relationVisibility.ts";
 import { isInTrustedContext } from "src/trusted.ts";
+import type { OptIdsOf } from "src/typeMap.ts";
 
 /**
  * A JSON hint of a single key, multiple keys, or nested keys and sub-hints.
@@ -37,10 +40,16 @@ export type JsonHint<T extends Entity> =
 /** For object literal/nested hints, we allow mapping both entity keys 1:1 & custom keys via a lambdas. */
 export type NestedJsonHint<T extends Entity> = EntityKeyJsonHint<T> | CustomJsonKeyHint<T>;
 
-/** Foreach `Jsonable` key, we can provide a sub-hint, or just a boolean to include/exclude. */
+/** Lets a hint set each key to a boolean, or to a sub-hint when the key's value is an entity or a list of entities. */
 export type EntityKeyJsonHint<T extends Entity> = {
-  // The `as K` makes `bookIds` as a hint work...
-  [K in keyof Jsonable<T> as `${K}`]?: (Jsonable<T>[K] extends infer U extends Entity ? JsonHint<U> : {}) | boolean;
+  // `& string` leaves out symbol keys like `Symbol.toStringTag`, because `toJSON` only outputs string keys
+  [K in (keyof Jsonable<T> & string) | JsonIdKey<T>]?:
+    | (K extends keyof Jsonable<T>
+        ? SubHintEntity<Jsonable<T>[K]> extends infer U extends Entity
+          ? JsonHint<U>
+          : {}
+        : {})
+    | boolean;
 };
 
 export type CustomJsonKeyHint<T> = {
@@ -56,6 +65,59 @@ export type CustomJsonKeyHint<T> = {
  * We only accept object literals & arrays to `toJSON` to avoid a `JSON.stringify` oddity.
  */
 export type ToJsonHint<T extends Entity> = NestedJsonHint<T> | ReadonlyArray<keyof Jsonable<T> & string>;
+
+/**
+ * Requires each custom key in the hint `H` to have a lambda, so that a misspelled key is a compile error.
+ *
+ * `H extends ToJsonHint<T>` can't do this by itself. When TypeScript infers `H` from an object literal, it doesn't
+ * report extra keys. Once the hint has one entity key, TypeScript accepts any other key as well.
+ * I.e. it accepts `{ id: true, nmae: true }`.
+ *
+ * A function that takes a hint should declare it as `hint: H & ValidJsonHint<T, H>`, so TypeScript still infers `H`.
+ */
+export type ValidJsonHint<T extends Entity, H> =
+  // Check strings and arrays too, i.e. `["nmae"]` or `{ books: "ttile" }`. They have a `toString` like entities do, and
+  // sharing that one key is enough for TypeScript to accept them as an object of entity keys.
+  H extends string
+    ? keyof Jsonable<T>
+    : H extends ReadonlyArray<any>
+      ? ReadonlyArray<keyof Jsonable<T>>
+      : {
+          [K in keyof H]: K extends keyof Jsonable<T>
+            ? // Check nested hints, i.e. the `{ title: true }` in `{ books: { title: true } }`
+              SubHintEntity<Jsonable<T>[K]> extends infer U extends Entity
+              ? ValidJsonHint<U, H[K]>
+              : // This key's value isn't an entity, so there is no sub-hint to check. `unknown` accepts any value.
+                unknown
+            : K extends JsonIdKey<T>
+              ? unknown
+              : // Any other key is either a custom key or a typo, so require a lambda
+                (entity: T) => any;
+        };
+
+/** Unwraps a list of entities to its entity, i.e. `Comment[]` to `Comment`. Leaves any other type `V` as it is. */
+type SubHintEntity<V> = NonNullable<V> extends ReadonlyArray<infer U extends Entity> ? U : V;
+
+/** The keys that output only a relation's ids, i.e. `publisherId` for `publisher` and `bookIds` for `books`. */
+type JsonIdKey<T extends Entity> =
+  // `OptIdsOf` has the codegen'd singular names, i.e. `childIds` for `children`, but leaves out reactive relations.
+  // Joist stores reactive relations in the database, so `toJSON` can output their ids too. Guess those keys from the
+  // relation's name, i.e. `rootMentorId` for `rootMentor` and `bestReviewIds` for `bestReviews`.
+  //
+  // We only strip a trailing `s`, so the guess is wrong for irregular plurals. I.e. for a reactive `children`, we
+  // accept `childrenIds`, but `toJSON` only knows `childIds` and throws.
+  | (keyof OptIdsOf<T> & string)
+  | {
+      [K in keyof T & string]: T[K] extends ReactiveReference<any, any, any>
+        ? `${K}Id`
+        : T[K] extends Collection<any, any>
+          ? never // `OptIdsOf` has the codegen'd collections. The others, i.e. `hasManyThrough`, have no id key.
+          : T[K] extends ReadOnlyCollection<any, any>
+            ? K extends `${infer S}s`
+              ? `${S}Ids`
+              : `${K}Ids`
+            : never;
+    }[keyof T & string];
 
 /** The keys in `T` that we can put into a JSON payload. */
 export type Jsonable<T extends Entity> = {
@@ -89,7 +151,7 @@ export type JsonableValue<V> =
  */
 export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
   entity: T,
-  hint: H,
+  hint: H & ValidJsonHint<T, H>,
 ): Promise<JsonPayload<T, H>>;
 
 /**
@@ -104,7 +166,7 @@ export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
  */
 export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
   entities: readonly T[],
-  hint: H,
+  hint: H & ValidJsonHint<T, H>,
 ): Promise<JsonPayload<T, H>[]>;
 export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
   entityOrList: T | readonly T[],

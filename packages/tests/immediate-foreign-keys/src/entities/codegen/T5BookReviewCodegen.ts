@@ -34,6 +34,7 @@ import {
   toJSON,
   type ToJsonHint,
   updatePartial,
+  type ValidJsonHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -296,7 +297,9 @@ export abstract class T5BookReviewCodegen extends BaseEntity<EntityManager, numb
    * @see {@link https://joist-orm.io/advanced/json-payloads | Json Payloads} on the Joist docs
    */
   toJSON(): object;
-  toJSON<const H extends ToJsonHint<T5BookReview>>(hint: H): Promise<JsonPayload<T5BookReview, H>>;
+  toJSON<const H extends ToJsonHint<T5BookReview>>(
+    hint: H & ValidJsonHint<T5BookReview, H>,
+  ): Promise<JsonPayload<T5BookReview, H>>;
   toJSON(hint?: any): object {
     return !hint || typeof hint === "string" ? super.toJSON() : toJSON(this, hint);
   }

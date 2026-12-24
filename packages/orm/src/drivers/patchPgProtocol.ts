@@ -18,16 +18,16 @@ const runtimeRequire = createRequire(import.meta.url);
  * - `parse` replaces the recycled-scratch buffer management: each socket chunk is parsed *in
  *   place*, and only the one message per chunk that straddles a read boundary is reassembled
  *   into a buffer of its own, which is handed to that message and never touched again. Every
- *   message therefore stays valid for as long as it is held (holding one pins the ~64 KiB chunk
- *   it came from) — versus stock pg-protocol, which copies whole chunks into a scratch buffer
- *   and compacts it in place over the bytes earlier messages point into.
+ *   row's bytes therefore stay valid for as long as they are held (holding them pins the ~64 KiB
+ *   chunk they came from) — versus stock pg-protocol, which copies whole chunks into a scratch
+ *   buffer and compacts it in place over the bytes earlier messages point into.
  *
  * The patch verifies itself by round-tripping synthetic DataRows through a fresh `Parser` —
- * including a message that straddles chunks, retained across later reads that would clobber it
+ * including the bytes of a row that straddles chunks, retained across later reads that would clobber them
  * under the stock buffer management. On any mismatch (i.e. a future pg-protocol internals
  * rewrite), it un-patches and reports failure so the driver can fall back to classic rows.
  *
- * The lazy message's memoized `fields` getter decodes identically to the original for classic
+ * The lazy message's `fields` getter decodes identically to the original for classic
  * consumers, i.e. pg's own `Result.parseRow(msg.fields)`.
  */
 export function ensureLazyDataRows(): boolean {
@@ -35,39 +35,51 @@ export function ensureLazyDataRows(): boolean {
   return patched === "applied";
 }
 
-/** A drop-in `DataRowMessage` that defers cell decoding; lazy consumers read `bytes`/`offset`. */
+/**
+ * A drop-in `DataRowMessage` that defers cell decoding; lazy consumers read `bytes`/`offset`.
+ *
+ * Read the message before `handleDataRow` returns, and don't hold on to it, because the parser reuses one message for
+ * all of the rows in a chunk. I.e. `connection.on("dataRow", (m) => messages.push(m))` would collect the same row many
+ * times. Holding on to `bytes` and `offset` is fine, and is what `WireRowData` does.
+ *
+ * Reusing the message creates less garbage, and we haven't found any code that it breaks. pg calls `handleDataRow`
+ * synchronously for each row, and in December 2026 we checked these callers:
+ *
+ * - `pg`, `pg-cursor`, and `pg-query-stream` read `fields` immediately, and don't keep the message.
+ * - `pg-copy-streams`, `pg-promise`, `pg-boss`, `slonik`, `pg-logical-replication`, and OpenTelemetry's pg
+ *   instrumentation don't use row messages.
+ * - Seven apps on GitHub with their own `handleDataRow`, i.e. the Supabase CLI and SAP's `cds-dbs`, read the message
+ *   immediately, pass it straight to pg, or ignore it.
+ */
 export class LazyDataRowMessage {
   public readonly name = "dataRow";
-  public readonly fieldCount: number;
-  #fields: (string | null)[] | undefined = undefined;
 
   constructor(
-    public readonly length: number,
+    public length: number,
     /** The row's payload bytes; immutable under our `parse` patch, so safe to retain. */
-    public readonly bytes: Buffer,
-    public readonly offset: number,
-  ) {
-    this.fieldCount = bytes.readInt16BE(offset);
+    public bytes: Buffer,
+    public offset: number,
+  ) {}
+
+  /** Reads the count on demand, because `WireRowData` never needs it. */
+  get fieldCount(): number {
+    return this.bytes.readInt16BE(this.offset);
   }
 
-  /** Lazily materializes the per-cell strings for classic consumers, i.e. pg's `Result.parseRow`. */
+  /** Decodes the per-cell strings for classic consumers, i.e. pg's `Result.parseRow`, which read this once per row. */
   get fields(): (string | null)[] {
-    let fields = this.#fields;
-    if (fields === undefined) {
-      const { bytes, fieldCount } = this;
-      fields = new Array(fieldCount);
-      let pos = this.offset + 2;
-      for (let i = 0; i < fieldCount; i++) {
-        const len = bytes.readInt32BE(pos);
-        pos += 4;
-        if (len === -1) {
-          fields[i] = null;
-        } else {
-          fields[i] = bytes.toString("utf8", pos, pos + len);
-          pos += len;
-        }
+    const { bytes, fieldCount } = this;
+    const fields = new Array(fieldCount);
+    let pos = this.offset + 2;
+    for (let i = 0; i < fieldCount; i++) {
+      const len = bytes.readInt32BE(pos);
+      pos += 4;
+      if (len === -1) {
+        fields[i] = null;
+      } else {
+        fields[i] = bytes.toString("utf8", pos, pos + len);
+        pos += len;
       }
-      this.#fields = fields;
     }
     return fields;
   }
@@ -94,8 +106,14 @@ function tryPatch(): boolean {
     const originalParse = Parser.prototype.parse;
     if (typeof originalHandlePacket !== "function" || typeof originalParse !== "function") return false;
     Parser.prototype.handlePacket = function (offset: number, code: number, length: number, bytes: Buffer) {
-      if (code === DATA_ROW_CODE) return new LazyDataRowMessage(length, bytes, offset);
-      return originalHandlePacket.call(this, offset, code, length, bytes);
+      if (code !== DATA_ROW_CODE) return originalHandlePacket.call(this, offset, code, length, bytes);
+      const row: LazyDataRowMessage | undefined = this._joistRow;
+      if (!row) return (this._joistRow = new LazyDataRowMessage(length, bytes, offset));
+      // Reuse the previous row's message (see `LazyDataRowMessage`)
+      row.length = length;
+      row.bytes = bytes;
+      row.offset = offset;
+      return row;
     };
     Parser.prototype.parse = patchedParse;
     if (!verifyLazyDataRows(Parser) || !verifyImmutableBytes(Parser)) {
@@ -133,6 +151,8 @@ function patchedParse(this: any, chunk: Buffer, callback: (msg: any) => void): v
   if (offset < chunkLength) {
     startPartial(this, chunk, offset);
   }
+  // Release the message we reuse for each row, because it would keep the chunk in memory while the connection is idle
+  this._joistRow = undefined;
 }
 
 /** Copies the trailing bytes of `chunk` that do not yet form a whole message into their own buffer. */
@@ -230,10 +250,9 @@ function verifyLazyDataRows(Parser: any): boolean {
 /**
  * Verifies a straddling DataRow's bytes survive later parser reads.
  *
- * We retain a message that straddles two chunks, drive a third read shaped to trigger the stock
- * parser's move-to-front compaction over its bytes, and only then decode the retained message's
- * cell (the `fields` getter memoizes, so it must not be read earlier). Under our `parse` patch
- * the straddler owns its buffer, so the cell decodes intact.
+ * We retain the bytes of a row that straddles two chunks, drive a third read shaped to trigger the
+ * stock parser's move-to-front compaction over them, and only then decode the row's cell. Under our
+ * `parse` patch the straddler owns its buffer, so the cell decodes intact.
  */
 function verifyImmutableBytes(Parser: any): boolean {
   const cellB = "b".repeat(85);
@@ -243,16 +262,17 @@ function verifyImmutableBytes(Parser: any): boolean {
   const chunk1 = Buffer.concat([frameA, frameB.subarray(0, 50)]);
   const chunk2 = Buffer.concat([frameB.subarray(50), frameC.subarray(0, 30)]);
   const chunk3 = Buffer.from(frameC.subarray(30));
-  const messages: any[] = [];
+  const messages: LazyDataRowMessage[] = [];
   const parser = new Parser();
   function collect(msg: any): void {
-    messages.push(msg);
+    // Copy the message, because the parser reuses it for the next row, but share its bytes like `WireRowData` does
+    messages.push(new LazyDataRowMessage(msg.length, msg.bytes, msg.offset));
   }
   parser.parse(chunk1, collect);
   parser.parse(chunk2, collect);
   parser.parse(chunk3, collect);
   try {
-    return messages.length === 3 && messages[1].name === "dataRow" && messages[1].fields[0] === cellB;
+    return messages.length === 3 && messages[1].fields[0] === cellB;
   } catch {
     return false;
   }

@@ -420,6 +420,17 @@ describe("WireRowData", () => {
     });
   });
 
+  it("returns every row of a large result to both classic and lazy queries", async () => {
+    // Given a result that is too large for one socket read
+    const sql = "select i, 'row ' || i as name from generate_series(1, 20000) i";
+    // When we run it as a classic query and as a lazy query
+    const [classic, lazy] = await classicAndLazy(sql);
+    // Then neither one repeats or skips a row, even though the parser reuses its row message
+    const expected = Array.from({ length: 20_000 }, (_, i) => ({ i: i + 1, name: `row ${i + 1}` }));
+    expect(classic).toEqual(expected);
+    expect(lazy.toRows()).toEqual(expected);
+  });
+
   it("toRow/toRows rematerialize consistently (values are not cached)", async () => {
     const [classic, lazy] = await classicAndLazy("select 1 as a, 'x' as b, null::text as c");
     expect(lazy.toRow(0)).toEqual(classic[0]);

@@ -67,6 +67,61 @@ describe("QueryParser.collectionJoins", () => {
     expect(query.condition).toBeUndefined();
   });
 
+  it("prunes unused joins inside an EXISTS when the outer query has one table", () => {
+    // Given a find on only authors
+    const query: ParsedFindQuery = {
+      selects: ["a.*"],
+      tables: [{ alias: "a", table: "authors", join: "primary" }],
+      orderBys: [],
+    };
+    // And a plugin added an EXISTS on books, with an unused join to publishers
+    const subquery: ParsedFindQuery = {
+      selects: ["1"],
+      tables: [
+        { alias: "b", table: "books", join: "primary" },
+        { alias: "p", table: "publishers", join: "outer", col1: "b.publisher_id", col2: "p.id" },
+      ],
+      orderBys: [],
+    };
+    query.condition = {
+      kind: "exp",
+      op: "and",
+      conditions: [{ kind: "exists", negate: false, subquery, outerAliases: ["a"] }],
+    };
+    // When we optimize the query
+    optimizeCollectionJoins(query);
+    // Then the EXISTS no longer joins publishers
+    expect(subquery.tables).toEqual([{ alias: "b", table: "books", join: "primary" }]);
+  });
+
+  it("removes a join's soft-delete condition after a plugin removes the join", () => {
+    // Given a find on only authors, because a plugin removed its books join
+    const query: ParsedFindQuery = {
+      selects: ["a.*"],
+      tables: [{ alias: "a", table: "authors", join: "primary" }],
+      orderBys: [],
+    };
+    // And the plugin left the join's soft-delete condition behind
+    query.condition = {
+      kind: "exp",
+      op: "and",
+      conditions: [
+        {
+          kind: "column",
+          alias: "b",
+          column: "deleted_at",
+          dbType: "date",
+          cond: { kind: "is-null" },
+          pruneable: true,
+        },
+      ],
+    };
+    // When we optimize the query
+    optimizeCollectionJoins(query);
+    // Then the query has no condition, because `b.deleted_at` is invalid SQL without the books join
+    expect(query.condition).toBeUndefined();
+  });
+
   it("skips join-to-exists optimization when disabled", () => {
     const query: ParsedFindQuery = {
       selects: ["a.*"],

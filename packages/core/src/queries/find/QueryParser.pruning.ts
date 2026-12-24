@@ -1,5 +1,5 @@
 import { type JoinTable, type ParsedFindQuery, parseAlias } from "src/queries/find/QueryParser.ts";
-import { deepFindConditions } from "src/queries/parsedConditions.ts";
+import { type ParsedExpressionCondition, deepFindConditions } from "src/queries/parsedConditions.ts";
 import { assertNever } from "src/utils.ts";
 
 const emptyCteSet: ReadonlySet<string> = new Set();
@@ -24,6 +24,9 @@ export function pruneUnusedJoins(
   keepAliases: string[],
   opts: { inheritedCtes?: ReadonlySet<string>; selectAliases?: ReadonlySet<string> } = {},
 ): void {
+  // Most finds have nothing to prune, i.e. `em.find(Author, { firstName: "a1" })`, so skip scanning them
+  if (hasOnlyPrimaryTableFilters(parsed)) return;
+
   const { inheritedCtes, selectAliases = collectSelectAliases(parsed) } = opts;
   const visibleCtes =
     inheritedCtes?.size || parsed.ctes?.length
@@ -365,4 +368,26 @@ class DependencyTracker {
       }
     }
   }
+}
+
+/** Returns whether `query` reads one table, and only filters that table's columns. */
+function hasOnlyPrimaryTableFilters(query: ParsedFindQuery): boolean {
+  const [primary] = query.tables;
+  if (query.tables.length !== 1 || primary.join !== "primary") return false;
+  return query.condition === undefined || filtersOnlyTable(query.condition, primary.alias);
+}
+
+/** Returns whether `condition` only filters columns of the `alias` table. */
+function filtersOnlyTable(condition: ParsedExpressionCondition, alias: string): boolean {
+  if (condition.kind === "exp") {
+    // Pruning sets a query's condition to undefined if it's an empty `AND []`
+    if (condition.conditions.length === 0) return false;
+    return condition.conditions.every((child) => filtersOnlyTable(child, alias));
+  }
+  // Return false for conditions that pruning may change:
+  // - An EXISTS, because pruning also removes unused joins from its subquery.
+  // - Another table's column. I.e. a plugin removed the `books b` join but left `b.deleted_at IS NULL`, and pruning
+  //   removes that condition.
+  // Pruning never changes raw SQL, but it's rare enough to not check for it.
+  return condition.kind === "column" && condition.alias === alias;
 }

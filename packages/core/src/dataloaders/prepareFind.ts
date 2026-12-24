@@ -1,18 +1,20 @@
+import { collectFilterKeyAndBindings } from "src/dataloaders/collectFilterKeyAndBindings.ts";
 import { fastWhereFilterHash } from "src/dataloaders/fastWhereFilterHash.ts";
 import { type EntityManager, type FindOperation, getEmInternalApi } from "src/EntityManager.ts";
 import type { EntityMetadata } from "src/EntityMetadata.ts";
-import type { FindSettings } from "src/queries/find/EntityFilter.ts";
+import type { FindParseOptions, FindSettings } from "src/queries/find/EntityFilter.ts";
 import { optimizeCollectionJoins } from "src/queries/find/QueryParser.collectionJoins.ts";
-import type {
-  CrossJoinTable,
-  JoinTable,
-  LateralJoinTable,
-  ParsedCteClause,
-  ParsedFindQuery,
-  ParsedGroupBy,
-  ParsedOrderBy,
-  ParsedSelect,
-  PrimaryTable,
+import {
+  type CrossJoinTable,
+  type JoinTable,
+  type LateralJoinTable,
+  type ParsedCteClause,
+  type ParsedFindQuery,
+  type ParsedGroupBy,
+  type ParsedOrderBy,
+  type ParsedSelect,
+  type PrimaryTable,
+  parseFindQuery,
 } from "src/queries/find/QueryParser.ts";
 import { isQueryProvablyEmpty, visitConditions } from "src/queries/find/QueryVisitor.ts";
 import type {
@@ -22,7 +24,7 @@ import type {
   ParsedExpressionFilter,
   RawCondition,
 } from "src/queries/parsedConditions.ts";
-import { assertNever } from "src/utils.ts";
+import { assertNever, fail } from "src/utils.ts";
 
 /**
  * Maps one binding slot in the cached, post-`optimizeCollectionJoins` `PreparedFind.query` back
@@ -34,7 +36,8 @@ import { assertNever } from "src/utils.ts";
  *   has `inputBindings = ["b1", "a1"]` in the flat parsed `WHERE`, but after `books` moves into an
  *   `EXISTS` subquery at the end, the cached query expects `["a1", "b1"]` (`index: 1`, then `index: 0`).
  * - `constant`: reuse a fixed value baked into the cached query that wasn't in `inputBindings` —
- *   i.e. a plugin's join `ON` condition (like `b.tenant_id = 5`) moved into an `EXISTS` subquery's `WHERE`.
+ *   i.e. a plugin's join `ON` condition (like `b.tenant_id = 5`) moved into an `EXISTS` subquery's
+ *   `WHERE`, or an STI subtype discriminator (`type_id = 1`) omitted from `collectFilterKeyAndBindings`.
  */
 type BindingSource = { kind: "input"; index: number } | { kind: "constant"; value: any };
 
@@ -59,6 +62,59 @@ export interface PreparedFind {
 export interface FindBatchEntry {
   prepared: PreparedFind;
   bindings: any[];
+}
+
+/**
+ * Prepares a find query from raw `where` and `opts`, or returns `undefined` when the query
+ * can match no rows (i.e. `{ id: [] }`).
+ *
+ * A cached query can skip parsing only when there are no `beforeFind` hooks. Each hook needs
+ * the current call's logical query, even if a previous call cached the same filter.
+ */
+export function prepareFindFromFilter(
+  em: EntityManager,
+  meta: EntityMetadata,
+  operation: FindOperation,
+  where: unknown,
+  opts: FindParseOptions<any>,
+  settings: FindSettings,
+): FindBatchEntry | undefined {
+  const { pluginManager, preparedFindCache } = getEmInternalApi(em);
+  if (!pluginManager.hasHook("beforeFind")) {
+    // Prefix raw-filter keys with `F|` so they cannot collide with parsed-query keys (`O|`).
+    const prefix = `F|${meta.type}|${serializeFindSettings(settings)}|`;
+    const collected = collectFilterKeyAndBindings(meta, where, opts, prefix);
+    if (collected) {
+      const cached = preparedFindCache.get(collected.key);
+      if (cached === null) return undefined;
+      if (cached) {
+        const bindings = cached.bindingSources
+          ? mapBindings(collected.bindings, cached.bindingSources)
+          : collected.bindings;
+        return { prepared: cached, bindings };
+      }
+
+      const query = parseFindQuery(meta, where, opts);
+      const { indexes: inputIndexes, count: inputCount } = indexInputBindings(query, true);
+      if (inputCount !== collected.bindings.length) {
+        fail(
+          `collectFilterKeyAndBindings extracted ${collected.bindings.length} bindings for ${meta.type}, but parseFindQuery produced ${inputCount} bindings`,
+        );
+      }
+      return prepareAndCacheFind(
+        preparedFindCache,
+        collected.key,
+        meta,
+        query,
+        { ...settings },
+        inputIndexes,
+        inputCount,
+      );
+    }
+  }
+
+  const query = parseFindQuery(meta, where, opts);
+  return prepareFindForBatch(em, meta, operation, query, settings);
 }
 
 /**
@@ -103,26 +159,16 @@ export function prepareFindForBatch(
     return { prepared: cached, bindings };
   }
 
-  const inputIndexes = indexInputBindings(query);
-  optimizeCollectionJoins(query, findSettings);
-
-  if (isQueryProvablyEmpty(query)) {
-    preparedFindCache.set(cacheKey, null);
-    return undefined;
-  }
-
-  // Compute the post-prepare `batchKey` once so different pre-prepare shapes that prune to the
-  // same SQL still share one DataLoader batch, and reuse its extracted `bindings` for this call.
-  const { bindings, batchKey } = collectBindingsAndBatchKey(meta, query);
-  const bindingSources = buildBindingSources(inputIndexes, inputBindings.length, query);
-  const prepared: PreparedFind = {
+  const { indexes: inputIndexes } = indexInputBindings(query, false);
+  return prepareAndCacheFind(
+    preparedFindCache,
+    cacheKey,
+    meta,
     query,
     findSettings,
-    batchKey,
-    bindingSources,
-  };
-  preparedFindCache.set(cacheKey, prepared);
-  return { prepared, bindings };
+    inputIndexes,
+    inputBindings.length,
+  );
 }
 
 /**
@@ -171,16 +217,22 @@ export function whereFilterHash(where: object): any {
 }
 
 /**
- * Extracts per-call filter values (`bindings`) and a structural `batchKey` without mutating `query`.
+ * Walks an already-parsed `ParsedFindQuery` AST to extract per-call `bindings` and a structural
+ * `batchKey` without mutating `query`.
  *
- * Two queries get the same `batchKey` only when they share the same SQL structure and differ only
- * in their `WHERE` filter values. A dataloader uses `batchKey` to group those queries into one SQL
- * statement. It reads each call's values from `bindings` in `visitConditions` order; a `between`
- * condition adds two entries.
+ * Unlike `collectFilterKeyAndBindings` (which runs *before* `parseFindQuery` on raw `(where, opts)`
+ * when no `beforeFind` hooks exist), this runs *after* `parseFindQuery` at two points in the
+ * lifecycle:
  *
- * Pass `opts.prePrepare` when keying `preparedFindCache`. That mode adds pre-optimization
- * metadata so two queries do not share a cached prepared find when
- * `optimizeCollectionJoins` would rewrite them differently.
+ * - **Post-parse, pre-optimize (`opts.prePrepare: true`):** called by `prepareFindForBatch` after
+ *   `beforeFind` hooks run (when hooks exist or `collectFilterKeyAndBindings` bailed out) to key
+ *   `preparedFindCache` (`O|...`) and skip `optimizeCollectionJoins` on cache hits. Adds
+ *   pre-optimization metadata so queries that `optimizeCollectionJoins` would rewrite differently
+ *   do not share a cached entry.
+ * - **Post-optimize (default):** called on a `preparedFindCache` miss in `prepareAndCacheFind`
+ *   after `optimizeCollectionJoins` finishes, producing the `DataLoader` `batchKey` that groups
+ *   same-SQL queries into one batch and extracting `bindings` in `visitConditions` order (a
+ *   `between` condition adds two entries).
  */
 function collectBindingsAndBatchKey(
   meta: EntityMetadata,
@@ -441,14 +493,7 @@ function serializeFindSettings(findSettings: FindSettings): string {
   const limitKey = "limit" in findSettings ? (limit === undefined ? "u" : String(limit)) : "-";
   const offsetKey = offset !== undefined ? String(offset) : "-";
   const keepAliasesKey = keepAliases?.length ? keepAliases.map((a) => `${a.length}:${a}`).join("") : "-";
-  return [
-    limitKey,
-    offsetKey,
-    boolTag(allowMultipleLeftJoins),
-    boolTag(optimizeJoinsToExists),
-    boolTag(pruneJoins),
-    keepAliasesKey,
-  ].join(":");
+  return `${limitKey}:${offsetKey}:${boolTag(allowMultipleLeftJoins)}:${boolTag(optimizeJoinsToExists)}:${boolTag(pruneJoins)}:${keepAliasesKey}`;
 }
 
 /** Returns `-` for undefined, `1` for true, and `0` for false so cache keys preserve explicit booleans. */
@@ -456,18 +501,60 @@ function boolTag(value: boolean | undefined): string {
   return value === undefined ? "-" : value ? "1" : "0";
 }
 
-/** Maps each pre-prepare `ColumnCondition` to its starting index in `inputBindings`. */
-function indexInputBindings(query: ParsedFindQuery): Map<ColumnCondition, number> {
+/** Caches the optimized query and returns this call's batch entry, or `undefined` if no rows can match. */
+function prepareAndCacheFind(
+  preparedFindCache: Map<string, PreparedFind | null>,
+  cacheKey: string,
+  meta: EntityMetadata,
+  query: ParsedFindQuery,
+  findSettings: FindSettings,
+  inputIndexes: Map<ColumnCondition, number>,
+  inputBindingCount: number,
+): FindBatchEntry | undefined {
+  optimizeCollectionJoins(query, findSettings);
+
+  if (isQueryProvablyEmpty(query)) {
+    preparedFindCache.set(cacheKey, null);
+    return undefined;
+  }
+
+  // Compute the post-prepare `batchKey` once so different pre-prepare shapes that prune to the
+  // same SQL still share one DataLoader batch, and reuse its extracted `bindings` for this call.
+  const { bindings, batchKey } = collectBindingsAndBatchKey(meta, query);
+  const bindingSources = buildBindingSources(inputIndexes, inputBindingCount, query);
+  const prepared: PreparedFind = {
+    query,
+    findSettings,
+    batchKey,
+    bindingSources,
+  };
+  preparedFindCache.set(cacheKey, prepared);
+  return { prepared, bindings };
+}
+
+/**
+ * Maps each `ColumnCondition` in `query` to its starting index in `inputBindings` and returns the count.
+ *
+ * Pass `skipPruneable: true` for `collectFilterKeyAndBindings` misses so `pruneable: true` system
+ * conditions stay out of `indexes` and become constant entries in `buildBindingSources`.
+ */
+function indexInputBindings(
+  query: ParsedFindQuery,
+  skipPruneable: boolean,
+): { indexes: Map<ColumnCondition, number>; count: number } {
   const indexes = new Map<ColumnCondition, number>();
-  let index = 0;
+  let count = 0;
   visitConditions(query, {
     visitCond(c: ColumnCondition) {
-      if (!("value" in c.cond)) return;
-      if (!indexes.has(c)) indexes.set(c, index);
-      index += c.cond.kind === "between" ? 2 : 1;
+      // Skip `pruneable: true` system conditions (like `stiSubtypeFilter`) when caching a
+      // `collectFilterKeyAndBindings` entry because it only collects bindings from `where`.
+      // Since `indexes` omits them, `buildBindingSources` emits them as constants instead.
+      if ((skipPruneable && c.pruneable) || !("value" in c.cond)) return;
+      if (!indexes.has(c)) indexes.set(c, count);
+      count += c.cond.kind === "between" ? 2 : 1;
     },
   });
-  return indexes;
+  return { indexes, count };
 }
 
 /**
@@ -497,7 +584,8 @@ function buildBindingSources(
           sources.push({ kind: "input", index: inputIndex });
         }
       } else {
-        // An ON condition moved into WHERE has no input slot. The cache key includes its value.
+        // The cache key identifies these constants, so every call can reuse them.
+        // I.e. the parsed query key includes ON values, and the key prefix includes `meta.type` (the subtype).
         isIdentity = false;
         if (c.cond.kind === "between") {
           sources.push({ kind: "constant", value: c.cond.value[0] }, { kind: "constant", value: c.cond.value[1] });

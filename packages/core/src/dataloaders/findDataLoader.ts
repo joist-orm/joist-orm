@@ -3,7 +3,7 @@ import { collectFindArguments } from "src/dataloaders/collectFindArguments.ts";
 import {
   type FindBatchEntry,
   cloneQueryWithBindings,
-  prepareFindForBatch,
+  prepareFindFromFilter,
   queryFilterHash,
 } from "src/dataloaders/prepareFind.ts";
 import type { OpColumn } from "src/drivers/EntityWriter.ts";
@@ -28,7 +28,6 @@ import {
   type ParsedSelect,
   getTables,
   parseAlias,
-  parseFindQuery,
 } from "src/queries/find/QueryParser.ts";
 import { visitConditions } from "src/queries/find/QueryVisitor.ts";
 import type { ColumnCondition, ParsedValueFilter, RawCondition } from "src/queries/parsedConditions.ts";
@@ -51,8 +50,10 @@ export function findDataLoader<T extends Entity>(
   }
 
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, parseOpts);
-  const entry = prepareFindForBatch(em, meta, findOperation, query, { ...findOpts, limit: em.entityLimit });
+  const entry = prepareFindFromFilter(em, meta, findOperation, where, parseOpts, {
+    ...findOpts,
+    limit: em.entityLimit,
+  });
   if (!entry) return Promise.resolve([]);
 
   return em

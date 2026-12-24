@@ -6,18 +6,24 @@ import {
   Book,
   BookAdvance,
   Color,
+  Comment,
   FavoriteShape,
   Publisher,
   PublisherType,
   SmallPublisher,
+  Tag,
+  TaskNew,
+  TaskOld,
 } from "src/entities";
 import {
   insertAuthor,
   insertBook,
   insertBookReview,
   insertBookToTag,
+  insertComment,
   insertPublisher,
   insertTag,
+  insertTask,
 } from "src/entities/inserts";
 import { jan1 } from "src/testDates";
 import { newEntityManager, numberOfQueries, queries, resetQueryCount } from "src/testEm";
@@ -964,6 +970,380 @@ describe("em.find / batch", () => {
       expect(count2).toEqual(0);
       expect(page1).toMatchEntity([{ firstName: "a1" }]);
       expect(page2).toMatchEntity([{ firstName: "a2" }]);
+    });
+
+    it("keeps each STI subtype's filter intact when batching same-shaped finds", async () => {
+      // Given TaskNew and TaskOld rows with overlapping durations
+      await insertTask({ type: "NEW", duration_in_days: 5 });
+      await insertTask({ type: "NEW", duration_in_days: 10 });
+      await insertTask({ type: "OLD", duration_in_days: 5 });
+      await insertTask({ type: "OLD", duration_in_days: 10 });
+      const em = newEntityManager();
+      resetQueryCount();
+
+      // When repeated same-shaped finds run for both STI subtypes
+      const [newFive, newTen, oldFive, oldTen] = await Promise.all([
+        em.find(TaskNew, { durationInDays: 5 }),
+        em.find(TaskNew, { durationInDays: 10 }),
+        em.find(TaskOld, { durationInDays: 5 }),
+        em.find(TaskOld, { durationInDays: 10 }),
+      ]);
+
+      // Then each subtype batches separately and keeps its own STI discriminator filter
+      expect(numberOfQueries).toEqual(2);
+      expect(newFive).toMatchEntity([{ durationInDays: 5 }]);
+      expect(newTen).toMatchEntity([{ durationInDays: 10 }]);
+      expect(oldFive).toMatchEntity([{ durationInDays: 5 }]);
+      expect(oldTen).toMatchEntity([{ durationInDays: 10 }]);
+      expect(newFive[0]).toBeInstanceOf(TaskNew);
+      expect(newTen[0]).toBeInstanceOf(TaskNew);
+      expect(oldFive[0]).toBeInstanceOf(TaskOld);
+      expect(oldTen[0]).toBeInstanceOf(TaskOld);
+    });
+
+    it("batches relation finds by id and persisted entity, returning empty for unsaved entities", async () => {
+      // Given two persisted publishers with one author each
+      await insertPublisher({ name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ first_name: "a2", publisher_id: 2 });
+      const em = newEntityManager();
+      const p2 = await em.load(Publisher, "p:2");
+      // And a new unsaved publisher
+      const unsaved = em.create(SmallPublisher, {
+        name: "unsaved",
+        city: "c",
+        spotlightAuthor: em.create(Author, { firstName: "spot" }),
+      });
+      resetQueryCount();
+
+      // When same-shaped finds pass a string id, a persisted entity, and an unsaved entity
+      const [byId, byEntity, byUnsaved] = await Promise.all([
+        em.find(Author, { publisher: "p:1" }),
+        em.find(Author, { publisher: p2 }),
+        em.find(Author, { publisher: unsaved }),
+      ]);
+
+      // Then the id and persisted-entity finds batch into one query, and the unsaved-entity find returns empty
+      expect(numberOfQueries).toEqual(1);
+      expect(byId).toMatchEntity([{ firstName: "a1" }]);
+      expect(byEntity).toMatchEntity([{ firstName: "a2" }]);
+      expect(byUnsaved).toEqual([]);
+    });
+
+    it("keeps null and scalar eq separate, batches between, and batches undefined with omitted keys", async () => {
+      // Given three authors, one with a null lastName and two with non-null lastNames
+      await insertAuthor({ first_name: "a1", last_name: null, age: 15 });
+      await insertAuthor({ first_name: "a2", last_name: "l2", age: 25 });
+      await insertAuthor({ first_name: "a3", last_name: "l3", age: 35 });
+      const em = newEntityManager();
+      resetQueryCount();
+
+      // When finds run with eq null, eq scalar, between ranges, and an undefined vs omitted key
+      const [nullEq, scalarEq, betweenLow, betweenHigh, withUndef, withoutUndef] = await Promise.all([
+        em.find(Author, { lastName: { eq: null } }),
+        em.find(Author, { lastName: { eq: "l2" } }),
+        em.find(Author, { age: { between: [10, 20] } }),
+        em.find(Author, { age: { between: [30, 40] } }),
+        em.find(Author, { firstName: "a2", lastName: undefined }),
+        em.find(Author, { firstName: "a3" }),
+      ]);
+
+      // Then null and scalar eq stay separate, between pairs batch, and undefined keys batch with omitted keys
+      expect(nullEq).toMatchEntity([{ firstName: "a1" }]);
+      expect(scalarEq).toMatchEntity([{ firstName: "a2" }]);
+      expect(betweenLow).toMatchEntity([{ firstName: "a1" }]);
+      expect(betweenHigh).toMatchEntity([{ firstName: "a3" }]);
+      expect(withUndef).toMatchEntity([{ firstName: "a2" }]);
+      expect(withoutUndef).toMatchEntity([{ firstName: "a3" }]);
+      expect(numberOfQueries).toEqual(4);
+    });
+
+    it("runs separate queries when only one relation ID filter includes an extra undefined field", async () => {
+      // Given two publishers with one author each
+      await insertPublisher({ name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ first_name: "a2", publisher_id: 2 });
+      const em = newEntityManager();
+      resetQueryCount();
+      // When two callers filter by publisher ID and only one includes an undefined name
+      const [direct, joined] = await Promise.all([
+        em.find(Author, { publisher: { id: "p:1" } }),
+        em.find(Author, { publisher: { id: "p:2", name: undefined } }),
+      ]);
+      // Then the direct foreign key lookup and the publisher join run in separate batches
+      expect(direct).toMatchEntity([{ firstName: "a1" }]);
+      expect(joined).toMatchEntity([{ firstName: "a2" }]);
+      expect(numberOfQueries).toEqual(2);
+    });
+
+    it("keeps top-level single-key complex id filters separate from multi-key id filters", async () => {
+      // Given three authors with ids 1, 2, and 3
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      await insertAuthor({ first_name: "a3" });
+      const em = newEntityManager();
+
+      // When a multi-key filter with undefined sibling runs before a single-key complex id filter
+      const bothBounds = await em.find(Author, { id: { gt: "a:1", lt: "a:3" }, firstName: undefined });
+      const singleKey = await em.find(Author, { id: { gt: "a:1", lt: "a:3" } });
+
+      // Then the multi-key filter applies both bounds while the single-key filter keeps parseEntityFilter semantics
+      expect(bothBounds).toMatchEntity([{ firstName: "a2" }]);
+      expect(singleKey).toMatchEntity([{ firstName: "a2" }, { firstName: "a3" }]);
+    });
+
+    it("batches relation null/false and entity-id arrays without losing unsaved entity handling", async () => {
+      // Given two publishers with authors and one author without a publisher
+      await insertPublisher({ name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ first_name: "a2", publisher_id: 2 });
+      await insertAuthor({ first_name: "a3", publisher_id: null });
+      const em = newEntityManager();
+      const p1 = await em.load(Publisher, "p:1");
+      const p2 = await em.load(Publisher, "p:2");
+      const unsaved = em.create(SmallPublisher, {
+        name: "unsaved",
+        city: "c",
+        spotlightAuthor: em.create(Author, { firstName: "spot" }),
+      });
+      resetQueryCount();
+
+      // When finds pass false, null, an entity array, an id array, and an unsaved-entity array
+      const [byFalse, byNull, byEntities, byIds, byUnsavedArr] = await Promise.all([
+        em.find(Author, { publisher: false }),
+        em.find(Author, { publisher: null }),
+        em.find(Author, { publisher: [p1, p2] }),
+        em.find(Author, { publisher: ["p:1", "p:2"] }),
+        em.find(Author, { publisher: [unsaved] }),
+      ]);
+
+      // Then null and false share one query, both arrays share one query, and the unsaved array returns empty
+      expect(byFalse).toMatchEntity([{ firstName: "a3" }]);
+      expect(byNull).toMatchEntity([{ firstName: "a3" }]);
+      expect(byEntities).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+      expect(byIds).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+      expect(byUnsavedArr).toEqual([]);
+      expect(numberOfQueries).toEqual(2);
+    });
+
+    it("batches m2m relation finds across entity arrays and id arrays", async () => {
+      // Given two books with distinct tags
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 2 });
+      const em = newEntityManager();
+      const t1 = await em.load(Tag, "t:1");
+      resetQueryCount();
+
+      // When concurrent m2m finds pass an entity array and an id array
+      const [byEntity, byId] = await Promise.all([em.find(Book, { tags: [t1] }), em.find(Book, { tags: ["t:2"] })]);
+
+      // Then both batch into one query and resolve each book by its tag
+      expect(numberOfQueries).toEqual(1);
+      expect(byEntity).toMatchEntity([{ title: "b1" }]);
+      expect(byId).toMatchEntity([{ title: "b2" }]);
+    });
+
+    it("keeps orderBy and softDeletes options separate across repeated finds", async () => {
+      // Given two live authors and one soft-deleted author
+      await insertAuthor({ first_name: "a1", age: 10 });
+      await insertAuthor({ first_name: "a2", age: 10 });
+      await insertAuthor({ first_name: "a3", age: 10, deleted_at: jan1 });
+      const em = newEntityManager();
+
+      // When the same filter runs with ascending order, descending order, and softDeletes include
+      const asc = await em.find(Author, { age: 10 }, { orderBy: { firstName: "ASC" } });
+      const desc = await em.find(Author, { age: 10 }, { orderBy: { firstName: "DESC" } });
+      const all = await em.find(Author, { age: 10 }, { orderBy: { firstName: "ASC" }, softDeletes: "include" });
+
+      // Then each option combination keeps its own ordering and soft-delete behavior
+      expect(asc).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+      expect(desc).toMatchEntity([{ firstName: "a2" }, { firstName: "a1" }]);
+      expect(all).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }, { firstName: "a3" }]);
+    });
+
+    it("excludes pending deletes from findCount after an earlier count warmed the cache", async () => {
+      // Given two authors with the same age
+      await insertAuthor({ first_name: "a1", age: 25 });
+      await insertAuthor({ first_name: "a2", age: 25 });
+      const em = newEntityManager();
+      // And an initial count warms the prepared find cache
+      expect(await em.findCount(Author, { age: 25 })).toEqual(2);
+
+      // When we mark one author deleted and run the same count filter again
+      const a1 = await em.load(Author, "a:1");
+      em.delete(a1);
+      const afterDelete = await em.findCount(Author, { age: 25 });
+
+      // Then findCount excludes the pending-deleted author
+      expect(afterDelete).toEqual(1);
+    });
+
+    it("keeps polymorphic filters separate when sequential finds target different parent types", async () => {
+      // Given one author comment and one book comment
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertComment({ text: "on author", parent_author_id: 1 });
+      await insertComment({ text: "on book", parent_book_id: 1 });
+      const em = newEntityManager();
+
+      // When sequential finds filter the same polymorphic field by different parent types
+      const authorComments = await em.find(Comment, { parent: "a:1" });
+      const bookComments = await em.find(Comment, { parent: "b:1" });
+
+      // Then each find returns only the comment for its parent entity
+      expect(authorComments).toMatchEntity([{ text: "on author" }]);
+      expect(bookComments).toMatchEntity([{ text: "on book" }]);
+    });
+
+    it("respects updated em.entityLimit after warming the prepared find cache", async () => {
+      // Given one young author and three older authors
+      await insertAuthor({ first_name: "young", age: 10 });
+      await insertAuthor({ first_name: "a1", age: 20 });
+      await insertAuthor({ first_name: "a2", age: 20 });
+      await insertAuthor({ first_name: "a3", age: 20 });
+      const em = newEntityManager();
+      // And an initial find warms the prepared find cache while entityLimit is 2
+      em.entityLimit = 2;
+      expect(await em.find(Author, { age: 10 })).toMatchEntity([{ firstName: "young" }]);
+
+      // When we raise entityLimit and query the three older authors with the same filter
+      em.entityLimit = 10;
+      const raised = await em.find(Author, { age: 20 });
+
+      // Then the query uses the higher limit and returns all three authors
+      expect(raised).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }, { firstName: "a3" }]);
+
+      // When we lower entityLimit back to 2 and repeat the query
+      em.entityLimit = 2;
+
+      // Then the query enforces the lower limit instead of reusing the limit-10 cached query
+      await expect(em.find(Author, { age: 20 })).rejects.toThrow("Query returned more than 2 entityLimit rows");
+    });
+
+    it("keeps in arrays with and without null separate across repeated finds", async () => {
+      // Given three authors, one with a null lastName and two with non-null lastNames
+      await insertAuthor({ first_name: "a1", last_name: "l1" });
+      await insertAuthor({ first_name: "a2", last_name: "l2" });
+      await insertAuthor({ first_name: "a3", last_name: null });
+
+      // When a non-null in array warms the cache before an in array containing null
+      const em1 = newEntityManager();
+      const nonNullFirst = await em1.find(Author, { lastName: { in: ["l1", "l2"] } });
+      const withNullSecond = await em1.find(Author, { lastName: { in: ["l1", null] } });
+
+      // Then the second find still matches the author with a null lastName
+      expect(nonNullFirst).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+      expect(withNullSecond).toMatchEntity([{ firstName: "a1" }, { firstName: "a3" }]);
+
+      // When the order is reversed
+      const em2 = newEntityManager();
+      const withNullFirst = await em2.find(Author, { lastName: { in: ["l1", null] } });
+      const nonNullSecond = await em2.find(Author, { lastName: { in: ["l1", "l2"] } });
+
+      // Then the second find does not reuse the IS NULL OR branch
+      expect(withNullFirst).toMatchEntity([{ firstName: "a1" }, { firstName: "a3" }]);
+      expect(nonNullSecond).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+
+      // When a shorthand array contains null at runtime after a non-null shorthand array warmed the cache
+      const em3 = newEntityManager();
+      const shorthandFirst = await em3.find(Author, { lastName: ["l1", "l2"] });
+      const shorthandWithNull = await em3.find(Author, { lastName: ["l1", null] as any });
+
+      // Then the shorthand array with null also stays separate from the non-null shape
+      expect(shorthandFirst).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+      expect(shorthandWithNull).toMatchEntity([{ firstName: "a1" }, { firstName: "a3" }]);
+    });
+
+    it("matches fresh-EntityManager results on cached hits across supported filter shapes", async () => {
+      // Given publishers, authors, books, and tags spanning scalars, nulls, arrays, enums, and relations
+      await insertPublisher({ name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertAuthor({
+        first_name: "a1",
+        last_name: "smith",
+        age: 20,
+        publisher_id: 1,
+        favorite_colors: [1, 2],
+        favorite_shape: "circle",
+        address: { street: "main" },
+      });
+      await insertAuthor({
+        first_name: "a2",
+        last_name: "jones",
+        age: 35,
+        publisher_id: 2,
+        favorite_colors: [2, 3],
+        favorite_shape: "square",
+        address: { street: "oak" },
+      });
+      await insertAuthor({ first_name: "a3", last_name: null, age: 50, publisher_id: null });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 2 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 2 });
+
+      const em = newEntityManager();
+      const p1 = await em.load(Publisher, "p:1");
+      const p2 = await em.load(Publisher, "p:2");
+      const cases: Array<[any, any, any?]> = [
+        [{ firstName: "a1" }, { firstName: "a2" }],
+        [{ lastName: null }, { lastName: null }],
+        [{ lastName: { eq: null } }, { lastName: { eq: null } }],
+        [{ lastName: { ne: null } }, { lastName: { ne: null } }],
+        [{ lastName: { ne: "smith" } }, { lastName: { ne: "jones" } }],
+        [{ age: { gt: 20 } }, { age: { gt: 35 } }],
+        [{ age: { gte: 20 } }, { age: { gte: 35 } }],
+        [{ age: { lt: 50 } }, { age: { lt: 35 } }],
+        [{ age: { lte: 35 } }, { age: { lte: 20 } }],
+        [{ lastName: { like: "sm%" } }, { lastName: { like: "jo%" } }],
+        [{ lastName: { ilike: "SM%" } }, { lastName: { ilike: "JO%" } }],
+        [{ lastName: ["smith"] }, { lastName: ["jones"] }],
+        [{ lastName: { in: ["smith"] } }, { lastName: { in: ["jones"] } }],
+        [{ age: { nin: [20] } }, { age: { nin: [35, 50] } }],
+        [{ age: { nin: [] } }, { age: { nin: [] } }],
+        [{ age: { between: [15, 25] } }, { age: { between: [30, 55] } }],
+        [{ favoriteShape: FavoriteShape.Circle }, { favoriteShape: FavoriteShape.Square }],
+        [{ favoriteColors: { contains: [Color.Red] } }, { favoriteColors: { contains: [Color.Blue] } }],
+        [{ favoriteColors: { overlaps: [Color.Red] } }, { favoriteColors: { overlaps: [Color.Green] } }],
+        [
+          { favoriteColors: { containedBy: [Color.Red, Color.Green] } },
+          { favoriteColors: { containedBy: [Color.Green, Color.Blue] } },
+        ],
+        [
+          { address: { pathExists: '$.street ? (@ == "main")' } },
+          { address: { pathExists: '$.street ? (@ == "oak")' } },
+        ],
+        [{ publisher: "p:1" }, { publisher: "p:2" }],
+        [{ publisher: p1 }, { publisher: p2 }],
+        [{ publisher: [p1] }, { publisher: [p2] }],
+        [{ publisher: { id: "p:1" } }, { publisher: { id: "p:2" } }],
+        [{ publisher: null }, { publisher: false }],
+        [{ publisher: true }, { publisher: true }],
+        [{ publisher: { name: "p1" } }, { publisher: { name: "p2" } }],
+        [{ books: { title: "b1" } }, { books: { title: "b2" } }],
+        [{ books: { tags: { name: "t1" } } }, { books: { tags: { name: "t2" } } }],
+        [{ age: { gte: 20 } }, { age: { gte: 20 } }, { orderBy: { firstName: "DESC" } }],
+      ];
+
+      // When each shape warms the cache on one EntityManager and then runs again with different bindings
+      for (const [warm, second, opts] of cases) {
+        await em.find(Author, warm, opts);
+        const cachedHit = await em.find(Author, second, opts);
+        const fresh = await newEntityManager().find(Author, second, opts);
+
+        // Then the cached hit returns the exact same authors in the same order as a fresh EntityManager
+        expect(cachedHit.map((a) => a.id)).toEqual(fresh.map((a) => a.id));
+      }
     });
   });
 });

@@ -7,7 +7,7 @@ import {
 import {
   type FindBatchEntry,
   cloneQueryWithBindings,
-  prepareFindForBatch,
+  prepareFindFromFilter,
   queryFilterHash,
 } from "src/dataloaders/prepareFind.ts";
 import type { Entity } from "src/Entity.ts";
@@ -22,7 +22,7 @@ import type {
   FindPaginationOptions,
   FindParseOptions,
 } from "src/queries/find/EntityFilter.ts";
-import { type ParsedFindQuery, parseFindQuery } from "src/queries/find/QueryParser.ts";
+import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
 
 /** Returns a dataloader that batches paginated finds by applying pagination inside each lateral subquery. */
@@ -35,8 +35,7 @@ export function findPaginatedDataLoader<T extends Entity>(
   hint: LoadHint<T> | undefined,
 ): Promise<T[]> {
   const meta = getMetadata(type);
-  const query = parseFindQuery(meta, where, parseOpts);
-  const entry = prepareFindForBatch(em, meta, findOperation, query, findOpts);
+  const entry = prepareFindFromFilter(em, meta, findOperation, where, parseOpts, findOpts);
   if (!entry) return Promise.resolve([]);
 
   const { findSettings } = entry.prepared;

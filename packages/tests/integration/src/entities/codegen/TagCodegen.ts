@@ -34,6 +34,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -291,18 +292,20 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
     return loadLens(this as any as Tag, fn, opts);
   }
 
+  populate<const H extends LoadHint<Tag>>(
+    opts: { hint: H & ValidLoadHint<Tag, H>; forceReload?: boolean },
+  ): Promise<Loaded<Tag, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<Tag>>(hint: H): Promise<Loaded<Tag, H>>;
-  populate<const H extends LoadHint<Tag>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<Tag, H>>;
-  populate<const H extends LoadHint<Tag>, V>(hint: H, fn: (t: Loaded<Tag, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<Tag>>(hint: H & ValidLoadHint<Tag, H>): Promise<Loaded<Tag, H>>;
   populate<const H extends LoadHint<Tag>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<Tag, H>; forceReload?: boolean },
     fn: (t: Loaded<Tag, H>) => V,
   ): Promise<V>;
+  populate<const H extends LoadHint<Tag>, V>(hint: H & ValidLoadHint<Tag, H>, fn: (t: Loaded<Tag, H>) => V): Promise<V>;
   populate<const H extends LoadHint<Tag>, V>(
     hintOrOpts: any,
     fn?: (t: Loaded<Tag, H>) => V,

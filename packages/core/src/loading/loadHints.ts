@@ -172,9 +172,9 @@ export type LoadableValue<V> =
           : V extends AsyncMethod<any, any, infer V>
             ? V
             : V extends Property<any, infer P>
-              ? // If the Property returns `Comment | undefined`, then we want to return `Comment`
-                // prettier-ignore
-                P extends (infer U extends Entity) | undefined ? U : P
+              ? // If the Property returns `Comment | undefined`, then we want to return `Comment`, so that TypeScript
+                // checks a nested hint like `{ latestComment2: { parent: {} } }` against `Comment`
+                Exclude<P, undefined>
               : never;
 
 /**
@@ -190,9 +190,57 @@ export type LoadHint<T extends Entity> =
   | NestedLoadHint<T>;
 
 export type NestedLoadHint<T extends Entity> = {
-  // Don't filter out entity-loadable keys, because we need to support `{ numberOfBooks2: {} }`
-  [K in keyof Loadable<T>]?: Loadable<T>[K] extends infer U extends Entity ? LoadHint<U> : {};
+  // Keep the keys that load a plain value instead of an entity, so that callers can load a calculated value.
+  // I.e. after `{ numberOfBooks2: {} }`, they can read the number from `author.numberOfBooks2.get`.
+  [K in keyof Loadable<T>]?: SubHintEntity<Loadable<T>[K]> extends infer U extends Entity
+    ? LoadHint<U>
+    : // Use `LoadHint<any>` because it accepts strings, arrays, and objects, but not functions. `{}` would accept
+      // functions too, and then any string would match an entity that has a field named after a string method.
+      // I.e. `"boks"` has a `search` method, so it would match `{ search?: {} }` for the `Author.search` field.
+      LoadHint<any>;
 };
+
+/**
+ * Rejects any key in the hint `H` that isn't loadable, so that a misspelled key is a compile error.
+ *
+ * `H extends LoadHint<T>` can't do this by itself. When TypeScript infers `H` from an object literal, it only rejects a
+ * misspelled key if the hint has no valid keys. I.e. it rejects `{ boks: {} }`, but accepts `{ books: {}, boks: {} }`.
+ *
+ * A function that takes a hint should declare it as `hint: H & ValidLoadHint<T, H>`, so TypeScript still infers `H`. To
+ * pass the hint on, give the type arguments explicitly, i.e. `em.populate<T, H>(entity, hint)`. Without them,
+ * TypeScript infers a second `H` that already includes `ValidLoadHint<T, H>`, and then rejects the hint.
+ */
+export type ValidLoadHint<T extends Entity, H> =
+  // Skip strings and arrays, because `H extends LoadHint<T>` already rejects `"boks"` and `["books", "boks"]`.
+  // The mapped type below would reject even valid arrays, because it would treat each array index as a key.
+  H extends string | ReadonlyArray<any>
+    ? unknown
+    : {
+        [K in keyof H]: K extends keyof Loadable<T>
+          ? // Check nested hints, i.e. the `{ reviews: {} }` in `{ books: { reviews: {} } }`
+            SubHintEntity<Loadable<T>[K]> extends infer U extends Entity
+            ? ValidLoadHint<U, H[K]>
+            : // This key loads a plain value, i.e. `numberOfBooks2` loads a number, so we have no nested hint to check.
+              // Accept any hint, because requiring an empty object would reject a variable with the type
+              // `NestedLoadHint<T>`, which allows any `LoadHint<any>` for this key.
+              unknown
+          : // When `T` is only `Entity`, we can't tell which keys are loadable, so accept any key.
+            // I.e. for `em.loadLens([a], (a) => a.books, { reviews: {} })`, TypeScript checks the hint twice. It first
+            // ignores the lens, and uses `Entity` as our `T`. After it reads the lens, it uses `Book` as our `T`.
+            Entity extends T
+            ? unknown
+            : // Use the message as the type, because TypeScript prints the type in its error. Wrap it in a tuple,
+              // because a plain string would turn a hint like `{ books: {}, publsher: "authors" }` into `never`,
+              // and then TypeScript would report the valid `books` key too.
+              [`${K & string} is not a valid load hint`];
+      };
+
+/**
+ * Unwraps an optional entity or a list of entities to the entity, so that we can check a nested hint against it.
+ *
+ * `V` is the type of a key's value. I.e. `Comment | undefined` and `Comment[]` both become `Comment`.
+ */
+export type SubHintEntity<V> = NonNullable<V> extends ReadonlyArray<infer U extends Entity> ? U : NonNullable<V>;
 
 /** Given an entity `T` that is being populated with hints `H`, marks the `H` attributes as populated. */
 export type Loaded<T extends Entity, H> = T & {
@@ -295,7 +343,7 @@ export function maybePopulateThen<T extends Entity, H extends LoadHint<T>, R>(
  */
 export function assertLoaded<T extends Entity, const H extends LoadHint<T>>(
   entity: T,
-  hint: H,
+  hint: H & ValidLoadHint<T, H>,
 ): asserts entity is Loaded<T, H> {
   if (!isLoaded(entity, hint)) fail(`${entity.id} is not loaded for ${JSON.stringify(hint)}`);
 }
@@ -305,7 +353,10 @@ export function assertLoaded<T extends Entity, const H extends LoadHint<T>>(
  *
  * Similar to `assertLoaded`, although `assertLoaded` is a boolean type guard.
  */
-export function ensureLoaded<T extends Entity, const H extends LoadHint<T>>(entity: T, hint: H): Loaded<T, H> {
+export function ensureLoaded<T extends Entity, const H extends LoadHint<T>>(
+  entity: T,
+  hint: H & ValidLoadHint<T, H>,
+): Loaded<T, H> {
   assertLoaded<T, H>(entity, hint);
   return entity;
 }

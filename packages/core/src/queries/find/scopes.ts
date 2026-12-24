@@ -1,7 +1,7 @@
 import { maybeGetMetadataForType } from "src/configure.ts";
 import type { Entity } from "src/Entity.ts";
 import type { EntityManager, FindFilterOptions, MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
-import type { LoadHint, Loaded } from "src/loading/loadHints.ts";
+import type { LoadHint, Loaded, ValidLoadHint } from "src/loading/loadHints.ts";
 import type { Alias } from "src/queries/find/Aliases.ts";
 import type {
   ExpressionCondition,
@@ -116,21 +116,21 @@ export interface ScopeQuery<T extends Entity> {
   find(em: EntityManager): Promise<T[]>;
   find<const H extends LoadHint<T>>(
     em: EntityManager,
-    opts?: FindFilterOptions<T> & { populate?: H },
+    opts?: FindFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>[]>;
 
   /** Like {@link find} but returns a single match or `undefined`. Same options precedence as `find`. */
   findOne(em: EntityManager): Promise<T | undefined>;
   findOne<const H extends LoadHint<T>>(
     em: EntityManager,
-    opts?: FindFilterOptions<T> & { populate?: H },
+    opts?: FindFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H> | undefined>;
 
   /** Like {@link findOne} but throws if no row matches. Same options precedence as `find`. */
   findOneOrFail(em: EntityManager): Promise<T>;
   findOneOrFail<const H extends LoadHint<T>>(
     em: EntityManager,
-    opts?: FindFilterOptions<T> & { populate?: H },
+    opts?: FindFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>>;
 
   /**
@@ -370,7 +370,7 @@ class ScopeTerminals<T extends Entity> {
   find(em: EntityManager): Promise<T[]>;
   find<const H extends LoadHint<T>>(
     em: EntityManager,
-    opts?: FindOptionsWithPopulate<T> & { populate?: H },
+    opts?: FindOptionsWithPopulate<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>[]>;
   find(em: EntityManager, opts?: FindOptionsWithPopulate<T>): Promise<T[]> {
     const args = compile(this.#resolver, this.#ops);
@@ -380,7 +380,7 @@ class ScopeTerminals<T extends Entity> {
   findOne(em: EntityManager): Promise<T | undefined>;
   findOne<const H extends LoadHint<T>>(
     em: EntityManager,
-    opts?: FindOptionsWithPopulate<T> & { populate?: H },
+    opts?: FindOptionsWithPopulate<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H> | undefined>;
   findOne(em: EntityManager, opts?: FindOptionsWithPopulate<T>): Promise<T | undefined> {
     const args = compile(this.#resolver, this.#ops);
@@ -390,7 +390,7 @@ class ScopeTerminals<T extends Entity> {
   findOneOrFail(em: EntityManager): Promise<T>;
   findOneOrFail<const H extends LoadHint<T>>(
     em: EntityManager,
-    opts?: FindOptionsWithPopulate<T> & { populate?: H },
+    opts?: FindOptionsWithPopulate<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>>;
   findOneOrFail(em: EntityManager, opts?: FindOptionsWithPopulate<T>): Promise<T> {
     const args = compile(this.#resolver, this.#ops);

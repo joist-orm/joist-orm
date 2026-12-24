@@ -107,6 +107,7 @@ import {
   type NestedLoadHint,
   type New,
   type RelationsIn,
+  type ValidLoadHint,
   isLoadedForPopulate,
 } from "src/loading/loadHints.ts";
 import { type WriteFn } from "src/logging/FactoryLogger.ts";
@@ -642,7 +643,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async find<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     where: FindFilter<T>,
-    options?: FindFilterOptions<T> & { populate?: H },
+    options?: FindFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>[]>;
   async find<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -696,7 +697,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public query<T extends Entity>(q: EntityQuery<T>): Promise<T[]>;
   public query<T extends Entity, const H extends LoadHint<T>>(
     q: EntityQuery<T>,
-    options: { populate: H },
+    options: { populate: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>[]>;
   public query<const Q extends SetQuery<readonly SetOperand[]>>(q: Q & CheckSetQuery<Q>): Promise<SetQueryRow<Q>[]>;
   public query<F extends QuerySource, const S extends QuerySelect = never, J extends QueryJoinInput = []>(
@@ -709,7 +710,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     J extends QueryJoinInput = [],
   >(
     q: QueryArg<F, S, J, never>,
-    options: QueryRow<S, ResolvedJoins<F, J>> extends EntityW ? { populate: H } : never,
+    options: QueryRow<S, ResolvedJoins<F, J>> extends EntityW
+      ? { populate: H & ValidLoadHint<Extract<QueryRow<S, ResolvedJoins<F, J>>, EntityW>, H> }
+      : never,
   ): Promise<Loaded<Extract<QueryRow<S, ResolvedJoins<F, J>>, EntityW>, H>[]>;
   public query(q: unknown, options?: { populate: LoadHint<EntityW> }): Promise<any[]> {
     this.#assertFindAllowed("query");
@@ -914,7 +917,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async findGql<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     where: GraphQLFilterWithAlias<T>,
-    options?: FindGqlFilterOptions<T> & { populate?: H },
+    options?: FindGqlFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>[]>;
   async findGql<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -937,7 +940,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async findOne<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     where: FindFilter<T>,
-    options?: FindFilterOptions<T> & { populate?: H },
+    options?: FindFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H> | undefined>;
   async findOne<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -962,7 +965,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async findOneOrFail<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     where: FindFilter<T>,
-    options: FindFilterOptions<T> & { populate?: H },
+    options: FindFilterOptions<T> & { populate?: H & ValidLoadHint<T, H> },
   ): Promise<Loaded<T, H>>;
   async findOneOrFail<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -985,7 +988,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async findByUnique<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     where: UniqueFilter<T>,
-    options?: { populate?: H; softDeletes?: "include" | "exclude" },
+    options?: { populate?: H & ValidLoadHint<T, H>; softDeletes?: "include" | "exclude" },
   ): Promise<Loaded<T, H> | undefined>;
   async findByUnique<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -1103,7 +1106,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   async findWithNewOrChanged<T extends Entity, F extends Partial<OptsOf<T>>, const H extends LoadHint<T>>(
     type: EntityConstructor<T>,
     where: F,
-    options?: { populate?: H; softDeletes?: "include" | "exclude" },
+    options?: { populate?: H & ValidLoadHint<T, H>; softDeletes?: "include" | "exclude" },
   ): Promise<Loaded<T, H>[]>;
   async findWithNewOrChanged<T extends Entity, F extends Partial<OptsOf<T>>, const H extends LoadHint<T>>(
     type: EntityConstructor<T>,
@@ -1165,7 +1168,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     where: F & ({} extends Omit<OptsOf<T>, keyof F | keyof U> ? unknown : never),
     ifNew?: undefined,
     upsert?: U,
-    options?: { populate?: H; softDeletes?: "include" | "exclude" },
+    options?: { populate?: H & ValidLoadHint<T, H>; softDeletes?: "include" | "exclude" },
   ): Promise<Loaded<T, H>>;
   async findOrCreate<
     T extends EntityW,
@@ -1178,7 +1181,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     where: F,
     ifNew: N,
     upsert?: U,
-    options?: { populate?: H; softDeletes?: "include" | "exclude" },
+    options?: { populate?: H & ValidLoadHint<T, H>; softDeletes?: "include" | "exclude" },
   ): Promise<Loaded<T, H>>;
   async findOrCreate<
     T extends EntityW,
@@ -1280,7 +1283,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async clone<T extends Entity, H extends LoadHint<T>, const K = ReactiveHint<T>>(
     entity: T,
     opts?: {
-      deep?: H;
+      deep?: H & ValidLoadHint<T, H>;
       skip?: K;
       skipIf?: CloneSkipIf<Entity>;
       overrides?: CloneOverridesCallback<Entity>;
@@ -1319,7 +1322,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async clone<T extends Entity, H extends LoadHint<T>, const K = ReactiveHint<T>>(
     entities: readonly T[],
     opts?: {
-      deep?: H;
+      deep?: H & ValidLoadHint<T, H>;
       skip?: K;
       skipIf?: CloneSkipIf<Entity>;
       overrides?: CloneOverridesCallback<Entity>;
@@ -1585,7 +1588,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async load<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     id: IdOf<T> | TaggedId,
-    populate: H,
+    populate: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>>;
   async load<T extends EntityW>(
     typeOrId: MaybeAbstractEntityConstructor<T> | string,
@@ -1656,7 +1659,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async loadAll<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     ids: readonly string[],
-    populate: H,
+    populate: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>[]>;
   async loadAll<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -1739,7 +1742,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async loadAllIfExists<T extends EntityW, const H extends LoadHint<T>>(
     type: EntityConstructor<T>,
     ids: readonly string[],
-    populate: H,
+    populate: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>[]>;
   async loadAllIfExists<T extends EntityW>(
     type: EntityConstructor<T>,
@@ -1814,7 +1817,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async loadLens<T extends EntityW, U extends EntityW, V, const H extends LoadHint<U>>(
     entities: readonly T[],
     fn: (lens: Lens<T>) => Lens<U, V>,
-    populate: H,
+    populate: H & ValidLoadHint<U, H>,
   ): Promise<Loaded<U, H>[]>;
   public async loadLens<T extends EntityW, U, V>(
     entities: readonly T[],
@@ -1849,7 +1852,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public loadFromQuery<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     rows: readonly unknown[],
-    populate: H,
+    populate: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>[]>;
   /**
    * Loads & populates entities from database rows from a Knex-ish query builder that needs an `await`.
@@ -1857,7 +1860,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public loadFromQuery<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     rows: PromiseLike<readonly unknown[]>,
-    populate: H,
+    populate: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>[]>;
   public loadFromQuery<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -1882,7 +1885,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   public async loadFromRows<T extends EntityW, const H extends LoadHint<T>>(
     type: MaybeAbstractEntityConstructor<T>,
     rows: unknown[],
-    populate: H,
+    populate: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>[]>;
   public async loadFromRows<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -1896,25 +1899,34 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     return entities;
   }
 
+  public async populate<T extends EntityW, const H extends LoadHint<T>, V = Loaded<T, H>>(
+    entity: T,
+    opts: { hint: H & ValidLoadHint<T, H>; forceReload?: boolean },
+    fn?: (entity: Loaded<T, H>) => V,
+  ): Promise<V>;
   /** Given a hint `H` (a field, array of fields, or nested hash), pre-load that data into `entity` for sync access. */
   public async populate<T extends EntityW, const H extends LoadHint<T>, V = Loaded<T, H>>(
     entity: T,
-    hint: H,
-    fn?: (entity: Loaded<T, H>) => V,
-  ): Promise<V>;
-  public async populate<T extends EntityW, const H extends LoadHint<T>, V = Loaded<T, H>>(
-    entity: T,
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<T, H>,
     fn?: (entity: Loaded<T, H>) => V,
   ): Promise<V>;
   public async populate<T extends EntityW, const H extends LoadHint<T>>(
     entities: ReadonlyArray<T>,
-    hint: H,
+    hint: H & ValidLoadHint<T, H>,
   ): Promise<Loaded<T, H>[]>;
   public async populate<T extends EntityW, const H extends LoadHint<T>>(
     entities: ReadonlyArray<T>,
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<T, H>; forceReload?: boolean },
   ): Promise<Loaded<T, H>[]>;
+  // This overload accepts a value that may be either an entity or a list, i.e. `Author | Author[]`.
+  //
+  // Keep it last, because TypeScript only explains why the last overload with the right number of arguments failed.
+  // For a misspelled key, it then prints the message from `ValidLoadHint`, for both an entity and a list. For the same
+  // reason, keep the `hint` overload with `fn` after the `opts` overload with `fn`.
+  public async populate<T extends EntityW, const H extends LoadHint<T>>(
+    entityOrList: T | ReadonlyArray<T>,
+    hint: H & ValidLoadHint<T, H>,
+  ): Promise<Loaded<T, H> | Loaded<T, H>[]>;
   async populate<T extends EntityW, H extends LoadHint<T>, V>(
     entityOrList: T | T[],
     hintOrOpts: { hint: H; forceReload?: boolean } | H,

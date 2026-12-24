@@ -62,6 +62,7 @@ import {
   TaggedId,
   ToJsonHint,
   ValidJsonHint,
+  ValidLoadHint,
   ValueFilter,
   ValueGraphQLFilter,
   Zod,
@@ -255,6 +256,9 @@ export function generateEntityCodegenFile(
     maybeOtherLoaded = "";
   }
 
+  // In the `populate` overloads, keep each `hint` overload after its `opts` overload. TypeScript only explains why the
+  // last overload with the right number of arguments failed. So for a misspelled key in `populate(hint)` or
+  // `populate(hint, fn)`, it prints the message from `ValidLoadHint`.
   return code`
     export type ${entity.idName} = ${Flavor}<${idType}, "${baseEntity ? baseEntity.name : entityName}">;
 
@@ -396,11 +400,11 @@ export function generateEntityCodegenFile(
         return ${loadLens}(this as any as ${entityName}, fn, opts);
       }
 
+      populate<const H extends ${LoadHint}<${entityName}>>(opts: { hint: H & ${ValidLoadHint}<${entityName}, H>, forceReload?: boolean }): Promise<${Loaded}<${entityName}, H>>;
       ${tsdocComments.entity.populate}
-      populate<const H extends ${LoadHint}<${entityName}>>(hint: H): Promise<${Loaded}<${entityName}, H>>;
-      populate<const H extends ${LoadHint}<${entityName}>>(opts: { hint: H, forceReload?: boolean }): Promise<${Loaded}<${entityName}, H>>;
-      populate<const H extends ${LoadHint}<${entityName}>, V>(hint: H, fn: (${varName}: Loaded<${entityName}, H>) => V): Promise<V>;
-      populate<const H extends ${LoadHint}<${entityName}>, V>(opts: { hint: H, forceReload?: boolean }, fn: (${varName}: Loaded<${entityName}, H>) => V): Promise<V>;
+      populate<const H extends ${LoadHint}<${entityName}>>(hint: H & ${ValidLoadHint}<${entityName}, H>): Promise<${Loaded}<${entityName}, H>>;
+      populate<const H extends ${LoadHint}<${entityName}>, V>(opts: { hint: H & ${ValidLoadHint}<${entityName}, H>, forceReload?: boolean }, fn: (${varName}: Loaded<${entityName}, H>) => V): Promise<V>;
+      populate<const H extends ${LoadHint}<${entityName}>, V>(hint: H & ${ValidLoadHint}<${entityName}, H>, fn: (${varName}: Loaded<${entityName}, H>) => V): Promise<V>;
       populate<const H extends ${LoadHint}<${entityName}>, V>(hintOrOpts: any, fn?: (${varName}: Loaded<${entityName}, H>) => V): Promise<${Loaded}<${entityName}, H> | V> {
         return this.em.populate(this as any as ${entityName}, hintOrOpts, fn);
       }

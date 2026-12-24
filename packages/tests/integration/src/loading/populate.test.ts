@@ -1,8 +1,9 @@
 import { promiseHooks } from "node:v8";
 
-import { RecursiveCycleError, setDefaultEntityLimit } from "joist-orm";
+import { expectTypeOf } from "expect-type";
+import { type LoadHint, type Loaded, RecursiveCycleError, type ValidLoadHint, setDefaultEntityLimit } from "joist-orm";
 import { Author, Book, Publisher, SmallPublisher, newAuthor, newBook, newPublisher } from "src/entities";
-import { insertAuthor, insertBook, insertPublisher, update } from "src/entities/inserts";
+import { insertAuthor, insertBook, insertComment, insertPublisher, update } from "src/entities/inserts";
 import { isPreloadingEnabled, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("em.populate", () => {
@@ -233,6 +234,151 @@ describe("em.populate", () => {
     // @ts-expect-error
     const p = em.load(Author, "a:1", { publisher: "size" });
     await expect(p).rejects.toThrow("Invalid load hint 'size' on SmallPublisher:1");
+  });
+
+  it("rejects a misspelled key when the hint also has a valid key", async () => {
+    // Given an author
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // When we misspell `publisher`, next to the valid `books` key
+    // @ts-expect-error `publsher` isn't a loadable key
+    const p = em.populate(a, { books: {}, publsher: {} });
+    // Then `em.populate` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'publsher' on Author:1");
+  });
+
+  it("rejects a misspelled key in a nested hint", async () => {
+    // Given an author with a book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // When we misspell the book's `tags`, next to the valid `reviews` key
+    // @ts-expect-error `tgs` isn't a loadable key
+    const p = a.populate({ books: { reviews: {}, tgs: {} } });
+    // Then `a.populate` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'tgs' on Book:1");
+  });
+
+  it("rejects a misspelled key in the populate option of a find", async () => {
+    // Given an author
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    // When we misspell `publisher`, next to the valid `books` key
+    // @ts-expect-error `publsher` isn't a loadable key
+    const p = em.find(Author, {}, { populate: { books: {}, publsher: {} } });
+    // Then `em.find` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'publsher' on Author:1");
+  });
+
+  it("names the misspelled key in the compile error", () => {
+    // Given a hint that misspells `publisher`
+    type Hint = { books: {}; publsher: {} };
+    // When TypeScript checks the misspelled key
+    type Expected = ValidLoadHint<Author, Hint>["publsher"];
+    // Then the expected type, which TypeScript prints in its error, names the key
+    expectTypeOf<Expected>().toEqualTypeOf<["publsher is not a valid load hint"]>();
+  });
+
+  it("accepts a value that may be an entity or a list", async () => {
+    // Given an author with a book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // And a function that doesn't know whether it has one author or several
+    async function populateBooks(authors: Author | Author[]): Promise<void> {
+      await em.populate(authors, { books: {} });
+    }
+    // When we call it with a list
+    await populateBooks([a]);
+    // Then the books are loaded
+    expect(a.books.isLoaded).toBe(true);
+  });
+
+  it("rejects a misspelled string hint when a field is named after a string method", async () => {
+    // Given an author, whose `search` field has the same name as a method on strings
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // When we misspell `books`
+    // @ts-expect-error `boks` isn't a loadable key
+    const p = em.populate(a, "boks");
+    // Then `em.populate` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'boks' on Author:1");
+  });
+
+  it("accepts a nested hint for a property that returns an optional entity", async () => {
+    // Given an author with a comment
+    await insertAuthor({ first_name: "a1" });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // When we populate the parent of the author's latest comment
+    const loaded = await em.populate(a, { latestComment2: { parent: {} } });
+    // Then we can read the parent without another load
+    expect(loaded.latestComment2.get?.parent.get).toBe(a);
+  });
+
+  it("rejects a misspelled key in the nested hint of a property that returns an optional entity", async () => {
+    // Given an author with a comment
+    await insertAuthor({ first_name: "a1" });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // When we misspell the comment's `user`, next to the valid `parent` key
+    // @ts-expect-error `usr` isn't a loadable key
+    const p = em.populate(a, { latestComment2: { parent: {}, usr: {} } });
+    // Then `em.populate` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'usr' on Comment:1");
+  });
+
+  it("rejects a misspelled key in the nested hint of a property that returns a list of entities", async () => {
+    // Given an author with a comment
+    await insertAuthor({ first_name: "a1" });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // When we misspell the comment's `parent`, next to the valid `user` key
+    // @ts-expect-error `parnt` isn't a loadable key
+    const p = em.populate(a, { latestComments: { user: {}, parnt: {} } });
+    // Then `em.populate` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'parnt' on Comment:1");
+  });
+
+  it("accepts a variable typed as LoadHint", async () => {
+    // Given an author with a book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // And a function whose parameter allows any load hint for an author, instead of one specific hint
+    async function populateAuthor(hint: LoadHint<Author>): Promise<void> {
+      await em.populate(a, hint);
+    }
+    // When we call it with a hint for the author's books
+    await populateAuthor({ books: {} });
+    // Then the books are loaded
+    expect(a.books.isLoaded).toBe(true);
+  });
+
+  it("accepts a hint from a generic function", async () => {
+    // Given an author with a book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // And a function that takes any hint, and passes it to `em.populate` (see `ValidLoadHint` for its type arguments)
+    function populateAuthor<const H extends LoadHint<Author>>(
+      hint: H & ValidLoadHint<Author, H>,
+    ): Promise<Loaded<Author, H>> {
+      return em.populate<Author, H>(a, hint);
+    }
+    // When we call it with a hint for the author's books
+    const loaded = await populateAuthor({ books: {} });
+    // Then we can read the books without another load
+    expect(loaded.books.get.length).toBe(1);
   });
 
   it("can preload m2o from base type", async () => {

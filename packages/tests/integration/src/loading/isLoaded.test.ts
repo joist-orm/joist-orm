@@ -1,4 +1,4 @@
-import { isLoaded } from "joist-orm";
+import { assertLoaded, ensureLoaded, isLoaded } from "joist-orm";
 import { Author } from "src/entities";
 import { insertAuthor, insertBook, insertBookReview, insertComment } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
@@ -90,6 +90,49 @@ describe("isLoaded", () => {
       const em = newEntityManager();
       const author = await em.load(Author, "1", "books");
       expect(isLoaded(author, { books: "reviews" })).toEqual(false);
+    });
+  });
+
+  describe("ensureLoaded", () => {
+    it("returns the entity with its relations typed as loaded", async () => {
+      // Given an author with a loaded book
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      // And a variable typed as a plain `Author`, so that TypeScript doesn't know that the books are loaded
+      const author: Author = await em.load(Author, "a:1", "books");
+      // When we ensure that the author's books are loaded
+      const loaded = ensureLoaded(author, { books: {} });
+      // Then we can read the books
+      expect(loaded.books.get.length).toBe(1);
+    });
+
+    it("rejects a misspelled key when the hint also has a valid key", async () => {
+      // Given an author with loaded books, but without a loaded publisher
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      // And a variable typed as a plain `Author`, so that TypeScript doesn't know that the books are loaded
+      const author: Author = await em.load(Author, "a:1", "books");
+      // When we misspell `publisher`, next to the valid `books` key
+      // @ts-expect-error `publsher` isn't a loadable key
+      const loaded = ensureLoaded(author, { books: {}, publsher: {} });
+      // Then only the compiler catches the misspelling, because `isLoaded` skips unknown keys at runtime
+      expect(loaded).toBe(author);
+    });
+  });
+
+  describe("assertLoaded", () => {
+    it("rejects a misspelled key when the hint also has a valid key", async () => {
+      // Given an author with loaded books, but without a loaded publisher
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      // And a variable typed as a plain `Author`, so that TypeScript doesn't know that the books are loaded
+      const author: Author = await em.load(Author, "a:1", "books");
+      // When we misspell `publisher`, next to the valid `books` key
+      // @ts-expect-error `publsher` isn't a loadable key
+      const assertion = () => assertLoaded(author, { books: {}, publsher: {} });
+      // Then only the compiler catches the misspelling, because `isLoaded` skips unknown keys at runtime
+      expect(assertion).not.toThrow();
     });
   });
 });

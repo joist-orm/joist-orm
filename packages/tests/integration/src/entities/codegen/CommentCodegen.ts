@@ -42,6 +42,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -398,16 +399,21 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
     return loadLens(this as any as Comment, fn, opts);
   }
 
+  populate<const H extends LoadHint<Comment>>(
+    opts: { hint: H & ValidLoadHint<Comment, H>; forceReload?: boolean },
+  ): Promise<Loaded<Comment, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<Comment>>(hint: H): Promise<Loaded<Comment, H>>;
-  populate<const H extends LoadHint<Comment>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<Comment, H>>;
-  populate<const H extends LoadHint<Comment>, V>(hint: H, fn: (comment: Loaded<Comment, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<Comment>>(hint: H & ValidLoadHint<Comment, H>): Promise<Loaded<Comment, H>>;
   populate<const H extends LoadHint<Comment>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<Comment, H>; forceReload?: boolean },
+    fn: (comment: Loaded<Comment, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<Comment>, V>(
+    hint: H & ValidLoadHint<Comment, H>,
     fn: (comment: Loaded<Comment, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<Comment>, V>(

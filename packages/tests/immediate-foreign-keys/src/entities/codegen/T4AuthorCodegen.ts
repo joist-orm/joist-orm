@@ -37,6 +37,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -261,16 +262,21 @@ export abstract class T4AuthorCodegen extends BaseEntity<EntityManager, number, 
     return loadLens(this as any as T4Author, fn, opts);
   }
 
+  populate<const H extends LoadHint<T4Author>>(
+    opts: { hint: H & ValidLoadHint<T4Author, H>; forceReload?: boolean },
+  ): Promise<Loaded<T4Author, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<T4Author>>(hint: H): Promise<Loaded<T4Author, H>>;
-  populate<const H extends LoadHint<T4Author>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<T4Author, H>>;
-  populate<const H extends LoadHint<T4Author>, V>(hint: H, fn: (t4Author: Loaded<T4Author, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<T4Author>>(hint: H & ValidLoadHint<T4Author, H>): Promise<Loaded<T4Author, H>>;
   populate<const H extends LoadHint<T4Author>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<T4Author, H>; forceReload?: boolean },
+    fn: (t4Author: Loaded<T4Author, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<T4Author>, V>(
+    hint: H & ValidLoadHint<T4Author, H>,
     fn: (t4Author: Loaded<T4Author, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<T4Author>, V>(

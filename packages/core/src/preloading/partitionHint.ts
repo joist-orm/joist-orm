@@ -53,8 +53,9 @@ export function partitionHint(
   return [sql, non];
 }
 
-function deepMerge<T extends object>(a: T, b: T): void {
+/** Recursively adds the keys of the normalized hint `b` to `a`, i.e. both only contain nested objects, not strings. */
+function deepMerge(a: any, b: object): void {
   for (const [key, value] of Object.entries(b)) {
-    deepMerge(((a as any)[key] ??= {}), value);
+    deepMerge((a[key] ??= {}), value);
   }
 }

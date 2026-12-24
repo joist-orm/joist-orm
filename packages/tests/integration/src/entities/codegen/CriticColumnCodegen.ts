@@ -34,6 +34,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -278,18 +279,23 @@ export abstract class CriticColumnCodegen extends BaseEntity<EntityManager, stri
     return loadLens(this as any as CriticColumn, fn, opts);
   }
 
+  populate<const H extends LoadHint<CriticColumn>>(
+    opts: { hint: H & ValidLoadHint<CriticColumn, H>; forceReload?: boolean },
+  ): Promise<Loaded<CriticColumn, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<CriticColumn>>(hint: H): Promise<Loaded<CriticColumn, H>>;
   populate<const H extends LoadHint<CriticColumn>>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<CriticColumn, H>,
   ): Promise<Loaded<CriticColumn, H>>;
-  populate<const H extends LoadHint<CriticColumn>, V>(hint: H, fn: (cc: Loaded<CriticColumn, H>) => V): Promise<V>;
   populate<const H extends LoadHint<CriticColumn>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<CriticColumn, H>; forceReload?: boolean },
+    fn: (cc: Loaded<CriticColumn, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<CriticColumn>, V>(
+    hint: H & ValidLoadHint<CriticColumn, H>,
     fn: (cc: Loaded<CriticColumn, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<CriticColumn>, V>(

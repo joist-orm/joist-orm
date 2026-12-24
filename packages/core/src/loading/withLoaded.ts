@@ -1,5 +1,5 @@
 import type { Entity } from "src/Entity.ts";
-import { type LoadHint, type Loaded, assertLoaded } from "src/loading/loadHints.ts";
+import { type LoadHint, type Loaded, type ValidLoadHint, assertLoaded } from "src/loading/loadHints.ts";
 import { isLoadedAsyncReactiveField } from "src/relations/AsyncReactiveField.ts";
 import {
   type LoadedCollection,
@@ -105,7 +105,7 @@ export function withLoaded<T extends Entity, H extends LoadHint<T>, L extends Lo
 
 export function ensureWithLoaded<T extends Entity, const H extends LoadHint<T>>(
   entity: T,
-  hint: H,
+  hint: H & ValidLoadHint<T, H>,
 ): WithLoaded<T, H, Loaded<T, H>> {
   assertLoaded<T, H>(entity, hint);
   return withLoaded(entity);

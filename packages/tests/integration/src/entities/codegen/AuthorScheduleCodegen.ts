@@ -39,6 +39,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -312,21 +313,23 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
     return loadLens(this as any as AuthorSchedule, fn, opts);
   }
 
+  populate<const H extends LoadHint<AuthorSchedule>>(
+    opts: { hint: H & ValidLoadHint<AuthorSchedule, H>; forceReload?: boolean },
+  ): Promise<Loaded<AuthorSchedule, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<AuthorSchedule>>(hint: H): Promise<Loaded<AuthorSchedule, H>>;
   populate<const H extends LoadHint<AuthorSchedule>>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<AuthorSchedule, H>,
   ): Promise<Loaded<AuthorSchedule, H>>;
   populate<const H extends LoadHint<AuthorSchedule>, V>(
-    hint: H,
+    opts: { hint: H & ValidLoadHint<AuthorSchedule, H>; forceReload?: boolean },
     fn: (authorSchedule: Loaded<AuthorSchedule, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<AuthorSchedule>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<AuthorSchedule, H>,
     fn: (authorSchedule: Loaded<AuthorSchedule, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<AuthorSchedule>, V>(

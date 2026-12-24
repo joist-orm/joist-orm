@@ -34,6 +34,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -354,16 +355,21 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
     return loadLens(this as any as Image, fn, opts);
   }
 
+  populate<const H extends LoadHint<Image>>(
+    opts: { hint: H & ValidLoadHint<Image, H>; forceReload?: boolean },
+  ): Promise<Loaded<Image, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<Image>>(hint: H): Promise<Loaded<Image, H>>;
-  populate<const H extends LoadHint<Image>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<Image, H>>;
-  populate<const H extends LoadHint<Image>, V>(hint: H, fn: (i: Loaded<Image, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<Image>>(hint: H & ValidLoadHint<Image, H>): Promise<Loaded<Image, H>>;
   populate<const H extends LoadHint<Image>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<Image, H>; forceReload?: boolean },
+    fn: (i: Loaded<Image, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<Image>, V>(
+    hint: H & ValidLoadHint<Image, H>,
     fn: (i: Loaded<Image, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<Image>, V>(

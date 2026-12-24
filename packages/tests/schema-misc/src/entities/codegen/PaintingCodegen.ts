@@ -34,6 +34,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -271,16 +272,21 @@ export abstract class PaintingCodegen extends BaseEntity<EntityManager, string, 
     return loadLens(this as any as Painting, fn, opts);
   }
 
+  populate<const H extends LoadHint<Painting>>(
+    opts: { hint: H & ValidLoadHint<Painting, H>; forceReload?: boolean },
+  ): Promise<Loaded<Painting, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<Painting>>(hint: H): Promise<Loaded<Painting, H>>;
-  populate<const H extends LoadHint<Painting>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<Painting, H>>;
-  populate<const H extends LoadHint<Painting>, V>(hint: H, fn: (p: Loaded<Painting, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<Painting>>(hint: H & ValidLoadHint<Painting, H>): Promise<Loaded<Painting, H>>;
   populate<const H extends LoadHint<Painting>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<Painting, H>; forceReload?: boolean },
+    fn: (p: Loaded<Painting, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<Painting>, V>(
+    hint: H & ValidLoadHint<Painting, H>,
     fn: (p: Loaded<Painting, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<Painting>, V>(

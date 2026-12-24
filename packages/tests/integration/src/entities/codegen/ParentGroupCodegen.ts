@@ -37,6 +37,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -320,21 +321,23 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
     return loadLens(this as any as ParentGroup, fn, opts);
   }
 
+  populate<const H extends LoadHint<ParentGroup>>(
+    opts: { hint: H & ValidLoadHint<ParentGroup, H>; forceReload?: boolean },
+  ): Promise<Loaded<ParentGroup, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<ParentGroup>>(hint: H): Promise<Loaded<ParentGroup, H>>;
   populate<const H extends LoadHint<ParentGroup>>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<ParentGroup, H>,
   ): Promise<Loaded<ParentGroup, H>>;
   populate<const H extends LoadHint<ParentGroup>, V>(
-    hint: H,
+    opts: { hint: H & ValidLoadHint<ParentGroup, H>; forceReload?: boolean },
     fn: (parentGroup: Loaded<ParentGroup, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<ParentGroup>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<ParentGroup, H>,
     fn: (parentGroup: Loaded<ParentGroup, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<ParentGroup>, V>(

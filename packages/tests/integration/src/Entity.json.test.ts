@@ -1,5 +1,5 @@
 import { expectTypeOf } from "expect-type";
-import { type Entity, Plugin, isInTrustedContext, runInTrustedContext, toJSON } from "joist-orm";
+import { type Entity, Plugin, type ValidJsonHint, isInTrustedContext, runInTrustedContext, toJSON } from "joist-orm";
 import {
   Author,
   type AuthorId,
@@ -419,6 +419,25 @@ describe("Entity.json", () => {
     await expect(payload).rejects.toThrow("lastNmae");
   });
 
+  it("rejects unknown keys when the hint has no valid keys", async () => {
+    // Given an author
+    const a = newAuthor(newEntityManager());
+    // When a hint only has a misspelled `lastName`
+    // @ts-expect-error lastNmae is not a key of Author
+    const payload = a.toJSON({ lastNmae: true });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("lastNmae");
+  });
+
+  it("names the unknown key in the compile error", () => {
+    // Given a hint that misspells `lastName`
+    type Hint = { firstName: true; lastNmae: true };
+    // When TypeScript checks the misspelled key
+    type Expected = ValidJsonHint<Author, Hint>["lastNmae"];
+    // Then the expected type, which TypeScript prints in its error, names the key
+    expectTypeOf<Expected>().toEqualTypeOf<["lastNmae is not a valid JSON hint, custom keys need a function"]>();
+  });
+
   it("rejects unknown keys in nested hints", async () => {
     // Given an author with a book
     const a = newAuthor(newEntityManager(), { books: [{}] });
@@ -435,6 +454,16 @@ describe("Entity.json", () => {
     // When the hint for the latest comments misspells `text` next to a valid key
     // @ts-expect-error txet is not a key of Comment
     const payload = toJSON(a, { latestComments: { id: true, txet: true } });
+    // Then it is a compile error, and also fails at runtime
+    await expect(payload).rejects.toThrow("txet");
+  });
+
+  it("rejects unknown keys for a property that returns an optional entity", async () => {
+    // Given an author with a comment, which the `latestComment2` property returns
+    const a = newAuthor(newEntityManager(), { comments: [{}] });
+    // When the hint for the latest comment misspells `text` next to a valid key
+    // @ts-expect-error txet is not a key of Comment
+    const payload = toJSON(a, { latestComment2: { id: true, txet: true } });
     // Then it is a compile error, and also fails at runtime
     await expect(payload).rejects.toThrow("txet");
   });

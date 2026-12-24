@@ -1553,6 +1553,19 @@ describe("EntityManager", () => {
     expect(publishers[0].authors.get.length).toBe(2);
   });
 
+  it("can load via lens and populate nested relations", async () => {
+    // Given a book whose author has a publisher
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const b1 = await em.load(Book, "b:1");
+    // When we use loadLens to find the publisher, and populate its authors' books
+    const [p] = await em.loadLens([b1], (b) => b.author.publisher, { authors: { books: {} } });
+    // Then we can read the books without another load
+    expect(p.authors.get[0].books.get).toEqual([b1]);
+  });
+
   it("can display nice versions of constraint failures", async () => {
     await insertPublisher({ name: "p1" });
     const em = newEntityManager();

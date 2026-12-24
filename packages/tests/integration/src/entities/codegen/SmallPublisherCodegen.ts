@@ -38,6 +38,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -333,18 +334,23 @@ export abstract class SmallPublisherCodegen extends Publisher implements Entity 
     return loadLens(this as any as SmallPublisher, fn, opts);
   }
 
+  populate<const H extends LoadHint<SmallPublisher>>(
+    opts: { hint: H & ValidLoadHint<SmallPublisher, H>; forceReload?: boolean },
+  ): Promise<Loaded<SmallPublisher, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<SmallPublisher>>(hint: H): Promise<Loaded<SmallPublisher, H>>;
   populate<const H extends LoadHint<SmallPublisher>>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<SmallPublisher, H>,
   ): Promise<Loaded<SmallPublisher, H>>;
-  populate<const H extends LoadHint<SmallPublisher>, V>(hint: H, fn: (p: Loaded<SmallPublisher, H>) => V): Promise<V>;
   populate<const H extends LoadHint<SmallPublisher>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<SmallPublisher, H>; forceReload?: boolean },
+    fn: (p: Loaded<SmallPublisher, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<SmallPublisher>, V>(
+    hint: H & ValidLoadHint<SmallPublisher, H>,
     fn: (p: Loaded<SmallPublisher, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<SmallPublisher>, V>(

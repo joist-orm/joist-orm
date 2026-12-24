@@ -34,6 +34,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -239,21 +240,23 @@ export abstract class DatabaseOwnerCodegen extends BaseEntity<EntityManager, str
     return loadLens(this as any as DatabaseOwner, fn, opts);
   }
 
+  populate<const H extends LoadHint<DatabaseOwner>>(
+    opts: { hint: H & ValidLoadHint<DatabaseOwner, H>; forceReload?: boolean },
+  ): Promise<Loaded<DatabaseOwner, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<DatabaseOwner>>(hint: H): Promise<Loaded<DatabaseOwner, H>>;
   populate<const H extends LoadHint<DatabaseOwner>>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<DatabaseOwner, H>,
   ): Promise<Loaded<DatabaseOwner, H>>;
   populate<const H extends LoadHint<DatabaseOwner>, V>(
-    hint: H,
+    opts: { hint: H & ValidLoadHint<DatabaseOwner, H>; forceReload?: boolean },
     fn: (databaseOwner: Loaded<DatabaseOwner, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<DatabaseOwner>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    hint: H & ValidLoadHint<DatabaseOwner, H>,
     fn: (databaseOwner: Loaded<DatabaseOwner, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<DatabaseOwner>, V>(

@@ -222,6 +222,7 @@ export {
   type New,
   type RelationsIn,
   unsafeLoaded,
+  type ValidLoadHint,
 } from "src/loading/loadHints.ts";
 export * from "src/loading/loadLens.ts";
 export { setFactoryWriter } from "src/logging/FactoryLogger.ts";

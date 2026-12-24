@@ -42,6 +42,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -297,16 +298,21 @@ export abstract class EmployeeCodegen extends BaseEntity<EntityManager, string, 
     return loadLens(this as any as Employee, fn, opts);
   }
 
+  populate<const H extends LoadHint<Employee>>(
+    opts: { hint: H & ValidLoadHint<Employee, H>; forceReload?: boolean },
+  ): Promise<Loaded<Employee, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<Employee>>(hint: H): Promise<Loaded<Employee, H>>;
-  populate<const H extends LoadHint<Employee>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<Employee, H>>;
-  populate<const H extends LoadHint<Employee>, V>(hint: H, fn: (e: Loaded<Employee, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<Employee>>(hint: H & ValidLoadHint<Employee, H>): Promise<Loaded<Employee, H>>;
   populate<const H extends LoadHint<Employee>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<Employee, H>; forceReload?: boolean },
+    fn: (e: Loaded<Employee, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<Employee>, V>(
+    hint: H & ValidLoadHint<Employee, H>,
     fn: (e: Loaded<Employee, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<Employee>, V>(

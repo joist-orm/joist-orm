@@ -1,6 +1,7 @@
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type IdOf, getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
+import type { SubHintEntity } from "src/loading/loadHints.ts";
 import { normalizeHint } from "src/normalizeHints.ts";
 import type { PluginManager } from "src/PluginManager.ts";
 import { convertToLoadHint } from "src/reactivity/reactiveHints.ts";
@@ -91,12 +92,14 @@ export type ValidJsonHint<T extends Entity, H> =
                 unknown
             : K extends JsonIdKey<T>
               ? unknown
-              : // Any other key is either a custom key or a typo, so require a lambda
-                (entity: T) => any;
+              : // Any other key is either a custom key or a typo, so require a lambda.
+                // Don't return `unknown` for a lambda. If the hint has no valid keys, `H` falls back to `JsonHint<T>`,
+                // which allows a lambda for any key, so `unknown` would then accept `{ nmae: true }`.
+                H[K] extends (entity: any) => any
+                ? (entity: T) => any
+                : // Use the message as the type, because TypeScript prints the type in its error (see `ValidLoadHint`)
+                  [`${K & string} is not a valid JSON hint, custom keys need a function`];
         };
-
-/** Unwraps a list of entities to its entity, i.e. `Comment[]` to `Comment`. Leaves any other type `V` as it is. */
-type SubHintEntity<V> = NonNullable<V> extends ReadonlyArray<infer U extends Entity> ? U : V;
 
 /** The keys that output only a relation's ids, i.e. `publisherId` for `publisher` and `bookIds` for `books`. */
 type JsonIdKey<T extends Entity> =
@@ -134,7 +137,7 @@ export type JsonableValue<V> =
       : V extends AsyncMethod<any, any, any>
         ? never
         : V extends Property<any, infer P>
-          ? DropUndefined<P>
+          ? P
           : V extends ReactiveGetter<any, infer P>
             ? P
             : V;
@@ -168,6 +171,12 @@ export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
   entities: readonly T[],
   hint: H & ValidJsonHint<T, H>,
 ): Promise<JsonPayload<T, H>[]>;
+// This overload accepts a value that may be either an entity or a list, i.e. `Author | Author[]`. Keep it last, so
+// that TypeScript prints the message from `ValidJsonHint` for a misspelled key (see `EntityManager.populate`).
+export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
+  entityOrList: T | readonly T[],
+  hint: H & ValidJsonHint<T, H>,
+): Promise<JsonPayload<T, H> | JsonPayload<T, H>[]>;
 export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
   entityOrList: T | readonly T[],
   hint: H,
@@ -384,8 +393,6 @@ function visibleTarget(plugins: PluginManager, target: unknown): unknown {
 function isPrimitive(value: any): boolean {
   return value === null || typeof value !== "object";
 }
-
-type DropUndefined<T> = T extends infer U extends Entity | undefined ? U : T;
 
 // A copy/paste of NormalizeHint w/o the `DropSuffix` stuff
 type NormalizeHint<H> = H extends string

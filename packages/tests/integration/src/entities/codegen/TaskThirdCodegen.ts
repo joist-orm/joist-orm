@@ -35,6 +35,7 @@ import {
   type ToJsonHint,
   updatePartial,
   type ValidJsonHint,
+  type ValidLoadHint,
   type ValueGraphQLFilter,
 } from "joist-orm";
 import type { Context } from "src/context";
@@ -247,18 +248,21 @@ export abstract class TaskThirdCodegen extends Task implements Entity {
     return loadLens(this as any as TaskThird, fn, opts);
   }
 
+  populate<const H extends LoadHint<TaskThird>>(
+    opts: { hint: H & ValidLoadHint<TaskThird, H>; forceReload?: boolean },
+  ): Promise<Loaded<TaskThird, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<TaskThird>>(hint: H): Promise<Loaded<TaskThird, H>>;
-  populate<const H extends LoadHint<TaskThird>>(
-    opts: { hint: H; forceReload?: boolean },
-  ): Promise<Loaded<TaskThird, H>>;
-  populate<const H extends LoadHint<TaskThird>, V>(hint: H, fn: (task: Loaded<TaskThird, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<TaskThird>>(hint: H & ValidLoadHint<TaskThird, H>): Promise<Loaded<TaskThird, H>>;
   populate<const H extends LoadHint<TaskThird>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<TaskThird, H>; forceReload?: boolean },
+    fn: (task: Loaded<TaskThird, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<TaskThird>, V>(
+    hint: H & ValidLoadHint<TaskThird, H>,
     fn: (task: Loaded<TaskThird, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<TaskThird>, V>(

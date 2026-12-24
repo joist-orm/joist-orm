@@ -1,10 +1,18 @@
 import { expect } from "@jest/globals";
-import { insertAuthor, insertBook, insertBookReview, insertPublisher, select } from "src/entities/inserts";
+import {
+  insertAuthor,
+  insertBook,
+  insertBookReview,
+  insertComment,
+  insertPublisher,
+  select,
+} from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 import {
   Author,
   Book,
+  Comment,
   Publisher,
   newAuthor,
   newBook,
@@ -399,6 +407,22 @@ describe("OneToManyCollection", () => {
 
     // Then when we later load the author's books, it is empty
     expect((await a1.books.load()).length).toEqual(0);
+  });
+
+  it("leaves out a child that moved to a different type of parent with the same untagged id", async () => {
+    // Given a comment on a:1
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    const em = newEntityManager();
+    const c1 = await em.load(Comment, "comment:1");
+    // And the comment moves to b:1 before we load a:1
+    c1.parent.set(await em.load(Book, "b:1"));
+    // When we load a:1's comments, and the query still returns the comment
+    const a1 = await em.load(Author, "a:1");
+    const comments = await a1.comments.load();
+    // Then a:1 doesn't have the comment
+    expect(comments).toMatchEntity([]);
   });
 
   it("ignores added-then-deleted entities when not in memory yet", async () => {

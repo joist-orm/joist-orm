@@ -1,7 +1,7 @@
 import { getMetadata, setField } from "joist-orm";
 import { PostgresDriver } from "joist-orm/pg";
 import pg from "pg";
-import { Author, Book, Tag, newBook, newTag } from "src/entities";
+import { Author, Book, Tag, newAuthor, newBook, newTag } from "src/entities";
 import { insertAuthor, insertBook, insertBookToTag, insertTag, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
@@ -55,6 +55,45 @@ describe("Driver", () => {
       expect(authors[0].id).toEqual(1);
       expect(authors[0].first_name).toEqual("a1");
       expect(authors[0].graduated).toEqual(null);
+    });
+
+    it("keeps text unchanged when it contains Postgres array syntax", async () => {
+      // Given tags with names that need quotes in an array literal, i.e. Postgres reads an unquoted `NULL` as a null
+      const em = newEntityManager();
+      for (const name of ["b,c", "{d}", "NULL"]) newTag(em, { name });
+      // When we insert them together
+      await em.flush();
+      // Then each tag keeps its exact name
+      const tags = await select("tags");
+      expect(tags).toMatchObject([{ name: "b,c" }, { name: "{d}" }, { name: "NULL" }]);
+    });
+
+    it("keeps quotes and backslashes in text", async () => {
+      // Given tags with quotes or backslashes in their names
+      const em = newEntityManager();
+      for (const name of ['say "hi"', "c:\\temp", "plain"]) newTag(em, { name });
+      // When we insert them together
+      await em.flush();
+      // Then each tag keeps its exact name
+      const tags = await select("tags");
+      expect(tags).toMatchObject([{ name: 'say "hi"' }, { name: "c:\\temp" }, { name: "plain" }]);
+    });
+
+    it("can insert nulls and booleans in the same column as other values", async () => {
+      // Given authors where some columns are only set for some authors
+      const em = newEntityManager();
+      newAuthor(em, { firstName: "a1", lastName: "l1", age: 30, isPopular: true });
+      newAuthor(em, { firstName: "a2", lastName: undefined, age: undefined, isPopular: false });
+      newAuthor(em, { firstName: "a3", lastName: "NULL", age: 40, isPopular: undefined });
+      // When we insert them together
+      await em.flush();
+      // Then each author keeps its values
+      const authors = await select("authors");
+      expect(authors).toMatchObject([
+        { last_name: "l1", age: 30, is_popular: true },
+        { last_name: null, age: null, is_popular: false },
+        { last_name: "NULL", age: 40, is_popular: null },
+      ]);
     });
 
     // This is currently not passing in the main pg driver tests due to an op-lock error

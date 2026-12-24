@@ -90,7 +90,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   /** Uses the transaction's socket when a transaction is active. */
   private query(txn: pg.PoolClient | undefined, sql: string, bindings: readonly unknown[]) {
     this.onQuery?.(sql);
-    return (txn ?? this.pool).query(sql, bindings as unknown[]);
+    return (txn ?? this.pool).query(sql, encodeArrays(bindings));
   }
 
   /** Executes an entity find with the EntityManager's default limit. */
@@ -141,8 +141,9 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       this.#databaseBinaryParsers = undefined;
       throw err;
     }));
-    const { sql, bindings } = buildRawQuery(parsed, { limit: em.entityLimit, ...settings });
+    const { sql, bindings: _bindings } = buildRawQuery(parsed, { limit: em.entityLimit, ...settings });
     const pgSql = toPgParams(sql);
+    const bindings = encodeArrays(_bindings);
     this.onQuery?.(pgSql);
     // pg-pool rejects Submittables in pool.query; choose classic-vs-lazy before submitting.
     const txn = em.txn as pg.PoolClient | undefined;
@@ -150,7 +151,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     try {
       if (!isRowDataCapableClient(client)) {
         warnUnsupportedClientOnce();
-        return new PojoRowData((await (client as pg.PoolClient).query(pgSql, bindings as unknown[])).rows);
+        return new PojoRowData((await (client as pg.PoolClient).query(pgSql, bindings)).rows);
       }
       return await executeRowDataQuery(client, pgSql, bindings);
     } finally {
@@ -390,4 +391,45 @@ function warnUnsupportedClientOnce(): void {
   if (warnedUnsupportedClient) return;
   warnedUnsupportedClient = true;
   console.warn("joist-orm: lazyRows is enabled, but this client does not support it; using classic rows.");
+}
+
+/**
+ * Encodes arrays in `bindings` as Postgres array literals, i.e. `["a", null]` as `{"a",NULL}`.
+ *
+ * Joist's batching sends a lot of arrays. An `INSERT` or `UPDATE` writes many rows by sending one array per column,
+ * i.e. `unnest($1::int[], $2::text[])`, and a load sends one array with all of the ids.
+ *
+ * node-pg can encode these arrays too, but it turns each element into a string, runs two regexes on it to escape `\` and
+ * `"`, and then creates another string to add the quotes. We use a simpler algorithm: check that nothing in the array
+ * needs escaping, then quote only the strings and join. This takes about half the time for strings, and less for ids.
+ *
+ * node-pg's encoder has to handle any value, i.e. nested arrays, `Buffer`s, and objects with a `toPostgres` method,
+ * so it works on one element at a time. When an array has more than simple values, we let node-pg encode it.
+ *
+ * node-pg doesn't need to know that we already encoded an array. It would have turned the array into this same kind of
+ * string, and it sends strings to Postgres as they are. Postgres then parses the text as the parameter's type, i.e.
+ * `int[]`.
+ */
+function encodeArrays(bindings: readonly unknown[]): unknown[] {
+  return bindings.map((value) => (Array.isArray(value) ? (encodeArray(value) ?? value) : value));
+}
+
+/** Returns `values` as a Postgres array literal, i.e. `{"a",NULL}`, or undefined if node-pg should encode them. */
+function encodeArray(values: readonly unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string") {
+      // Let node-pg escape these, i.e. `say "hi"`, or any jsonb object like `{"a":1}`. Escaping is the slow part, so
+      // for a jsonb column, where almost every value needs it, doing it ourselves was no faster than node-pg.
+      if (value.includes('"') || value.includes("\\")) return undefined;
+    } else if (typeof value !== "number" && typeof value !== "boolean" && value !== null) {
+      // I.e. a `text[]` column's nested arrays, or a `bytea` column's `Buffer`s. Dates in entity columns are already
+      // strings by now, because `DateSerde` calls `toISOString`, but `executeQuery` callers can still pass a `Date`.
+      return undefined;
+    }
+  }
+  // Quote strings, because Postgres reads an unquoted `b,c` as two elements, and an unquoted `NULL` as a null
+  const elements = values.map((value) => (value === null ? "NULL" : typeof value === "string" ? `"${value}"` : value));
+  // We tried `+=` in a single loop, but `join` creates less garbage for 10+ elements, and is much faster on Bun. I.e. for
+  // 1,000 numbers, Bun took 6us with `join` and 30us with `+=`. On Node, `+=` was 10-20% faster.
+  return `{${elements.join(",")}}`;
 }

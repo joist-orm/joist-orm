@@ -38,15 +38,18 @@ export type PublisherId = Flavor<string, "Publisher">;
 export interface PublisherFields {
   id: { kind: "primitive"; type: string; unique: true; nullable: never };
   name: { kind: "primitive"; type: string; unique: false; nullable: never; derived: false };
+  createdAt: { kind: "primitive"; type: number; unique: false; nullable: undefined; derived: false };
 }
 
 export interface PublisherColumns {
   id: { fieldName: "id"; type: IdOf<Publisher>; entity: Publisher; nullable: false; insert: "optional"; update: false };
   name: { type: string; fieldName: "name"; nullable: false; insert: "required"; update: true };
+  createdAt: { type: number; fieldName: "createdAt"; nullable: true; insert: "optional"; update: true };
 }
 
 export interface PublisherOpts {
   name: string;
+  createdAt?: number | null;
 }
 
 export interface PublisherIdsOpts {
@@ -55,16 +58,19 @@ export interface PublisherIdsOpts {
 export interface PublisherFilter {
   id?: ValueFilter<PublisherId, never> | null;
   name?: ValueFilter<string, never>;
+  createdAt?: ValueFilter<number, null>;
 }
 
 export interface PublisherGraphQLFilter {
   id?: ValueGraphQLFilter<PublisherId>;
   name?: ValueGraphQLFilter<string>;
+  createdAt?: ValueGraphQLFilter<number>;
 }
 
 export interface PublisherOrder {
   id?: OrderBy;
   name?: OrderBy;
+  createdAt?: OrderBy;
 }
 
 export interface PublisherFactoryExtras {
@@ -119,15 +125,23 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 1) !== 0 ? this.__values.id : getColdField(this, "id", 0);
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get name(): string {
-    return (this.__readFields & 2) !== 0 ? this.__values.name : getColdField(this, "name", 1);
+    return (this.__readFields & 4) !== 0 ? this.__values.name : getColdField(this, "name", 2);
   }
 
   set name(name: string) {
-    setField(this, 1, name);
+    setField(this, 2, name);
+  }
+
+  get createdAt(): number | undefined {
+    return (this.__readFields & 1) !== 0 ? this.__values.createdAt : getColdField(this, "createdAt", 0);
+  }
+
+  set createdAt(createdAt: number | undefined) {
+    setField(this, 0, createdAt);
   }
 
   /**

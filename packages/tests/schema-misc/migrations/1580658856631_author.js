@@ -89,7 +89,10 @@ exports.up = (b) => {
   b.sql(`
     CREATE TABLE "Publisher" (
       id SERIAL PRIMARY KEY,
-      name varchar(255) NOT NULL
+      name varchar(255) NOT NULL,
+      -- Our timestampColumns config lists createdAt, but not created_at, so Joist treats this as a regular column.
+      -- I.e. we use it to store the publisher's founding year.
+      created_at int
     );
   `);
 };

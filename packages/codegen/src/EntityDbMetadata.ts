@@ -16,7 +16,6 @@ import {
   isReactiveField,
   isReactiveManyToMany,
   isReactiveReference,
-  ormMaintainedFields,
   serdeConfig,
   softDeletesConfig,
   superstructConfig,
@@ -469,6 +468,12 @@ export class EntityDbMetadata {
     const { createdAtConf, updatedAtConf, deletedAtConf } = getTimestampConfig(config);
     this.createdAt = this.primitives.find((f) => createdAtConf.names.includes(f.columnName));
     this.updatedAt = this.primitives.find((f) => updatedAtConf.names.includes(f.columnName));
+    // Joist sets `createdAt` and `updatedAt` itself, so mark them as `orm` to leave out their setters. Only mark the
+    // columns in `timestampColumns`. I.e. if it lists `createdAt` but not `created_at`, then `created_at` is a regular
+    // column that users can set.
+    // Don't mark `deletedAt`, because users set it themselves to soft-delete an entity.
+    if (this.createdAt) this.createdAt.derived = "orm";
+    if (this.updatedAt) this.updatedAt.derived = "orm";
     this.deletedAt = this.primitives.find((f) => deletedAtConf.names.includes(f.columnName));
     this.uniqueConstraints = inferUniqueConstraints(this, table);
     // Composite keys and unsupported physical arrays still cannot be written through mutation field names.
@@ -660,10 +665,9 @@ function newPhysicalColumn(config: Config, entity: Entity, column: Column): Prim
   };
 }
 
-function fieldDerived(config: Config, entity: Entity, fieldName: string): PrimitiveField["derived"] {
-  if (ormMaintainedFields.includes(fieldName)) {
-    return "orm";
-  } else if (isGetterField(config, entity, fieldName)) {
+/** Returns how Joist calculates a field, or false when users set it. The constructor marks timestamps as `orm`. */
+function fieldDerived(config: Config, entity: Entity, fieldName: string): "sync" | "async" | false {
+  if (isGetterField(config, entity, fieldName)) {
     return "sync";
   } else if (isReactiveField(config, entity, fieldName)) {
     return "async";
@@ -701,7 +705,7 @@ function newEnumField(config: Config, entity: Entity, r: M2ORelation, enums: Enu
     columnType,
     columnDefault: column.default,
     columnGenerated: column.isGenerated,
-    derived: fieldDerived(config, entity, fieldName) as EnumField["derived"],
+    derived: fieldDerived(config, entity, fieldName),
     enumName,
     enumType,
     enumDetailType,
@@ -737,7 +741,7 @@ function newEnumArrayField(config: Config, entity: Entity, column: Column, enums
     columnType,
     columnDefault: column.default,
     columnGenerated: column.isGenerated,
-    derived: fieldDerived(config, entity, fieldName) as EnumField["derived"],
+    derived: fieldDerived(config, entity, fieldName),
     enumName,
     enumType,
     enumDetailType,

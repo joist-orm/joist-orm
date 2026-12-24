@@ -15,4 +15,16 @@ describe("Publisher", () => {
     // And the row is in the db
     expect(await select("Publisher")).toMatchObject([{ id: 1, name: "p1" }]);
   });
+
+  it.withCtx("lets users set created_at when timestampColumns omits the column", async () => {
+    // Given a new publisher that was founded in 1990
+    const em = newEntityManager();
+    const p = newPublisher(em, { createdAt: 1990 });
+    await em.flush();
+    // When we correct the year
+    p.createdAt = 1991;
+    await em.flush();
+    // Then the row has our year instead of a Joist timestamp
+    expect(await select("Publisher")).toMatchObject([{ id: 1, created_at: 1991 }]);
+  });
 });

@@ -15,7 +15,7 @@
   "entitiesDirectory": "./src/entities",
   "ignoredTables": ["pgmigrations"],
   "timestampColumns": {
-    "createdAt": { "names": ["created_at", "createdAt"], "required": false },
-    "updatedAt": { "names": ["updated_at", "updatedAt"], "required": false }
+    "createdAt": { "names": ["createdAt"], "required": false },
+    "updatedAt": { "names": ["updatedAt"], "required": false }
   }
 }

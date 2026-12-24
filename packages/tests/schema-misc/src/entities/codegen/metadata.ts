@@ -42,7 +42,7 @@ const paintingMetaColumns = {
   "updatedAt": new Column("updatedAt", false, false, false, true, true, undefined, new DateSerde("timestamp without time zone")),
   "artistId": new Column("artistId", false, false, false, false, true, () => artistMeta, new KeySerde("artist", "uuid")),
 } satisfies ColumnDescriptors;
-const publisherMetaColumns = { "id": new Column("id", false, true, false, false, true, () => publisherMeta, new KeySerde("publisher", "int")), "name": new Column("name", false, false, false, false, true, undefined, new PrimitiveSerde("character varying")) } satisfies ColumnDescriptors;
+const publisherMetaColumns = { "id": new Column("id", false, true, false, false, true, () => publisherMeta, new KeySerde("publisher", "int")), "name": new Column("name", false, false, false, false, true, undefined, new PrimitiveSerde("character varying")), "createdAt": new Column("created_at", true, false, false, false, true, undefined, new PrimitiveSerde("int")) } satisfies ColumnDescriptors;
 const tagMetaColumns = { "id": new Column("id", false, true, false, false, true, () => tagMeta, new KeySerde("t", "int")), "title": new Column("title", false, false, false, false, true, undefined, new PrimitiveSerde("character varying")) } satisfies ColumnDescriptors;
 
 export const artistMeta: EntityMetadata<Artist> = {
@@ -208,10 +208,11 @@ export const publisherMeta: EntityMetadata<Publisher> = {
   fields: {
     "id": { kind: "primaryKey", fieldName: "id", fieldIdName: undefined, required: true, serde: new SimpleFieldSerde("id", publisherMetaColumns["id"]), immutable: true },
     "name": { kind: "primitive", fieldName: "name", fieldIdName: undefined, derived: false, required: true, protected: false, type: "string", serde: new SimpleFieldSerde("name", publisherMetaColumns["name"]), immutable: false },
+    "createdAt": { kind: "primitive", fieldName: "createdAt", fieldIdName: undefined, derived: false, required: false, protected: false, type: "number", serde: new SimpleFieldSerde("createdAt", publisherMetaColumns["createdAt"]), immutable: false },
   },
   columns: publisherMetaColumns,
   allFields: {},
-  fieldReadIndexes: { "id": 0, "name": 1 },
+  fieldReadIndexes: { "createdAt": 0, "id": 1, "name": 2 },
   fieldReadWordCount: 1,
   orderBy: undefined,
   timestampFields: { createdAt: undefined, updatedAt: undefined, deletedAt: undefined },

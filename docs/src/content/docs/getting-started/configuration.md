@@ -419,6 +419,25 @@ When creating the `PostgresDriver`, you can pass an `IdAssigner` instance, which
 - `RandomUuidAssigner` assigns random UUIDs if you're using UUID columns
 - `TestUuidAssigner` assigns deterministic UUIDs for unit testing
 
+#### Prepared Statements
+
+Joist prepares common queries, so that Postgres parses their SQL once per database connection, instead of on every call.
+
+This works well because Joist's SQL doesn't depend on the number of rows. I.e. loading 1 author or 100 authors both use `WHERE a.id = ANY($1)`, and inserting them both use one `INSERT` with an array per column, so they can share a prepared statement.
+
+Joist prepares a query on its fifth run in the process, up to 1,000 different queries. Inside a transaction, it only prepares the writes from `em.flush`.
+
+There are two cases to watch for:
+
+- **Connection poolers.** In transaction mode, your pooler must support prepared statements, or common queries will start to fail. Supabase's shared pooler doesn't support them. PgBouncer does from version 1.21, with `max_prepared_statements` above zero. After a migration, run `RECONNECT` in PgBouncer's admin console, because it keeps using the old statements until then.
+- **Uneven data.** After a prepared query has run five times on a connection, Postgres may reuse one plan for all parameter values. That plan can be slow if some values match many more rows than others, i.e. `status = 'done'`. Set Postgres's `plan_cache_mode` to `force_custom_plan` to always plan for the current values. Postgres still skips the parsing, so simple queries keep about half of the speedup.
+
+To turn off prepared statements, pass `preparedStatements: false`:
+
+```typescript
+const driver = new PostgresDriver(pool, { preparedStatements: false });
+```
+
 ### EntityManager
 
 With the global connection pool and `Driver` instance, you can create per-request `EntityManager` instances:

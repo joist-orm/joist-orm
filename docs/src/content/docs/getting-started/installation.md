@@ -144,6 +144,7 @@ import { PostgresDriver } from "joist-orm";
 import { newPgConnectionConfig } from "joist-utils";
 
 let knex: Knex;
+let driver: PostgresDriver;
 
 // Knex is used as a single/global connection pool + query builder
 function getKnex(): Knex {
@@ -156,7 +157,8 @@ function getKnex(): Knex {
 }
 
 export function newEntityManager(): EntityManager {
-  return new EntityManager({}, new PostgresDriver(getKnex()));
+  driver ??= new PostgresDriver(getKnex());
+  return new EntityManager({}, driver);
 }
 
 beforeEach(async () => {
@@ -232,7 +234,7 @@ npm add --save-dev joist-orm
 
 This is where the guide really becomes "it depends on your application", but in theory it will look very similar to setting up the tests:
 
-1. Configure a single/global `knex` instance that will act as the connection pool,
+1. Configure a single/global `knex` instance that will act as the connection pool, and a single/global `PostgresDriver` that uses it,
 2. For each request, create a new `EntityManager` to perform that request's work
 
 An extremely simple example might look like:
@@ -250,11 +252,14 @@ let knex: Knex = createKnex({
   asyncStackTraces: true,
 });
 
+// Create our global driver
+const driver = new PostgresDriver(knex);
+
 // Create a helper method for our requests to create a new EntityManager
 function newEntityManager(): EntityManager {
   // If you have a per-request context object, you can create that here
   const ctx = {};
-  return new EntityManager(ctx, new PostgresDriver(getKnex()));
+  return new EntityManager(ctx, driver);
 }
 
 // Handle GET `/authors`

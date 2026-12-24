@@ -600,7 +600,11 @@ describe("em.execute / execution", () => {
   });
 });
 
-/** Compares SQL and bindings across pg's positional arguments and PostgreJS's native options. */
+/** Returns the SQL and bindings of each call, for pg's positional and prepared queries, and PostgreJS's options. */
 function nativeQueryCalls(spy: jest.SpyInstance): unknown[][] {
-  return spy.mock.calls.map((call) => [call[0], Array.isArray(call[1]) ? call[1] : (call[1]?.params ?? [])]);
+  return spy.mock.calls.map((call) => {
+    // `PostgresDriver` passes one object for a prepared query, i.e. if earlier tests already ran the same SQL four times
+    if (typeof call[0] === "object") return [call[0].text, call[0].values];
+    return [call[0], Array.isArray(call[1]) ? call[1] : (call[1]?.params ?? [])];
+  });
 }

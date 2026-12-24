@@ -104,9 +104,9 @@ async function checkTableReadDrift(em: EntityManager, entities: Entity[], checke
   return drifts;
 }
 
-/** Compare instants independently of the timezone used to hydrate a Temporal.ZonedDateTime. */
-function versionKey(value: unknown): string {
-  if (value instanceof Date) return value.toISOString();
-  if (value && typeof value === "object" && "epochNanoseconds" in value) return String(value.epochNanoseconds);
+/** Returns a key to compare `updatedAt` values by instant, because a `Temporal.ZonedDateTime` also has a timezone. */
+export function versionKey(value: unknown): number | bigint | string {
+  if (value instanceof Date) return value.getTime();
+  if (value && typeof value === "object" && "epochNanoseconds" in value) return value.epochNanoseconds as bigint;
   return String(value);
 }

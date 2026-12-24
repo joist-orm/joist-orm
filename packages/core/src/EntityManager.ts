@@ -36,7 +36,7 @@ import { getField, resetReadFields, setField } from "src/fields.ts";
 import { FlushLock } from "src/flush/FlushLock.ts";
 import { JoinRows, type ManyToManyLike } from "src/flush/JoinRows.ts";
 import type { PendingChange } from "src/flush/PendingChanges.ts";
-import { checkReadDrift } from "src/flush/ReadDrift.ts";
+import { checkReadDrift, versionKey } from "src/flush/ReadDrift.ts";
 import { type JoinRowTodo, Todo, combineJoinRows, createTodos, getTodo } from "src/flush/Todo.ts";
 import { IdentityMap } from "src/IdentityMap.ts";
 import {
@@ -4161,6 +4161,17 @@ function isCustomRelation(r: AbstractRelationImpl<any, any>): boolean {
   );
 }
 
+/**
+ * Gives each updated entity a new `updatedAt`, so that a stale `EntityManager` can't overwrite our changes.
+ *
+ * I.e. without this, `em2` could overwrite the `em1` changes without an oplock error:
+ *
+ * - Another process saves `a:1` at `10:00:00.100`, and then `em1` and `em2` both load it.
+ * - `em1` flushes within the same millisecond, so it sets `updated_at` to `10:00:00.100` again.
+ * - `em2` flushes later, with `WHERE id = 1 AND updated_at = '10:00:00.100'`, which still matches the row.
+ *
+ * To prevent this, we artificially bump `em1`'s `updatedAt` 1ms into the future, i.e. to `10:00:00.101`.
+ */
 function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, now: Date): void {
   for (const todo of Object.values(todos)) {
     const { updatedAt } = todo.metadata.timestampFields ?? {};
@@ -4169,11 +4180,17 @@ function maybeBumpUpdatedAt(rm: ReactionsManager, todos: Record<string, Todo>, n
         // A todo can group several subtypes. Use each entity's field to include its subtype's reactions.
         const orm = getInstanceData(e);
         const field = orm.metadata.allFields[updatedAt];
-        // The clock can return the same timestamp twice. `setField` skips equal values, so mark the
-        // field dirty ourselves to save the original timestamp for optimistic locking.
-        orm.markFieldDirty(updatedAt, getField(e, updatedAt, true));
+        const current = getField(e, updatedAt, true);
+        // Save the row's current timestamp for the oplock check. We can't use `setField`, because it only saves the
+        // value from before the first change. I.e. when a ReactiveQueryField makes one flush update a row twice, the
+        // second UPDATE must check for the timestamp from the first UPDATE.
+        orm.markFieldDirty(updatedAt, current);
         const serde = field.serde as TimestampSerde<unknown>;
-        orm.data[updatedAt] = serde.mapFromNow(now);
+        let bumped = serde.mapFromNow(now);
+        // If `now` is the same as `current`, advance it by 1ms. Otherwise our write would be invisible to other writers'
+        // oplock checks.
+        if (versionKey(bumped) === versionKey(current)) bumped = serde.mapFromNow(new Date(now.getTime() + 1));
+        orm.data[updatedAt] = bumped;
         // We skipped `setField`, so reset caches here. Otherwise a ReactiveField could read an old value from
         // a property and save it. I.e. the property might return the author's latest `book.updatedAt`.
         getEmInternalApi(e.em).cacheManager.invalidateField(field);

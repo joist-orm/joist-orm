@@ -431,145 +431,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       opts.em.__api.pluginManager.cloneTo(pluginManager);
     }
 
-    // Expose some of our private fields as the EntityManagerInternalApi
-    const em = this;
-
-    this.__api = {
-      load<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>, id: string): Promise<T> {
-        return em.#load(type, id);
-      },
-
-      loadAll<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>, ids: readonly string[]): Promise<T[]> {
-        return em.#loadAll(type, ids);
-      },
-
-      getEntity<T extends EntityW>(id: string): T | undefined {
-        return em.#getEntity<T>(id);
-      },
-
-      hydrate<T extends EntityW>(
-        type: MaybeAbstractEntityConstructor<T>,
-        rows: readonly unknown[],
-        options?: { overwriteExisting?: boolean },
-      ): T[] {
-        return em.#hydrateCanonical(type, rows, options);
-      },
-
-      get entities() {
-        return em.#entitiesArray;
-      },
-
-      get hasFailedFlush() {
-        return em.#flushError !== undefined;
-      },
-
-      get hasPendingWrites() {
-        // Unlike pendingChanges, which in auth-enabled EMs can hide edits to entities the caller
-        // cannot see, this checks the internal flush queues. It also checks work that can generate
-        // writes during flush, such as set() on an unloaded collection and queued reactions.
-        if (em.#pendingDeletes.length || em.__api.pendingLoads.size || em.#rm.hasPendingWork) return true;
-        for (const entity of em.#maybePendingFlushEntities) {
-          if (getInstanceData(entity).pendingOperation !== "none") return true;
-        }
-        return Object.values(em.#joinRows).some((rows) => rows.toTodo() !== undefined);
-      },
-
-      getEntities<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>): readonly T[] {
-        const meta = getMetadata(type);
-        const entities = em.#entitiesByTag.get(meta.tagName) ?? [];
-        return (meta.baseType ? entities.filter((entity) => entity instanceof type) : entities) as unknown as T[];
-      },
-      get preloader() {
-        // JSON-aggregate hydration cannot supply per-target afterFind metadata. Relation-access
-        // plugins that need those rows must use the ordinary batch loaders instead.
-        const needsTargetRows = em.#hasVisibilityHook && pluginManager.hasHook("afterFind");
-        return needsTargetRows ? undefined : em.#preloader;
-      },
-      pendingPercolate: this.#pendingPercolate,
-      mutatedCollections: new Set(),
-      pendingLoads: new Set(),
-      pendingLazyFields: new Set(),
-      hooks: this.#hooks,
-      rm: this.#rm,
-      indexManager: this.#indexManager,
-      cacheManager: this.#cacheManager,
-      pluginManager,
-
-      markMaybePending(entity: EntityW): void {
-        em.#maybePendingFlushEntities.add(entity as Entity);
-      },
-
-      unmarkMaybePending(entity: EntityW): void {
-        em.#maybePendingFlushEntities.delete(entity as Entity);
-      },
-
-      hasAnyDeletes(): boolean {
-        return em.#hasAnyDeletes;
-      },
-
-      pendingDeleteIds(type: MaybeAbstractEntityConstructor<Entity>): readonly IdType[] {
-        return em.#pendingDeletes
-          .filter((entity) => entity instanceof type && entity.idMaybe !== undefined)
-          .map((entity) => keyToNumber(getMetadata(entity), entity.id));
-      },
-
-      isMerging(entity: EntityW): boolean {
-        return em.#merging?.has(entity) ?? false;
-      },
-
-      joinRows(m2m: ManyToManyLike): JoinRows {
-        return getOrSet(em.#joinRows, m2m.joinTableName, () => new JoinRows(m2m, em.#rm));
-      },
-
-      /** Returns `a:1.books` if it's in our preload cache. */
-      getPreloadedRelation<U>(taggedId: string, fieldName: string): U[] | undefined {
-        return em.#preloadedRelations.get(fieldName)?.get(taggedId) as U[] | undefined;
-      },
-
-      /** Stores `a:1.books` in our preload cache. */
-      setPreloadedRelation<U>(taggedId: string, fieldName: string, children: U[]): void {
-        let map = em.#preloadedRelations.get(fieldName);
-        if (!map) {
-          map = new Map();
-          em.#preloadedRelations.set(fieldName, map);
-        }
-        map.set(taggedId, children as any);
-      },
-
-      get isValidating() {
-        return em.#isValidating;
-      },
-
-      checkWritesAllowed(): void {
-        if (em.mode === "read-only") throw new ReadOnlyError();
-        return em.#fl.checkWritesAllowed();
-      },
-
-      get fieldLogger() {
-        return em.#fieldLogger;
-      },
-
-      get metrics() {
-        return em.#metrics;
-      },
-
-      clearDataloaders() {
-        em.#dataloaders = {};
-        em.#batchLoaders = {};
-      },
-
-      get preparedFindCache() {
-        return em.#preparedFindCache;
-      },
-
-      clearPreloadedRelations() {
-        em.#preloadedRelations = new Map();
-      },
-
-      setIsRefreshing(isRefreshing: boolean) {
-        em.#isRefreshing = isRefreshing;
-      },
-    };
+    // Create this after replacing `#hooks` above, because it copies the reference
+    this.__api = new EntityManager.#InternalApi(this, pluginManager);
   }
 
   /** Returns a read-only shallow copy of the currently-loaded entities. */
@@ -3556,6 +3419,162 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       throw new Error(`More than ${this.entityLimit} entities have been instantiated (top entities: ${topTypes})`);
     }
   }
+
+  /**
+   * Gives Joist's own code access to some of our private fields, as the `EntityManagerInternalApi`.
+   *
+   * This is a class so that all EntityManagers share one copy of these methods. Applications usually create an
+   * EntityManager per request, and an object literal in our constructor would allocate about 25 closures for each one.
+   */
+  static readonly #InternalApi = class implements EntityManagerInternalApi {
+    readonly #em: EntityManager;
+    readonly pluginManager: PluginManager;
+    readonly pendingPercolate: EntityManagerInternalApi["pendingPercolate"];
+    readonly mutatedCollections: EntityManagerInternalApi["mutatedCollections"] = new Set();
+    readonly pendingLoads: EntityManagerInternalApi["pendingLoads"] = new Set();
+    readonly pendingLazyFields: EntityManagerInternalApi["pendingLazyFields"] = new Set();
+    readonly hooks: EntityManagerInternalApi["hooks"];
+    readonly rm: ReactionsManager;
+    readonly indexManager: IndexManager;
+    readonly cacheManager: CacheManager;
+
+    constructor(em: EntityManager, pluginManager: PluginManager) {
+      this.#em = em;
+      this.pluginManager = pluginManager;
+      this.pendingPercolate = em.#pendingPercolate;
+      this.hooks = em.#hooks;
+      this.rm = em.#rm;
+      this.indexManager = em.#indexManager;
+      this.cacheManager = em.#cacheManager;
+    }
+
+    load<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>, id: string): Promise<T> {
+      return this.#em.#load(type, id);
+    }
+
+    loadAll<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>, ids: readonly string[]): Promise<T[]> {
+      return this.#em.#loadAll(type, ids);
+    }
+
+    getEntity<T extends EntityW>(id: string): T | undefined {
+      return this.#em.#getEntity<T>(id);
+    }
+
+    hydrate<T extends EntityW>(
+      type: MaybeAbstractEntityConstructor<T>,
+      rows: readonly unknown[],
+      options?: { overwriteExisting?: boolean },
+    ): T[] {
+      return this.#em.#hydrateCanonical(type, rows, options);
+    }
+
+    get entities() {
+      return this.#em.#entitiesArray;
+    }
+
+    get hasFailedFlush() {
+      return this.#em.#flushError !== undefined;
+    }
+
+    get hasPendingWrites() {
+      // Unlike pendingChanges, which in auth-enabled EMs can hide edits to entities the caller
+      // cannot see, this checks the internal flush queues. It also checks work that can generate
+      // writes during flush, such as set() on an unloaded collection and queued reactions.
+      if (this.#em.#pendingDeletes.length || this.pendingLoads.size || this.rm.hasPendingWork) return true;
+      for (const entity of this.#em.#maybePendingFlushEntities) {
+        if (getInstanceData(entity).pendingOperation !== "none") return true;
+      }
+      return Object.values(this.#em.#joinRows).some((rows) => rows.toTodo() !== undefined);
+    }
+
+    getEntities<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>): readonly T[] {
+      const meta = getMetadata(type);
+      const entities = this.#em.#entitiesByTag.get(meta.tagName) ?? [];
+      return (meta.baseType ? entities.filter((entity) => entity instanceof type) : entities) as unknown as T[];
+    }
+
+    get preloader() {
+      // JSON-aggregate hydration cannot supply per-target afterFind metadata. Relation-access
+      // plugins that need those rows must use the ordinary batch loaders instead.
+      const needsTargetRows = this.#em.#hasVisibilityHook && this.pluginManager.hasHook("afterFind");
+      return needsTargetRows ? undefined : this.#em.#preloader;
+    }
+
+    markMaybePending(entity: EntityW): void {
+      this.#em.#maybePendingFlushEntities.add(entity);
+    }
+
+    unmarkMaybePending(entity: EntityW): void {
+      this.#em.#maybePendingFlushEntities.delete(entity);
+    }
+
+    hasAnyDeletes(): boolean {
+      return this.#em.#hasAnyDeletes;
+    }
+
+    pendingDeleteIds(type: MaybeAbstractEntityConstructor<EntityW>): readonly IdType[] {
+      return this.#em.#pendingDeletes
+        .filter((entity) => entity instanceof type && entity.idMaybe !== undefined)
+        .map((entity) => keyToNumber(getMetadata(entity), entity.id));
+    }
+
+    isMerging(entity: EntityW): boolean {
+      return this.#em.#merging?.has(entity) ?? false;
+    }
+
+    joinRows(m2m: ManyToManyLike): JoinRows {
+      return getOrSet(this.#em.#joinRows, m2m.joinTableName, () => new JoinRows(m2m, this.rm));
+    }
+
+    /** Returns `a:1.books` if it's in our preload cache. */
+    getPreloadedRelation<U>(taggedId: string, fieldName: string): U[] | undefined {
+      return this.#em.#preloadedRelations.get(fieldName)?.get(taggedId) as U[] | undefined;
+    }
+
+    /** Stores `a:1.books` in our preload cache. */
+    setPreloadedRelation<U>(taggedId: string, fieldName: string, children: U[]): void {
+      let map = this.#em.#preloadedRelations.get(fieldName);
+      if (!map) {
+        map = new Map();
+        this.#em.#preloadedRelations.set(fieldName, map);
+      }
+      map.set(taggedId, children as any);
+    }
+
+    get isValidating() {
+      return this.#em.#isValidating;
+    }
+
+    checkWritesAllowed(): void {
+      if (this.#em.mode === "read-only") throw new ReadOnlyError();
+      return this.#em.#fl.checkWritesAllowed();
+    }
+
+    get fieldLogger() {
+      return this.#em.#fieldLogger;
+    }
+
+    get metrics() {
+      return this.#em.#metrics;
+    }
+
+    clearDataloaders() {
+      this.#em.#dataloaders = {};
+      this.#em.#batchLoaders = {};
+    }
+
+    get preparedFindCache() {
+      return this.#em.#preparedFindCache;
+    }
+
+    clearPreloadedRelations() {
+      this.#em.#preloadedRelations = new Map();
+    }
+
+    setIsRefreshing(isRefreshing: boolean) {
+      this.#em.#isRefreshing = isRefreshing;
+    }
+  };
 }
 
 /** Provides an internal API to the `EntityManager`. */

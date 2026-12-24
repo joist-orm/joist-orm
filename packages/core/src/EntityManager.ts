@@ -288,6 +288,19 @@ export interface FlushOptions {
    * Omit or pass false for an ordinary flush.
    */
   dryRun?: boolean | "validate";
+  /**
+   * Pass false to skip the `BEGIN` and `COMMIT`, which saves two round trips. Omit or pass true to use a transaction.
+   *
+   * This is mainly for benchmarks. With `transaction: false`:
+   *
+   * - If a statement fails, the others can stay saved.
+   * - Postgres checks foreign keys after each statement, instead of at the `COMMIT`. Create parents before their children,
+   *   because we insert entity types in the order they were created. New entities that reference each other always fail.
+   * - Transaction hooks, i.e. `em.beforeCommit`, don't run, even with `forceTransaction: true`.
+   *
+   * Inside an existing transaction, i.e. `EntityManager.transaction`, this has no effect.
+   */
+  transaction?: boolean;
 }
 
 /**
@@ -1993,7 +2006,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    *
    * If this is run outside of an existing transaction, it will `BEGIN` and `COMMIT`
    * a new transaction on every `.flush()` call so that all of the `INSERT`s/etc.
-   * happen atomically.
+   * happen atomically. Pass `transaction: false` to skip this (see `FlushOptions.transaction`).
    *
    * If this is run within an existing transaction, i.e. `EntityManager.transaction`,
    * then it will only issue `INSERT`s/etc. and defer to the caller to `COMMIT`
@@ -2005,6 +2018,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (this.txn && flushOptions.dryRun) {
       throw new Error("Dry runs require their own transaction");
     }
+    // `dryRun: true` and `in-memory-writes` promise to not change the database, so they need a transaction to roll back
+    const alwaysRollback = flushOptions.dryRun === true || this.mode === "in-memory-writes";
+    if (flushOptions.transaction === false && !this.txn && alwaysRollback) {
+      throw new Error("Dry runs and in-memory-writes cannot use transaction: false");
+    }
     const entities = await runInTrustedContext(() => this.#flush(flushOptions));
     return this.#filterVisible(entities);
   }
@@ -2013,7 +2031,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (this.mode === "read-only") throw new ReadOnlyError();
     if (this.#flushError !== undefined) throw new FailedFlushError(this.#flushError);
 
-    const { skipValidation = false, dryRun = false } = flushOptions;
+    const { skipValidation = false, dryRun = false, transaction = true } = flushOptions;
 
     this.#fl.startLock();
     const validateOnly = dryRun === "validate";
@@ -2272,11 +2290,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         dryRun
       ) {
         const checkedReads = new Set<EntityW>();
-        // The driver will handle the right thing if we're already in an existing transaction.
-        await this.driver.transaction(this, async () => {
+        // If we're already in a transaction, the driver reuses it, even if the caller passed `transaction: false`
+        const useTransaction = transaction || !!this.txn;
+        const writeTodos = async () => {
           do {
             if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
             if (Object.keys(entityTodos).length > 0 || Object.keys(joinRowTodos).length > 0) {
+              // If `em.txn` is unset, drivers write without a transaction, so make sure the caller asked for that
+              if (useTransaction && !this.txn) fail("Expected EntityManager.txn to be set");
               await this.driver.flush(this, entityTodos, joinRowTodos);
               // Accumulate the commit-rule-relevant subset before the RQF loop clobbers/resets these
               collectCommitRuleTodos(entityTodos, joinRowTodos);
@@ -2330,7 +2351,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           if (this.mode === "in-memory-writes" || dryRun) {
             throw new InMemoryRollbackError();
           }
-        });
+        };
+
+        if (useTransaction) {
+          await this.driver.transaction(this, writeTodos);
+        } else {
+          await writeTodos();
+        }
 
         // TODO: This is really "after flush" if we're being called from a transaction that
         // is going to make multiple `em.flush()` calls?

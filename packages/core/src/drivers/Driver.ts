@@ -42,6 +42,11 @@ export interface Driver<TX = unknown> {
 
   assignNewIds(em: EntityManager, todos: Record<string, Todo>): Promise<void>;
 
+  /**
+   * Writes the changed entities and many-to-many rows to the database.
+   *
+   * If `em.txn` is unset, the caller passed `transaction: false`, so write without a transaction.
+   */
   flush(em: EntityManager, todos: Record<string, Todo>, joinRows: Record<string, JoinRowTodo>): Promise<void>;
 
   /** Allows the driver to opt `EntityManager`s into plugins it has enabled/supported by default. */

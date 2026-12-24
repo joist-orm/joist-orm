@@ -41,7 +41,6 @@ However, letting Joist handle this means it can apply your SQL changes in the mo
 2. It then issues a single "assign new ids" `SELECT` statement to get ids for any newly-inserted entities, from their respective sequences.
 3. Next it issues 1 batch-insert/batch-update/batch-delete statement for each entity type that's created/updated/deleted.
    - We automatically leverage Postgres's `DEFERRED FOREIGN KEY` constraints to avoid entity-insert ordering issues
-   - The batching logic will use multiple batches if needed, depending on the number of rows & columns being updated (to stay under PostgreSQL's max parameter limit)
 4. Finally, `COMMIT` all the changes
 
 ## API
@@ -178,3 +177,7 @@ Load multiple instances of a given entity and ids, and ignores ids that don't ex
 const em = newEntityManager();
 const a = await em.loadAllIfExists(Author, ["a:1", "a:2"]);
 ```
+
+## Flushing Without a Transaction
+
+`em.flush({ transaction: false })` skips the `BEGIN` and `COMMIT`, which saves two round trips. Most applications shouldn't use this; it's mainly for benchmarks. If a statement fails, the others can stay saved. Deferred foreign keys and transaction hooks, i.e. `em.beforeCommit`, don't work.

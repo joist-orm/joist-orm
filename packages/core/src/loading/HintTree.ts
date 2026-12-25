@@ -42,38 +42,41 @@ export type HintNode<E extends EntityOrId> = {
  * first two, and `reviews` only for the third, i.e. we can prevent over-fetching.
  */
 export function buildHintTree<E extends EntityOrId>(
-  hints: readonly { entity: E; hint: LoadHint<any> | undefined }[] | LoadHint<any>,
+  hints: readonly { entities: readonly E[]; hint: LoadHint<any> | undefined }[] | LoadHint<any>,
 ): HintNode<E> {
   if (Array.isArray(hints)) {
     // This might be a top-level LoadHint string[] like ["books"]
     const isLoadHint = hints.length > 0 && typeof hints[0] === "string";
     if (isLoadHint) {
       const root: HintNode<E> = { entitiesKind: "none", entities: new Set(), hints: {} };
-      addHintNode(root, undefined, hints as LoadHint<any>);
+      addHintNode(root, [], hints as LoadHint<any>);
       return root;
     } else {
-      const entitiesKind = typeof hints[0].entity === "string" ? ("ids" as const) : ("instances" as const);
+      const entitiesKind = typeof hints[0].entities[0] === "string" ? ("ids" as const) : ("instances" as const);
       const root: HintNode<E> = { entitiesKind, entities: new Set(), hints: {} };
-      for (const { entity, hint } of hints) {
-        addHintNode(root, entity, hint);
-      }
+      for (const { entities, hint } of hints) addHintNode(root, entities, hint);
       return root;
     }
   } else {
     const root: HintNode<E> = { entitiesKind: "none", entities: new Set(), hints: {} };
-    addHintNode(root, undefined, hints as LoadHint<any>);
+    addHintNode(root, [], hints as LoadHint<any>);
     return root;
   }
 }
 
-function addHintNode<E extends EntityOrId>(node: HintNode<E>, entity: E | undefined, hint: LoadHint<any> | undefined) {
+/** Adds `entities` to `node`, and to the node for each relation in `hint`; `entities` is empty for `em.find` hints. */
+function addHintNode<E extends EntityOrId>(
+  node: HintNode<E>,
+  entities: readonly E[],
+  hint: LoadHint<any> | undefined,
+): void {
   // It's tempting to filter out new entities here, but we need to call `.load()` on their
   // relations to ensure the `.get`s will later work, even if we don't look in the db for them.
-  if (entity) node.entities.add(entity);
+  for (const entity of entities) node.entities.add(entity);
   if (hint) {
     for (const [key, nestedHint] of Object.entries(normalizeHint(hint))) {
       const child = (node.hints[key] ??= { entitiesKind: node.entitiesKind, entities: new Set(), hints: {} });
-      addHintNode(child, entity, nestedHint);
+      addHintNode(child, entities, nestedHint);
     }
   }
 }

@@ -267,9 +267,10 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   /** Removes pending-hard-delete or soft-deleted entities, unless explicitly asked for. */
-  private filterDeleted(entities: U[], opts?: { withDeleted?: boolean }): U[] {
+  private filterDeleted(entities: readonly U[], opts?: { withDeleted?: boolean }): U[] {
     // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
     const includeSoftDeleted = this.#field.softDeletes === "include";
+    // Always copy, because we sort `list` and callers freeze it, and `entities` may be the collection's own state
     const list =
       opts?.withDeleted === true
         ? [...entities]
@@ -379,10 +380,11 @@ interface O2MState<T extends Entity, U extends Entity> {
   remove(other: U, opts: { requireLoaded: boolean }): O2MState<T, U>;
   removeIfLoaded(other: U): O2MState<T, U>;
   set(values: readonly U[]): O2MState<T, U>;
-  doGet(): U[];
+  /** Returns the current members. Callers must copy the array before changing it, because it may be our own state. */
+  doGet(): readonly U[];
   find(id: IdOf<U>): U | undefined;
-  applyLoad(dbEntities: U[]): O2MLoadedState<T, U>;
-  current(): U[];
+  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U>;
+  current(): readonly U[];
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U>;
   readonly isLoaded: boolean;
   readonly hasBeenSet: boolean;
@@ -428,7 +430,7 @@ class O2MUnloadedPristineState<T extends Entity, U extends Entity> implements O2
     return undefined;
   }
 
-  applyLoad(dbEntities: U[]): O2MLoadedState<T, U> {
+  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
     return new O2MLoadedState<T, U>(this.#o2m, dbEntities, false);
   }
 
@@ -503,7 +505,7 @@ class O2MUnloadedAddedRemovedState<T extends Entity, U extends Entity> implement
     return undefined;
   }
 
-  applyLoad(dbEntities: U[]): O2MLoadedState<T, U> {
+  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
     // Push added entities on the end to better match the db order of "newer things come last"
     const loaded = new Set(dbEntities);
     for (const e of this.#added) loaded.add(e);
@@ -588,7 +590,7 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
     return undefined;
   }
 
-  applyLoad(dbEntities: U[]): O2MLoadedState<T, U> {
+  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
     const o2m = this.#o2m;
     const entity = o2m.entity;
     // Handle cascade delete + immutable: entities removed from the collection that
@@ -652,20 +654,23 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
   }
 }
 
-/** State when collection is loaded - all operations work directly on loaded array. */
+/** State when collection is loaded - all operations work directly on loaded entities. */
 class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, U> {
   readonly isLoaded = true;
   #o2m: OneToManyCollection<T, U>;
-  #loaded: Set<U>;
-  #added: Set<U>;
-  #removed: Set<U>;
+  // The loader's array until the first change, when `#mutableLoaded` copies it into a `Set`. Most collections are only
+  // read, and never need the `Set`. We can't change the array in place, because the preload cache may also hold it.
+  #loaded: readonly U[] | Set<U>;
+  // Undefined until there are unflushed adds or removes
+  #added: Set<U> | undefined;
+  #removed: Set<U> | undefined;
   #hasBeenSet: boolean;
 
-  constructor(o2m: OneToManyCollection<T, U>, loaded: U[], hasBeenSet: boolean, added: U[] = [], removed: U[] = []) {
+  constructor(o2m: OneToManyCollection<T, U>, loaded: readonly U[], hasBeenSet: boolean, added?: U[], removed?: U[]) {
     this.#o2m = o2m;
-    this.#loaded = new Set(loaded);
-    this.#added = new Set(added);
-    this.#removed = new Set(removed);
+    this.#loaded = loaded;
+    this.#added = added && added.length > 0 ? new Set(added) : undefined;
+    this.#removed = removed && removed.length > 0 ? new Set(removed) : undefined;
     this.#hasBeenSet = hasBeenSet;
   }
 
@@ -673,24 +678,27 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     return this.#hasBeenSet;
   }
 
+  /** Returns our own `Set` of the loaded entities, for callers that will change it. */
+  #mutableLoaded(): Set<U> {
+    const loaded = this.#loaded;
+    return loaded instanceof Set ? loaded : (this.#loaded = new Set(loaded));
+  }
+
   add(other: U): O2MState<T, U> {
-    this.#added.add(other);
-    this.#removed.delete(other);
-    this.#loaded.add(other);
+    (this.#added ??= new Set()).add(other);
+    this.#removed?.delete(other);
+    this.#mutableLoaded().add(other);
     return this;
   }
 
   remove(other: U, _opts: { requireLoaded: boolean }): O2MState<T, U> {
-    this.#removed.add(other);
-    this.#added.delete(other);
-    this.#loaded.delete(other);
-    return this;
+    return this.removeIfLoaded(other);
   }
 
   removeIfLoaded(other: U): O2MState<T, U> {
-    this.#added.delete(other);
-    this.#removed.add(other);
-    this.#loaded.delete(other);
+    this.#added?.delete(other);
+    (this.#removed ??= new Set()).add(other);
+    this.#mutableLoaded().delete(other);
     return this;
   }
 
@@ -719,8 +727,9 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     return this;
   }
 
-  doGet(): U[] {
-    return [...this.#loaded];
+  doGet(): readonly U[] {
+    const loaded = this.#loaded;
+    return loaded instanceof Set ? [...loaded] : loaded;
   }
 
   find(id: IdOf<U>): U | undefined {
@@ -730,17 +739,17 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     return undefined;
   }
 
-  applyLoad(dbEntities: U[]): O2MLoadedState<T, U> {
-    // On forceReload, replace loaded but preserve pending adds/removes
-    const loaded = new Set(dbEntities);
-    for (const e of this.#added) loaded.add(e);
-    for (const e of this.#removed) loaded.delete(e);
-    this.#loaded = loaded;
+  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
+    // On forceReload, use the latest rows, but keep unflushed adds and removes. I.e. if the user removed `b1` but hasn't
+    // flushed, the database still returns `b1`.
+    this.#loaded = dbEntities;
+    this.#added?.forEach((e) => this.#mutableLoaded().add(e));
+    this.#removed?.forEach((e) => this.#mutableLoaded().delete(e));
     return this;
   }
 
-  current(): U[] {
-    return [...this.#loaded];
+  current(): readonly U[] {
+    return this.doGet();
   }
 
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
@@ -748,22 +757,22 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
       target,
       mapEntities([...this.#loaded], findEntity),
       this.#hasBeenSet,
-      mapEntities([...this.#added], findEntity),
-      mapEntities([...this.#removed], findEntity),
+      this.#added && mapEntities([...this.#added], findEntity),
+      this.#removed && mapEntities([...this.#removed], findEntity),
     );
   }
 
   added(): U[] {
-    return [...this.#added];
+    return this.#added ? [...this.#added] : [];
   }
 
   removed(): U[] {
-    return [...this.#removed];
+    return this.#removed ? [...this.#removed] : [];
   }
 
   resetAddedRemoved(): void {
-    this.#added = new Set();
-    this.#removed = new Set();
+    this.#added = undefined;
+    this.#removed = undefined;
   }
 }
 

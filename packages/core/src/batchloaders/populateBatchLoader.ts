@@ -33,7 +33,7 @@ export function populateBatchLoader(
   hint: LoadHint<any>,
   mode: "preload" | "intermixed",
   opts: { forceReload?: boolean } = {},
-): BatchLoader<{ entity: Entity; hint: LoadHint<any> }> {
+): BatchLoader<{ entities: readonly Entity[]; hint: LoadHint<any> }> {
   // For batching populates, we want different levels of course-ness:
   // - preloading populates that are only SQL should be batched together as much as possible, but
   // - intermixed populates (some with custom relations) should be batched as separately as possible

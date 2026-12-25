@@ -361,6 +361,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   // Set while regular (pre-flush) validation rules run, so `em.find*` can fail fast (see #assertFindAllowed)
   #findRestricted: boolean = false;
   readonly #pendingPercolate: Map<string, Map<string, { adds: Entity[]; removes: Entity[] }>> = new Map();
+  // The outer key is a field name and the inner key is the owner's tagged id, i.e. `books` -> `a:1` -> `[b1, b2]`.
+  // An EntityManager may load thousands of authors but only a few relations, so this order creates fewer inner maps.
   #preloadedRelations: Map<string, Map<string, Entity[]>> = new Map();
   /**
    * Tracks cascade deletes.
@@ -521,17 +523,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
       /** Returns `a:1.books` if it's in our preload cache. */
       getPreloadedRelation<U>(taggedId: string, fieldName: string): U[] | undefined {
-        return em.#preloadedRelations.get(taggedId)?.get(fieldName) as U[] | undefined;
+        return em.#preloadedRelations.get(fieldName)?.get(taggedId) as U[] | undefined;
       },
 
       /** Stores `a:1.books` in our preload cache. */
       setPreloadedRelation<U>(taggedId: string, fieldName: string, children: U[]): void {
-        let map = em.#preloadedRelations.get(taggedId);
+        let map = em.#preloadedRelations.get(fieldName);
         if (!map) {
           map = new Map();
-          em.#preloadedRelations.set(taggedId, map);
+          em.#preloadedRelations.set(fieldName, map);
         }
-        map.set(fieldName, children as any);
+        map.set(taggedId, children as any);
       },
 
       get isValidating() {
@@ -1979,19 +1981,19 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       const [preload, non] = preloader.partitionHint(meta, hintOpt);
       if (preload) {
         const loader = populateBatchLoader(this, meta, preload, "preload", opts);
-        await loader.loadAll(list.map((entity) => ({ entity, hint: preload }))).catch(function populate(err: any) {
+        await loader.load({ entities: list, hint: preload }).catch(function populate(err: any) {
           throw appendStack(err, new Error());
         });
       }
       if (non) {
         const loader = populateBatchLoader(this, meta, non, "intermixed", opts);
-        await loader.loadAll(list.map((entity) => ({ entity, hint: non }))).catch(function populate(err: any) {
+        await loader.load({ entities: list, hint: non }).catch(function populate(err: any) {
           throw appendStack(err, new Error());
         });
       }
     } else {
       const loader = populateBatchLoader(this, meta, hintOpt, "intermixed", opts);
-      await loader.loadAll(list.map((entity) => ({ entity, hint: hintOpt }))).catch(function populate(err: any) {
+      await loader.load({ entities: list, hint: hintOpt }).catch(function populate(err: any) {
         throw appendStack(err, new Error());
       });
     }
@@ -3599,8 +3601,9 @@ export interface EntityManagerInternalApi {
   /** Lazy fields set before they were loaded, whose db values flush loads to see if the sets changed them. */
   pendingLazyFields: Set<LazyFieldImpl<any, any>>;
 
-  /** Map of taggedId -> fieldName -> join-loaded data. */
+  /** Returns the preloaded `a:1.books`, or undefined if nothing has preloaded it. */
   getPreloadedRelation<U>(taggedId: string, fieldName: string): U[] | undefined;
+  /** Preloads `a:1.books`. The collection keeps the `children` array, so don't change it afterwards. */
   setPreloadedRelation<U>(taggedId: string, fieldName: string, children: U[]): void;
 
   hooks: Record<EntityManagerHook, HookFn<any>[]>;

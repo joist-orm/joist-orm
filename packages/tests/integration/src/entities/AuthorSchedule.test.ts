@@ -73,6 +73,18 @@ describe("AuthorSchedule commit rules", () => {
     );
   });
 
+  it("awaits a rule that rejects even if a later rule throws synchronously", async () => {
+    const em = newEntityManager();
+    // Given a schedule whose rule returns a promise that rejects
+    newAuthorSchedule(em).transientFields.tryFindInRegularRule = true;
+    // And a second schedule whose rule throws synchronously
+    newAuthorSchedule(em).transientFields.tryQueryInRegularRule = true;
+    // When we flush both schedules
+    const flushing = em.flush();
+    // Then the flush reports the first schedule's error
+    await expect(flushing).rejects.toThrow("em.find cannot be called from a validation rule");
+  });
+
   it("allows em.query from a commit rule after AuthorSchedules are flushed", async () => {
     // Given an Author with two new schedules, one configured to query in its commit rule
     const em = newEntityManager();

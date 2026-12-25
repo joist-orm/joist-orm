@@ -3831,7 +3831,8 @@ async function validateSimpleRules(
       for (const entity of entities) {
         if (entity.isDeletedEntity) continue;
         for (const rule of getRules(getMetadata(entity))) {
-          (p ??= []).push(invokeSimpleRule(entity, rule));
+          const pending = invokeSimpleRule(entity, rule);
+          if (pending !== undefined) (p ??= []).push(pending);
         }
       }
     }
@@ -3851,12 +3852,29 @@ export async function invokeRule(
   return coerceError(entity, await fn(entity));
 }
 
-/** Evaluates a non-reactive validation or commit rule using its required registration name. */
-async function invokeSimpleRule(entity: Entity, rule: SimpleRule): Promise<ValidationError[]> {
+/**
+ * Runs a non-reactive validation or commit rule, and returns a promise of its errors.
+ *
+ * Returns `undefined` if the rule itself synchronously returns `undefined`, i.e. a required field is set. Most rules do,
+ * and `em.flush` runs every rule for every changed entity, so this avoids creating a promise for each one.
+ */
+function invokeSimpleRule(entity: Entity, rule: SimpleRule): Promise<ValidationError[]> | undefined {
+  try {
+    const result = runSimpleRule(entity, rule);
+    return result === undefined ? undefined : invokeRule(entity, () => result);
+  } catch (error) {
+    // Reject instead of throwing, because `validateSimpleRules` must still await the async rules that it already
+    // started. Otherwise, if one of them also rejects, Node reports an unhandled rejection and exits.
+    return Promise.reject(error);
+  }
+}
+
+/** Runs a non-reactive rule, and times it under its registration name if the EntityManager has metrics. */
+function runSimpleRule(entity: Entity, rule: SimpleRule): MaybePromise<ValidationRuleResult> {
   // Keep the original rule function in metadata: cannotBeUpdated carries immutable-field flags.
   const { fn } = rule;
   const metrics = getEmInternalApi(entity.em).metrics;
-  if (!metrics) return coerceError(entity, await fn(entity));
+  if (!metrics) return fn(entity);
 
   const totals = metrics.start(rule.evaluation);
   const started = performance.now();
@@ -3867,7 +3885,7 @@ async function invokeSimpleRule(entity: Entity, rule: SimpleRule): Promise<Valid
     metrics.finish(totals, started);
     throw error;
   }
-  return coerceError(entity, await metrics.finish(totals, started, value));
+  return metrics.finish(totals, started, value);
 }
 
 export function driverBeforeBegin<TXN>(em: EntityManager<any, any, TXN>, txn: TXN): Promise<unknown> {

@@ -14,7 +14,7 @@ import { normalizeHint } from "src/normalizeHints.ts";
 import { type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { isLoadedReference } from "src/relations/index.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { fail, failIfAnyRejected } from "src/utils.ts";
+import { fail, failIfAnyRejected, hasAnyKey } from "src/utils.ts";
 
 export function hasDefaultValue(meta: EntityMetadata, fieldName: string): boolean {
   return getBaseAndSelfMetas(meta).some(
@@ -24,14 +24,11 @@ export function hasDefaultValue(meta: EntityMetadata, fieldName: string): boolea
 
 /** Run the sync defaults for `entity`. */
 export function setSyncDefaults(entity: Entity): void {
+  const meta = getMetadata(entity);
+  // Every `em.create` calls this, so skip creating a trusted context if there is nothing to run in it
+  if (!hasAnyKey(meta.syncDefaults)) return;
   return runInTrustedContext(() => {
-    const meta = getMetadata(entity);
-    // Allow subtypes to override base setDefaults
-    const syncDefaults: Record<string, any> = getBaseAndSelfMetas(meta).reduce(
-      (acc, m) => ({ ...acc, ...m.config.__data.syncDefaults }),
-      {},
-    );
-    for (const [fieldName, maybeFn] of Object.entries(syncDefaults)) {
+    for (const [fieldName, maybeFn] of Object.entries(meta.syncDefaults!)) {
       const field = meta.allFields[fieldName];
       // Use allFields in case a subtype sets a default for one of its base fields
       if (

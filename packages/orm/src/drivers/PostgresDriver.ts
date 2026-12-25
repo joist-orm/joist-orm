@@ -362,10 +362,19 @@ class RowDataQuery extends PgQuery {
   #wire = new WireRowData();
 
   constructor(
-    config: { name?: string; text: string; values: any[]; binary?: boolean; queryMode?: string },
+    sql: string,
+    bindings: readonly any[],
+    name: string | undefined,
+    binary: boolean,
     callback: (err: unknown) => void,
   ) {
-    super(config, undefined, callback);
+    // Pass the SQL as a string and set the other options below. If we passed them all in a config object, node-pg would
+    // clone it with `Object.getOwnPropertyDescriptors`, which takes over a microsecond.
+    super(sql, bindings, callback);
+    this.name = name;
+    this.binary = binary;
+    // Binary results require the extended protocol, and `queryMode` forces it for queries without bindings
+    if (binary) this.queryMode = "extended";
   }
 
   /**
@@ -382,7 +391,8 @@ class RowDataQuery extends PgQuery {
   handleRowDescription(msg: any): void {
     if (this._canceledDueToError) return;
     try {
-      super.handleRowDescription(msg);
+      // Don't call `super`, because it looks up a parser for each column to build classic rows, and we never do
+      //
       // Resolve active text parsers through the client's TypeOverrides chain (client.js
       // injects `_types` at submit time). Binary fields use Joist's binary registry instead
       // of pg's broken binary parsing of UTF-8 strings.
@@ -444,16 +454,10 @@ export function executeRowDataQuery(
   binary: boolean = BINARY_BY_DEFAULT,
 ): Promise<RowData> {
   return new Promise((resolve, reject) => {
-    const query = new RowDataQuery(
-      // Binary results require the extended protocol; `queryMode` forces it for bindings-less queries.
-      binary
-        ? { name, text: sql, values: bindings as any[], binary: true, queryMode: "extended" }
-        : { name, text: sql, values: bindings as any[] },
-      (err: unknown) => {
-        if (err) reject(err);
-        else resolve(query.rowData);
-      },
-    );
+    const query = new RowDataQuery(sql, bindings, name, binary, (err: unknown) => {
+      if (err) reject(err);
+      else resolve(query.rowData);
+    });
     client.query(query as any);
   });
 }

@@ -174,12 +174,6 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     parsed: ParsedFindQuery,
     settings: { limit?: number; offset?: number },
   ): Promise<RowData> {
-    // Auto-register binary parsers for the db's dynamic-oid text-likes (native enums, citext)
-    // once, before our first lazy query; on failure, reset so the next query retries.
-    await (this.#databaseBinaryParsers ??= registerDatabaseBinaryParsers(this.pool).catch((err) => {
-      this.#databaseBinaryParsers = undefined;
-      throw err;
-    }));
     const { sql, bindings: _bindings } = buildRawQuery(parsed, { limit: em.entityLimit, ...settings });
     const pgSql = toPgParams(sql);
     const bindings = encodeArrays(_bindings);
@@ -190,6 +184,15 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     // Don't prepare finds in a transaction (see `query`)
     const name = txn ? undefined : this.#statementNames?.nameOf(pgSql);
     try {
+      // Auto-register binary parsers for the db's dynamic-oid text-likes (native enums, citext)
+      // once, before our first lazy query; on failure, reset so the next query retries.
+      //
+      // Use the connection we already have. If we asked the pool for another one, a find in a transaction could wait
+      // forever, i.e. when that transaction holds the only connection.
+      await (this.#databaseBinaryParsers ??= registerDatabaseBinaryParsers(client).catch((err) => {
+        this.#databaseBinaryParsers = undefined;
+        throw err;
+      }));
       return await executeFindQuery(client, pgSql, bindings, name);
     } catch (err) {
       if (!name || !this.#statementNames!.forgetIfBroken(pgSql, name, err)) throw err;

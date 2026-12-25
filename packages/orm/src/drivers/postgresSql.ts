@@ -33,7 +33,7 @@ export async function flushPostgres(
   const ops = generateOps(entityTodos);
   // Do INSERTs+UPDATEs first so that we avoid DELETE cascades invalidating oplocks
   // See https://github.com/joist-orm/joist-orm/issues/591
-  await Promise.all([
+  const writes = [
     ...ops.inserts.map((op) => batchInsert(query, op)),
     ...ops.updates.map((op) => batchUpdate(query, op)),
     ...ops.deletes.map((op) => batchDelete(query, op)),
@@ -41,7 +41,15 @@ export async function flushPostgres(
       m2mBatchInsert(query, joinTableName, todo),
       m2mBatchDelete(query, joinTableName, todo),
     ]),
-  ]);
+  ];
+  try {
+    await Promise.all(writes);
+  } catch (err) {
+    // The other statements may still be running, so wait for them. With `transaction: false`, the driver releases the
+    // connection next, and it shouldn't go back to the pool while it's busy.
+    await Promise.allSettled(writes);
+    throw err;
+  }
 }
 
 /** Inserts a rectangular batch through a typed unnest CTE. */

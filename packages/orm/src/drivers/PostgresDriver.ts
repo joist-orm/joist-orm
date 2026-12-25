@@ -19,7 +19,6 @@ import {
   driverAfterCommit,
   driverBeforeBegin,
   driverBeforeCommit,
-  fail,
   getRuntimeConfig,
 } from "joist-core";
 import pg, { type DatabaseError } from "pg";
@@ -148,15 +147,21 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     await this.#idAssigner.assignNewIds(todos, em.txn);
   }
 
-  /** Flushes PostgreSQL operations on the active node-pg transaction. */
+  /** Flushes PostgreSQL operations on the active node-pg transaction, or on one pooled connection without it. */
   async flush(
     em: EntityManager,
     entityTodos: Record<string, Todo>,
     joinRows: Record<string, JoinRowTodo>,
   ): Promise<void> {
-    const txn = (em.txn ?? fail("Expected EntityManager.txn to be set")) as pg.PoolClient;
-    await this.#idAssigner.assignNewIds(entityTodos, txn);
-    await flushPostgres((sql, bindings) => this.query(txn, sql, bindings, true), entityTodos, joinRows);
+    const txn = em.txn as pg.PoolClient | undefined;
+    // For `transaction: false`, still use one connection, so that we can pipeline the statements and keep their order
+    const client = txn ?? (await this.pool.connect());
+    try {
+      await this.#idAssigner.assignNewIds(entityTodos, client);
+      await flushPostgres((sql, bindings) => this.query(client, sql, bindings, true), entityTodos, joinRows);
+    } finally {
+      if (!txn) client.release();
+    }
   }
 
   get defaultPlugins() {

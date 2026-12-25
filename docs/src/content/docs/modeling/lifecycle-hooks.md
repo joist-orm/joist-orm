@@ -107,7 +107,7 @@ With `forceTransaction: true` on any transaction hook, a write-less flush runs t
 
 Use `afterBegin` or `beforeCommit` and the hook's transaction for SQL writes so they commit atomically with entity changes. If either hook throws, its SQL writes roll back and the error propagates. `beforeBegin` runs before `BEGIN`, and `afterCommit` runs after `COMMIT`; an `afterCommit` error propagates but cannot roll back the committed transaction.
 
-Registrations persist across flushes, and cloning an EntityManager with `{ em }` or `em.fork()` preserves both the hooks and their `forceTransaction` behavior. A forced registration therefore requires a transaction on each flush, not just the next one. This option applies to EntityManager hooks, not entity-level `config.beforeCommit` hooks.
+Registrations persist across flushes, and cloning an EntityManager with `{ em }` or `em.fork()` preserves both the hooks and their `forceTransaction` behavior. A forced registration therefore requires a transaction on each flush, not just the next one. The exception is `em.flush({ transaction: false })`, which skips these hooks. This option applies to EntityManager hooks, not entity-level `config.beforeCommit` hooks.
 
 ### Hooks vs. Validation Rules
 

@@ -44,13 +44,13 @@ export type BinaryParse = (chunk: Buffer, start: number, length: number) => any;
  * directly (i.e. at boot) if they want the registrations eagerly. Explicit
  * `setBinaryTypeParser` registrations are never overwritten.
  */
-export async function registerDatabaseBinaryParsers(pool: {
+export async function registerDatabaseBinaryParsers(client: {
   query(sql: string): Promise<{ rows: any[] }>;
 }): Promise<void> {
   // Binary timestamptz carries only an instant, so capture the session's TimeZone for Temporal loads.
   const [{ rows: settings }, { rows }] = await Promise.all([
-    pool.query(`select current_setting('TimeZone') as tz`),
-    pool.query(
+    client.query(`select current_setting('TimeZone') as tz`),
+    client.query(
       `select t.oid, t.typarray, t.typname
        from pg_type t
        where t.typtype = 'e'

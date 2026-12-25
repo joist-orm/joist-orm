@@ -58,6 +58,12 @@ export function optimizeCollectionJoins(
   } = {},
 ): void {
   const { allowMultipleLeftJoins = false, optimizeJoinsToExists = true, pruneJoins = true, keepAliases = [] } = opts;
+  // Most finds have no joins to rewrite, i.e. `em.find(Author, { firstName: "a1" })`
+  if (query.tables.length === 1 && query.tables[0].join === "primary") {
+    if (pruneJoins) pruneUnusedJoins(query, keepAliases);
+    return;
+  }
+
   for (const table of query.tables) {
     // I.e. batched find/count queries wrap the real query in a LATERAL subquery; optimize that inner query too,
     // but let the outer query decide final pruning so it can keep the lateral alias itself.

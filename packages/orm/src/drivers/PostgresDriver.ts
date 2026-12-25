@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 import {
@@ -21,7 +22,7 @@ import {
   fail,
   getRuntimeConfig,
 } from "joist-core";
-import pg from "pg";
+import pg, { type DatabaseError } from "pg";
 import { builtins, getTypeParser } from "pg-types";
 import array from "postgres-array";
 
@@ -50,6 +51,12 @@ export interface PostgresDriverOpts {
    * await em.find to field access. See JS-ROW-STORE-DESIGN.md.
    */
   lazyRows?: boolean;
+  /**
+   * Prepares the SQL of common queries, so that each connection parses it once. Defaults to true.
+   *
+   * See "Prepared Statements" in the configuration docs for the risks with uneven data, migrations, and PgBouncer.
+   */
+  preparedStatements?: boolean;
 }
 
 /** PostgreSQL over node-pg, with optional patched lazy row decoding. */
@@ -57,6 +64,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   #databaseBinaryParsers: Promise<void> | undefined;
   readonly #idAssigner: IdAssigner;
   readonly #preloadPlugin: PreloadPlugin | undefined;
+  /** Undefined if the `preparedStatements` option is off. */
+  readonly #statementNames: StatementNames | undefined;
   private readonly onQuery: PostgresDriverOpts["onQuery"];
   readonly lazyRows: boolean;
   /** Its presence is the lazy-read capability signal checked by EntityManager. */
@@ -68,6 +77,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   ) {
     this.onQuery = opts?.onQuery;
     this.#preloadPlugin = opts?.preloadPlugin;
+    this.#statementNames = opts?.preparedStatements === false ? undefined : new StatementNames();
 
     // Sequences assign IDs before bulk insertion, including mutually dependent new entities.
     this.#idAssigner =
@@ -87,10 +97,33 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     setupLatestPgTypes(getRuntimeConfig().temporal);
   }
 
-  /** Uses the transaction's socket when a transaction is active. */
-  private query(txn: pg.PoolClient | undefined, sql: string, bindings: readonly unknown[]) {
+  /**
+   * Runs `sql` in the `txn` transaction, or on any of the pool's connections if `txn` is undefined.
+   *
+   * By default, we don't prepare SQL in a transaction, because it may be a `SELECT a.*`. If a migration adds a column,
+   * a prepared `SELECT a.*` fails, and Postgres then rejects a retry in the same transaction. Flushes can pass
+   * `prepare` as true, because they list their columns by name.
+   */
+  private async query(
+    txn: pg.PoolClient | undefined,
+    sql: string,
+    _bindings: readonly unknown[],
+    prepare: boolean = !txn,
+  ): Promise<pg.QueryResult> {
     this.onQuery?.(sql);
-    return (txn ?? this.pool).query(sql, encodeArrays(bindings));
+    const bindings = encodeArrays(_bindings);
+    const client = txn ?? this.pool;
+    // Don't prepare SQL without bindings, because it may have several statements, i.e. `SET ...; SELECT ...`, and
+    // Postgres can only prepare one
+    const name = prepare && bindings.length > 0 ? this.#statementNames?.nameOf(sql) : undefined;
+    if (!name) return client.query(sql, bindings);
+    try {
+      return await client.query({ name, text: sql, values: bindings });
+    } catch (err) {
+      // Postgres rejects every query in a transaction after one fails, so only retry outside of a transaction
+      if (!this.#statementNames!.forgetIfBroken(sql, name, err) || txn) throw err;
+      return client.query(sql, bindings);
+    }
   }
 
   /** Executes an entity find with the EntityManager's default limit. */
@@ -100,7 +133,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     settings: { limit?: number; offset?: number },
   ): Promise<any[]> {
     const { sql, bindings } = buildRawQuery(parsed, { limit: em.entityLimit, ...settings });
-    return (await this.executeQuery(em, sql, bindings)).rows;
+    const txn = em.txn as pg.PoolClient | undefined;
+    return (await this.query(txn, toPgParams(sql), bindings)).rows;
   }
 
   /** Returns native command counts and rows, including null counts for DDL. */
@@ -122,7 +156,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   ): Promise<void> {
     const txn = (em.txn ?? fail("Expected EntityManager.txn to be set")) as pg.PoolClient;
     await this.#idAssigner.assignNewIds(entityTodos, txn);
-    await flushPostgres((sql, bindings) => this.query(txn, sql, bindings), entityTodos, joinRows);
+    await flushPostgres((sql, bindings) => this.query(txn, sql, bindings, true), entityTodos, joinRows);
   }
 
   get defaultPlugins() {
@@ -148,12 +182,13 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     // pg-pool rejects Submittables in pool.query; choose classic-vs-lazy before submitting.
     const txn = em.txn as pg.PoolClient | undefined;
     const client = txn ?? (await this.pool.connect());
+    // Don't prepare finds in a transaction (see `query`)
+    const name = txn ? undefined : this.#statementNames?.nameOf(pgSql);
     try {
-      if (!isRowDataCapableClient(client)) {
-        warnUnsupportedClientOnce();
-        return new PojoRowData((await (client as pg.PoolClient).query(pgSql, bindings)).rows);
-      }
-      return await executeRowDataQuery(client, pgSql, bindings);
+      return await executeFindQuery(client, pgSql, bindings, name);
+    } catch (err) {
+      if (!name || !this.#statementNames!.forgetIfBroken(pgSql, name, err)) throw err;
+      return await executeFindQuery(client, pgSql, bindings, undefined);
     } finally {
       if (!txn) client.release();
     }
@@ -225,6 +260,86 @@ export function setupLatestPgTypes(temporal: RuntimeConfig["temporal"]): void {
   }
 }
 
+/**
+ * Decides which of a driver's queries to prepare, and names them.
+ *
+ * We only pass the name to node-pg, which does the preparing. Postgres keeps prepared statements per connection, so
+ * node-pg remembers which names each connection has. The first time a connection sees a name, node-pg asks Postgres to
+ * parse the SQL and save it as that name. After that, node-pg sends only the name and the parameters.
+ */
+class StatementNames {
+  /** Maps SQL to its statement name, i.e. `SELECT a.* FROM authors AS a WHERE a.id = $1` to `joist_0_5f3a...`. */
+  readonly #names = new Map<string, string>();
+  /** Counts the runs of SQL that doesn't have a name yet. */
+  readonly #runs = new Map<string, number>();
+  /** Counts the names we've used. Never resets, because open connections still have the statements with old names. */
+  #used = 0;
+  /** Counts the migrations that broke a statement, so that we can give the same SQL a new name after each one. */
+  #migrations = 0;
+
+  /**
+   * Returns whether `err` means that a migration broke the statement called `name`, and if so, stops using every name.
+   *
+   * If this returns true, callers can retry without a name. PgBouncer matches named statements by their SQL, so with
+   * another name it would reuse the broken one. A retry can't write rows twice, because Postgres rejects a broken
+   * statement before running it.
+   */
+  forgetIfBroken(sql: string, name: string, err: unknown): boolean {
+    // After `ALTER TABLE authors ADD COLUMN`, a connection's prepared `SELECT a.*` fails until the connection closes.
+    // Check which Postgres function failed, because the error's code is generic, and its message may be translated.
+    if ((err as DatabaseError).routine !== "RevalidateCachedQuery") return false;
+    // The migration may have broken other statements too, so forget all of the names. Common queries soon get new ones.
+    // If ten finds fail together, only the first one clears the names, so that the others don't discard new names.
+    if (this.#names.get(sql) === name) {
+      this.#names.clear();
+      this.#migrations++;
+    }
+    return true;
+  }
+
+  /** Returns the name for `sql`, or undefined if it isn't common yet, or we've used `maxStatementNames` names. */
+  nameOf(sql: string): string | undefined {
+    const name = this.#names.get(sql);
+    if (name !== undefined || this.#used >= maxStatementNames) return name;
+
+    // Don't name one-off queries, because each connection would keep their statements until it closes
+    const runs = (this.#runs.get(sql) ?? 0) + 1;
+    if (runs < minRunsToPrepare) {
+      // Limit our own memory by forgetting the counts when there are too many. Common queries soon get counted again.
+      if (runs === 1 && this.#runs.size >= maxStatementNames) this.#runs.clear();
+      this.#runs.set(sql, runs);
+      return undefined;
+    }
+
+    this.#runs.delete(sql);
+    this.#used++;
+    // Use a hash, so that every process has the same SQL for a name. Some connection poolers let processes share a
+    // connection, and with names like `joist_1`, one process could run the other's SQL.
+    const hash = createHash("sha256").update(sql).digest("hex").slice(0, 32);
+    const newName = `joist_${this.#migrations}_${hash}`;
+    this.#names.set(sql, newName);
+    return newName;
+  }
+}
+
+/** Prepares a query on its 5th run in this process. pgjdbc also defaults to 5, but counts per connection. */
+const minRunsToPrepare = 5;
+
+/** Limits Postgres's memory, because each connection keeps ~16KB per statement until it closes, i.e. 16MB in total. */
+const maxStatementNames = 1_000;
+
+/** Runs a find, falling back to classic rows if `client` doesn't support lazy rows. */
+async function executeFindQuery(
+  client: pg.PoolClient,
+  sql: string,
+  bindings: unknown[],
+  name: string | undefined,
+): Promise<RowData> {
+  if (isRowDataCapableClient(client)) return executeRowDataQuery(client, sql, bindings, name);
+  warnUnsupportedClientOnce();
+  return new PojoRowData((await (client as pg.PoolClient).query({ name, text: sql, values: bindings })).rows);
+}
+
 let warnedUnsupportedClient = false;
 
 const runtimeRequire = createRequire(import.meta.url);
@@ -242,7 +357,7 @@ class RowDataQuery extends PgQuery {
   #wire = new WireRowData();
 
   constructor(
-    config: { text: string; values: any[]; binary?: boolean; queryMode?: string },
+    config: { name?: string; text: string; values: any[]; binary?: boolean; queryMode?: string },
     callback: (err: unknown) => void,
   ) {
     super(config, undefined, callback);
@@ -311,22 +426,24 @@ class RowDataQuery extends PgQuery {
  * The rows already streamed are discarded; the connection itself stays usable.
  *
  * By default the query requests binary result format via the extended protocol.
- * Pass `binary: false` for classic text-format results, or set `JOIST_LAZY_BINARY=0`
+ * Pass `binary` as false for classic text-format results, or set `JOIST_LAZY_BINARY=0`
  * for A/B benchmarking or as an escape hatch.
+ *
+ * Pass `name` to run `sql` as a prepared statement, which node-pg reuses for later queries with the same name.
  */
 export function executeRowDataQuery(
   client: pg.PoolClient,
   sql: string,
   bindings: readonly any[],
-  opts?: { binary?: boolean },
+  name?: string,
+  binary: boolean = BINARY_BY_DEFAULT,
 ): Promise<RowData> {
-  const binary = opts?.binary ?? BINARY_BY_DEFAULT;
   return new Promise((resolve, reject) => {
     const query = new RowDataQuery(
       // Binary results require the extended protocol; `queryMode` forces it for bindings-less queries.
       binary
-        ? { text: sql, values: bindings as any[], binary: true, queryMode: "extended" }
-        : { text: sql, values: bindings as any[] },
+        ? { name, text: sql, values: bindings as any[], binary: true, queryMode: "extended" }
+        : { name, text: sql, values: bindings as any[] },
       (err: unknown) => {
         if (err) reject(err);
         else resolve(query.rowData);

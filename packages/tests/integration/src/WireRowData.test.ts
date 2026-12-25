@@ -444,7 +444,7 @@ describe("WireRowData", () => {
       // as views instead of copying; drive the query lifecycle with parser-shaped messages
       let query: any;
       const fakeClient = { query: (q: any) => (query = q) };
-      const promise = executeRowDataQuery(fakeClient as any, "select fake", [], { binary: false });
+      const promise = executeRowDataQuery(fakeClient as any, "select fake", [], undefined, false);
       query.handleRowDescription({ fields: [{ name: "x", dataTypeID: 25, format: "text" }] });
       // Two one-cell rows sharing one buffer, like two DataRows inside one socket chunk;
       // `length` is the frame's int32 value (payload + the int32 itself)

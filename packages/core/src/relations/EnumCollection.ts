@@ -90,7 +90,7 @@ export class EnumCollectionImpl<T extends Entity, E>
     ensureNotDeleted(this.entity, "pending");
     if (!this.#loaded || (opts.forceReload && !this.entity.isNewEntity)) {
       if (!this.isPreloaded) {
-        await (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this).load(this.entity.idTagged!))
+        await (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this).load(this.entity))
           .catch(function load(err: any) {
             throw appendStack(err, new Error());
           })

@@ -1,3 +1,4 @@
+import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
@@ -12,8 +13,8 @@ import {
   addTablePerClassJoinsAndClassTag,
   getEmInternalApi,
   indexBy,
-  keyToNumber,
   kqDot,
+  normalizeDbId,
 } from "src/index.ts";
 import { type HintNode, buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
@@ -68,7 +69,7 @@ export function populateBatchLoader(
           const meta = layerMeta;
           const alias = assigner.getAlias(meta.tableName);
           const entities = [...layerNode.entities].filter((e) => !e.isNewEntity);
-          const ids = entities.map((e) => keyToNumber(meta, e.id));
+          const ids = entities.map((e) => getDbId(e)!);
           // Create a ParsedFindQuery for `addPreloading` to inject joins into
           const query: ParsedFindQuery = {
             // We already have the entities loaded, so can do just `SELECT a.id` + the preload columns
@@ -89,8 +90,8 @@ export function populateBatchLoader(
           const hydrator = preloader.addPreloading(meta, layerNode, query);
           if (hydrator) {
             const rows = await em["executeFind"](meta, populateOperation, query, {});
-            const entitiesById = indexBy(entities, (e) => keyToNumber(meta, e.id));
-            const entitiesInOrder = rows.map((row) => entitiesById.get(row["id"]));
+            const entitiesById = indexBy(entities, (e) => getDbId(e)!);
+            const entitiesInOrder = rows.map((row) => entitiesById.get(normalizeDbId(meta, row["id"])!));
             hydrator(rows, entitiesInOrder);
           }
         }
@@ -149,26 +150,25 @@ export function populateBatchLoader(
           // Skip new entities (no id).
           if (!entity.isNewEntity && field) {
             if (field.kind === "o2m") {
-              batchPromise = (loader ??= oneToManyBatchLoader(em, relation)).load(entity.idTagged!);
+              batchPromise = (loader ??= oneToManyBatchLoader(em, relation)).load(entity);
               relationsToPreload.push(relation);
               continue;
             } else if (field.kind === "m2m") {
-              batchPromise = (loader ??= manyToManyBatchLoader(em, relation)).load(
-                `${relation.columnName}=${entity.id}`,
-              );
+              batchPromise = (loader ??= manyToManyBatchLoader(em, relation)).load({
+                columnName: relation.columnName,
+                entity,
+              });
               relationsToPreload.push(relation);
               continue;
             } else if (field.kind === "o2o") {
-              batchPromise = (loader ??= oneToOneBatchLoader(em, relation)).load(entity.idTagged!);
+              batchPromise = (loader ??= oneToOneBatchLoader(em, relation)).load(entity);
               relationsToPreload.push(relation);
               continue;
             } else if (field.kind === "m2o") {
-              const taggedId = relation.idTaggedMaybe;
-              if (taggedId) {
-                batchPromise = (loader ??= loadBatchLoader(em, field.otherMetadata())).load({
-                  taggedId,
-                  hint: undefined,
-                });
+              const otherMeta = field.otherMetadata();
+              const dbId = getForeignKeyDbId(entity, otherMeta, field.fieldName, field.serde.columns[0].columnName);
+              if (dbId !== undefined) {
+                batchPromise = (loader ??= loadBatchLoader(em, otherMeta)).load(dbId);
                 relationsToPreload.push(relation);
                 continue;
               }

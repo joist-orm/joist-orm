@@ -1,10 +1,10 @@
-import { getInstanceData } from "src/BaseEntity.ts";
+import { getDbId, getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
 import { getField, resolveOriginalValue, setField } from "src/fields.ts";
-import { keyToNumber, tagId } from "src/keys.ts";
+import { normalizeDbId } from "src/keys.ts";
 import { lazyField } from "src/newEntity.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { kqDot } from "src/queries/sql/keywords.ts";
@@ -62,7 +62,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
     if (this.isLoaded) return Promise.resolve(this.#value);
     const meta = getMetadata(entity);
     const loading = (this.#loadPromise ??= lazyColumnBatchLoader(entity.em, meta, this.#fieldName)
-      .load(entity.idTagged)
+      .load(entity)
       .then(() => {
         this.#loaded = true;
       }));
@@ -135,7 +135,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
     if (entity.isDeletedEntity || getInstanceData(entity).originalData[this.#fieldName] !== notLoadedValue) {
       return Promise.resolve();
     }
-    return lazyColumnBatchLoader(entity.em, getMetadata(entity), this.#fieldName).load(entity.idTagged);
+    return lazyColumnBatchLoader(entity.em, getMetadata(entity), this.#fieldName).load(entity);
   }
 
   /** The domain value, which `load`/`set` keep in the entity's `__orm.data` like any other column. */
@@ -157,12 +157,12 @@ export function isLoadedLazyField(maybe: any): maybe is LazyField<any, any> & Lo
 }
 
 /** Batches `LazyField.load`s for the same column into a single `SELECT id, <column> ... WHERE id IN (...)`. */
-function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldName: string): BatchLoader<string> {
-  return em.getBatchLoader(lazyColumnLoadOperation, `${meta.tableName}-${fieldName}`, async (taggedIds) => {
+function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldName: string): BatchLoader<Entity> {
+  return em.getBatchLoader(lazyColumnLoadOperation, `${meta.tableName}-${fieldName}`, async (entities) => {
     const field = meta.allFields[fieldName] as PrimitiveField;
     const column = field.serde.columns[0];
     const alias = abbreviation(meta.tableName);
-    const keys = taggedIds.map((id) => keyToNumber(meta, id));
+    const keys = entities.map((e) => getDbId(e)!);
     const query: ParsedFindQuery = {
       selects: [`${kqDot(alias, "id")} as id`, kqDot(alias, column.columnName)],
       tables: [{ alias, join: "primary", table: meta.tableName }],
@@ -177,7 +177,7 @@ function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldNam
     const rowData = new PojoRowData(rows);
     const api = getEmInternalApi(em);
     for (let i = 0; i < rows.length; i++) {
-      const entity = api.getEntity(tagId(meta, rows[i].id));
+      const entity = api.getEntityByDbId(meta, normalizeDbId(meta, rows[i].id)!);
       if (!entity) continue;
       const instanceData = getInstanceData(entity);
       const value = field.serde.fromRow(rowData, i);

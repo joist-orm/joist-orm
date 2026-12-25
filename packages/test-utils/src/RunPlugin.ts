@@ -176,10 +176,9 @@ export class RunPlugin extends Plugin {
       // Since multiple join rows could reference the same m2m, our processJoinRows doesn't actually call preload() so
       // we need to do it now
       toPreload.values().forEach((r) => {
-        const id = r.entity.idTagged;
-        const entities = api.getPreloadedRelation(id, r.fieldName) as Entity[];
+        const entities = api.getPreloadedRelation(r.entity, r.fieldName) as Entity[];
         // unique our entities in case somehow an entity was inserted by multiple join rows
-        api.setPreloadedRelation(id, r.fieldName, [...new Set(entities)]);
+        api.setPreloadedRelation(r.entity, r.fieldName, [...new Set(entities)]);
         r.preload();
       });
     });
@@ -222,7 +221,7 @@ export class RunPlugin extends Plugin {
       const codes = (joinRows.getOthers(oldCollection.columnName, oldCollection.entity) as number[]).map(
         (id) => oldCollection.otherEnum!.findById(id)!.code,
       );
-      api.setPreloadedRelation(oldCollection.entity.idTagged, oldCollection.fieldName, codes);
+      api.setPreloadedRelation(oldCollection.entity, oldCollection.fieldName, codes);
       oldCollection.preload();
     });
   }
@@ -240,7 +239,7 @@ export class RunPlugin extends Plugin {
         getCollections(oldEntity)
           .filter((r) => !r.isLoaded && !r.isPreloaded)
           .forEach((r) => {
-            api.setPreloadedRelation(oldEntity.idTagged, r.fieldName, []);
+            api.setPreloadedRelation(oldEntity, r.fieldName, []);
             r.preload();
           });
       });
@@ -316,7 +315,7 @@ function maybePreloadOtherSide(
   }
   // We don't need to worry about order here because o2ms do their own sorting internally and o2os are inherently
   // unordered (since it's just a single entity)
-  getEmInternalApi(em).setPreloadedRelation(other.idTagged, otherSide.fieldName, otherEntities);
+  getEmInternalApi(em).setPreloadedRelation(other, otherSide.fieldName, otherEntities);
   otherSide.preload();
 }
 
@@ -356,7 +355,7 @@ function processJoinRows(
       if (toPreload.has(oldM2m)) {
         // If a previous join row has already preloaded this relation, then we can just append/remove from the
         // existing preloaded data.
-        entities = api.getPreloadedRelation(id, fieldName) as Entity[];
+        entities = api.getPreloadedRelation(oldEntity, fieldName) as Entity[];
       } else if (oldM2m.isLoaded) {
         // The order here is important.  M2ms are returned in the order their join rows were inserted, so we need to
         // make sure we match that behavior here.  So we get all the extant rows first and then append each new row
@@ -389,7 +388,7 @@ function processJoinRows(
         const index = entities.indexOf(oldOther);
         if (index !== -1) entities.splice(index, 1);
       }
-      api.setPreloadedRelation(id, fieldName, entities);
+      api.setPreloadedRelation(oldEntity, fieldName, entities);
       // We only need to preload the m2m once, but multiple join rows could reference it, so we keep track of which m2ms
       // need to be preloaded as we work, then actually call preload() at the end once we're done.
       toPreload.add(oldM2m);

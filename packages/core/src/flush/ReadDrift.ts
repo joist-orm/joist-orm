@@ -1,8 +1,9 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import type { EntityManager } from "src/EntityManager.ts";
 import { getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { getField } from "src/fields.ts";
-import { keyToNumber } from "src/keys.ts";
+import { type DbId, normalizeDbId } from "src/keys.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { normalizeHint } from "src/normalizeHints.ts";
 import { kq } from "src/queries/sql/keywords.ts";
@@ -80,7 +81,7 @@ async function checkTableReadDrift(em: EntityManager, entities: Entity[], checke
   const fieldName = meta.timestampFields!.updatedAt!;
   const versionColumn = meta.allFields[fieldName].serde!.columns[0];
   const idColumn = meta.allFields.id.serde!.columns[0];
-  const ids = entities.map((e) => keyToNumber(meta, e.idTagged));
+  const ids = entities.map((e) => getDbId(e)!);
   const { rows } = await em.driver.executeQuery(
     em,
     `SELECT ${kq(idColumn.columnName)} AS id, ${kq(versionColumn.columnName)} AS version FROM ${kq(meta.tableName)} WHERE ${kq(idColumn.columnName)} = ANY(?) ORDER BY ${kq(idColumn.columnName)} FOR SHARE`,
@@ -88,11 +89,11 @@ async function checkTableReadDrift(em: EntityManager, entities: Entity[], checke
   );
 
   const drifts: ReadDrift[] = [];
-  const versions = new Map<string | number, unknown>(rows.map((row) => [row.id, row.version]));
+  const versions = new Map<DbId, unknown>(rows.map((row) => [normalizeDbId(meta, row.id)!, row.version]));
   for (const entity of entities) {
     const expectedVersion = getField(entity, fieldName, true);
     const expected = String(versionColumn.mapToDbValue(expectedVersion));
-    const raw = versions.get(keyToNumber(meta, entity.idTagged));
+    const raw = versions.get(getDbId(entity)!);
     // A concurrent delete leaves no row in the locking query's results, so there is no version to decode.
     const actualValue = raw === undefined ? undefined : versionColumn.mapFromDb(raw);
     const actual = actualValue === undefined ? undefined : String(versionColumn.mapToDbValue(actualValue));

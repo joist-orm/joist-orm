@@ -88,9 +88,11 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<ReadonlyArray<U>> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#state.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
-      const key = `${this.columnName}=${this.entity.id}`;
       if (!this.isPreloaded) {
-        await (this.#loadPromise ??= manyToManyBatchLoader(this.entity.em, this).load(key))
+        await (this.#loadPromise ??= manyToManyBatchLoader(this.entity.em, this).load({
+          columnName: this.columnName,
+          entity: this.entity,
+        }))
           .catch(function load(err: any) {
             throw appendStack(err, new Error());
           })

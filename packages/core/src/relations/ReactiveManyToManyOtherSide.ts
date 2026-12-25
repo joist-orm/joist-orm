@@ -61,7 +61,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isLoaded || opts?.forceReload) {
       await (this.#loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
-        .load(`${this.columnName}=${this.entity.id}`)
+        .load({ columnName: this.columnName, entity: this.entity })
         .then(() => this.preload())
         .finally(() => {
           this.#loadPromise = undefined;

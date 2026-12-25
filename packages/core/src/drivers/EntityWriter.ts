@@ -1,4 +1,4 @@
-import { getInstanceData } from "src/BaseEntity.ts";
+import { getDbId, getInstanceData } from "src/BaseEntity.ts";
 import { type Entity } from "src/Entity.ts";
 import {
   type EntityMetadata,
@@ -11,7 +11,6 @@ import {
 import { getField, isChangeableField } from "src/fields.ts";
 import type { Todo } from "src/flush/Todo.ts";
 import { stateOf } from "src/InstanceData.ts";
-import { keyToNumber } from "src/keys.ts";
 import { type FieldColumn, type TimestampSerde, hasSerde } from "src/serde/fieldSerde.ts";
 import { groupBy, indexBy } from "src/utils.ts";
 
@@ -259,7 +258,7 @@ function newUpdateOp(meta: EntityMetadata, entities: Entity[]): UpdateOp | undef
 function addDeletes(ops: Ops, todo: Todo): void {
   if (todo.deletes.length > 0) {
     const meta = todo.metadata;
-    const ids = todo.deletes.map((e) => keyToNumber(meta, e.idTagged!).toString());
+    const ids = todo.deletes.map((e) => getDbId(e)!);
     if (meta.subTypes.length > 0) {
       getBaseSelfAndSubMetas(meta).forEach((meta) => {
         ops.deletes.push({ tableName: meta.tableName, ids });

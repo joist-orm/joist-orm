@@ -29,8 +29,10 @@ import { buildFieldTransitions } from "src/transitions.ts";
 import { defineLazyGetter, fail } from "src/utils.ts";
 
 const tagToConstructorMap = new Map<string, MaybeAbstractEntityConstructor<any>>();
+const tagToMetaMap = new Map<string, EntityMetadata>();
 const tableToMetaMap = new Map<string, EntityMetadata>();
 const typeToMetaMap = new Map<string, EntityMetadata>();
+let nextRootTypeIndex = 0;
 
 let previousBootError: any;
 
@@ -192,11 +194,18 @@ function fireAfterMetadatas(metas: EntityMetadata[]): void {
 
 export function resetConstructorMap(): void {
   tagToConstructorMap.clear();
+  tagToMetaMap.clear();
+  nextRootTypeIndex = 0;
   setTaggedIdDelimiter(":");
 }
 
 export function getConstructorFromTag(tag: string): MaybeAbstractEntityConstructor<any> {
   return tagToConstructorMap.get(tag) ?? fail(`Unknown tag: "${tag}" `);
+}
+
+/** Returns the root type's `EntityMetadata` for `tag`, or `undefined` if `tag` is unregistered. */
+export function maybeGetMetadataFromTag(tag: string): EntityMetadata | undefined {
+  return tagToMetaMap.get(tag);
 }
 
 export function getConstructorFromTaggedId(id: TaggedId): MaybeAbstractEntityConstructor<any> {
@@ -236,6 +245,8 @@ function populateConstructorMaps(metas: EntityMetadata[]): void {
       const existing = tagToConstructorMap.get(meta.tagName);
       if (existing) throw new Error(`Duplicate tag '${meta.tagName}' for ${meta.type} and ${existing.name}`);
       tagToConstructorMap.set(meta.tagName, meta.cstr);
+      tagToMetaMap.set(meta.tagName, meta);
+      meta.rootTypeIndex = nextRootTypeIndex++;
     }
     // Same for tables, but include subclass tables
     tableToMetaMap.set(meta.tableName, meta);
@@ -286,6 +297,7 @@ function hookUpBaseTypeAndSubTypes(metas: EntityMetadata[]): void {
       }
       m.baseTypes.push(b);
       b.subTypes.push(m);
+      m.rootTypeIndex = b.rootTypeIndex;
       // Add all the base's fields to our allFields, with the base's aliasSuffix, so that in
       // `WHERE` clauses for `small_publishers`, we'll have joined in `publishers` with an
       // alias + this alias suffix, so can `WHERE` on `${alias}_b0.name = 'foo'` and get

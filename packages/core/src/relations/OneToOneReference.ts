@@ -171,7 +171,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
       if (!this.entity.isNewEntity) {
         if (!this.isPreloaded) {
           try {
-            await oneToOneBatchLoader(this.entity.em, this).load(this.entity.idTagged);
+            await oneToOneBatchLoader(this.entity.em, this).load(this.entity);
           } catch (err) {
             throw appendStack(err as Error, new Error());
           }

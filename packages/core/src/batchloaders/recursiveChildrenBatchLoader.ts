@@ -1,3 +1,4 @@
+import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { getMetadataForType } from "src/configure.ts";
 import { type Entity } from "src/Entity.ts";
@@ -8,12 +9,9 @@ import {
   type OneToOneField,
   type ParsedFindQuery,
   addTablePerClassJoinsAndClassTag,
-  deTagIds,
-  getField,
   isLoadedCollection,
   isLoadedOneToOneReference,
   kq,
-  maybeResolveReferenceToId,
 } from "src/index.ts";
 import { type RecursiveChildrenCollectionImpl } from "src/relations/RecursiveCollection.ts";
 import { abbreviation, groupBy } from "src/utils.ts";
@@ -65,12 +63,7 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
              SELECT r.id, r.${columnName} FROM ${kq(meta.tableName)} r JOIN ${alias}_cte ON r.${columnName} = ${alias}_cte.id
             `,
             // RecursiveChildrenCollectionImpl won't call `.load` on new entities, so we can assume entities have an id
-            bindings: [
-              deTagIds(
-                meta,
-                parents.map((e) => e.idTagged),
-              ),
-            ],
+            bindings: [parents.map((e) => getDbId(e)!)],
           },
           recursive: true,
         },
@@ -82,26 +75,24 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
     const rowData = await em["executeFindRowData"](meta, recursiveChildrenOperation, query, {});
     const entities = em["hydrateAndFinalize"](meta.cstr, rowData);
 
-    // For all the entities we found, group them by their parent (or the root node, which has no parent)
-    const entitiesById = groupBy(entities, (entity) => {
-      const parentId = maybeResolveReferenceToId(getField(entity, m2o.fieldName));
-      return parentId ?? "root";
-    });
+    // Group the loaded entities by their parent's `DbId`, leaving root entities under `undefined`.
+    const entitiesById = groupBy(entities, (entity) => getForeignKeyDbId(entity, meta, m2o.fieldName, columnName));
 
     // For each found parent, use the preloading infra to inject the children into the relation
     const api = getEmInternalApi(em);
     for (const [parentId, children] of entitiesById) {
-      if (parentId !== "root") {
-        api.setPreloadedRelation(parentId, o2m.fieldName, children);
+      if (parentId !== undefined) {
+        const parent = api.getEntityByDbId(meta, parentId)!;
+        api.setPreloadedRelation(parent, o2m.fieldName, children);
         // I thought we could delay calling this, but currently `em.populate` calls `preload()` explicitly
-        (api.getEntity(parentId) as any)[o2m.fieldName].preload();
+        (parent as any)[o2m.fieldName].preload();
       }
     }
 
     // Any entity[o2m] still not loaded must be a leaf which didn't have any children; go ahead and mark it as loaded
     for (const entity of [...parents, ...entities]) {
       if (!isLoadedCollection(entity[o2m.fieldName]) && !isLoadedOneToOneReference(entity[o2m.fieldName])) {
-        api.setPreloadedRelation(entity.id, o2m.fieldName, []);
+        api.setPreloadedRelation(entity, o2m.fieldName, []);
         entity[o2m.fieldName].preload();
       }
     }

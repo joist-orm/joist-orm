@@ -1,31 +1,25 @@
+import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type OneToOneField, getMetadata } from "src/EntityMetadata.ts";
-import { getStoredField } from "src/fields.ts";
-import {
-  type ParsedFindQuery,
-  addTablePerClassJoinsAndClassTag,
-  assertIdsAreTagged,
-  deTagIds,
-  maybeResolveReferenceToId,
-} from "src/index.ts";
+import { type DbId, type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/index.ts";
 import { type OneToOneReferenceImpl } from "src/relations/OneToOneReference.ts";
-import { abbreviation, groupBy } from "src/utils.ts";
+import { abbreviation } from "src/utils.ts";
 
 export const oneToOneLoadOperation = "o2o-load";
 
 export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
   em: EntityManager,
   reference: OneToOneReferenceImpl<T, U>,
-): BatchLoader<string> {
+): BatchLoader<Entity> {
   const meta = getMetadata(reference.entity);
   const batchKey = `${meta.tableName}-${reference.fieldName}`;
-  return em.getBatchLoader(oneToOneLoadOperation, batchKey, async (_keys) => {
+  return em.getBatchLoader(oneToOneLoadOperation, batchKey, async (parents) => {
     const { otherMeta, otherFieldName } = reference;
 
-    assertIdsAreTagged(_keys);
-    const keys = deTagIds(meta, _keys);
+    const keys = new Array<DbId>(parents.length);
+    for (let i = 0; i < parents.length; i++) keys[i] = getDbId(parents[i])!;
 
     const alias = abbreviation(otherMeta.tableName);
     const o2o = meta.allFields[reference.fieldName] as OneToOneField;
@@ -51,17 +45,20 @@ export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
     addTablePerClassJoinsAndClassTag(query, otherMeta, alias, true);
 
     const rowData = await em["executeFindRowData"](otherMeta, oneToOneLoadOperation, query, {});
-    const entities = em["hydrateAndFinalize"](otherMeta.cstr, rowData);
+    const children = em["hydrateAndFinalize"](otherMeta.cstr, rowData);
 
-    const entitiesByOtherId = groupBy(entities, (entity) => {
-      const ownerId = maybeResolveReferenceToId(getStoredField(entity, otherFieldName));
-      return ownerId ?? "dummyNoLongerOwned";
-    });
+    const isPoly = other.kind === "poly";
+    const childByOwnerId = new Map<DbId, U>();
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      const ownerDbId = getForeignKeyDbId(child, meta, otherFieldName, o2o.otherColumnName, isPoly);
+      if (ownerDbId !== undefined) childByOwnerId.set(ownerDbId, child);
+    }
 
     const api = getEmInternalApi(em);
-    for (const key of _keys) {
-      const found = entitiesByOtherId.get(key);
-      api.setPreloadedRelation(key, reference.fieldName as string, found ? [found[0]] : []);
+    for (let i = 0; i < parents.length; i++) {
+      const found = childByOwnerId.get(keys[i]);
+      api.setPreloadedRelation(parents[i], reference.fieldName as string, found ? [found] : []);
     }
   });
 }

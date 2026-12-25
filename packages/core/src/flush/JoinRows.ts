@@ -1,3 +1,4 @@
+import { getDbId } from "src/BaseEntity.ts";
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import {
@@ -9,7 +10,7 @@ import {
 } from "src/EntityMetadata.ts";
 import type { EnumMetadata } from "src/EnumMetadata.ts";
 import type { JoinRowTodo } from "src/flush/Todo.ts";
-import { keyToNumber, keyToTaggedId } from "src/keys.ts";
+import { type DbId, normalizeDbId } from "src/keys.ts";
 import type { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
 import { remove } from "src/utils.ts";
 
@@ -198,47 +199,39 @@ export class JoinRows {
   }
 
   /** Look up/create our internal JoinRow psuedo-entities for the db rows. */
-  async loadRows(tuples: [string, string][], dbRows: any[]): Promise<void> {
+  async loadRows(tuples: [string, Entity][], dbRows: any[]): Promise<void> {
     const { em } = this.m2m.entity;
     const api = getEmInternalApi(em);
     const { columnName: column1, otherColumnName: column2, meta: meta1, otherMeta: meta2, otherEnum } = this.m2m;
 
-    const oneIds: string[] = [];
-    // Tagged ids for an entity other-side, or raw enum ids for an enum other-side.
-    const twoVals: JoinColumnValue[] = [];
-    for (const dbRow of dbRows) {
-      oneIds.push(keyToTaggedId(meta1, dbRow[column1])!);
-      twoVals.push(
-        otherEnum ? (dbRow[column2] as number) : (api.getEntity(keyToTaggedId(meta2!, dbRow[column2])!) as any),
-      );
+    const oneIds = new Array<DbId>(dbRows.length);
+    const twoIds = otherEnum ? undefined : new Array<DbId>(dbRows.length);
+    for (let i = 0; i < dbRows.length; i++) {
+      const dbRow = dbRows[i];
+      oneIds[i] = normalizeDbId(meta1, dbRow[column1])!;
+      if (twoIds) twoIds[i] = normalizeDbId(meta2!, dbRow[column2])!;
     }
 
     // Make sure we have entities in memory for all the joined-to tables. The enum side has no
-    // entities to load; the entity sides do (and `twoVals` is re-resolved to entities below).
+    // entities to load; the entity sides do.
     await Promise.all([
-      api.loadAll(meta1.cstr, oneIds),
-      otherEnum
-        ? Promise.resolve([])
-        : api.loadAll(
-            meta2!.cstr,
-            dbRows.map((dbRow) => keyToTaggedId(meta2!, dbRow[column2])!),
-          ),
+      api.loadAllByDbId(meta1.cstr, oneIds),
+      otherEnum ? Promise.resolve([]) : api.loadAllByDbId(meta2!.cstr, twoIds!),
     ]);
 
     // If we're doing an em.refresh or reload, we need to watch for rows that are no longer here.
     // For both entity and enum collections, only check persisted rows because pending additions
     // won't show up in the database until we flush.
     const existingRows = new Set<JoinRow>();
-    for (const [columnName, id] of tuples) {
-      const others = this.index.getOthers(columnName, api.getEntity(id)!);
+    for (const [columnName, entity] of tuples) {
+      const others = this.index.getOthers(columnName, entity);
       for (const row of others) if (row.persisted) existingRows.add(row);
     }
 
-    let i = 0;
-    for (const dbRow of dbRows) {
-      const e1 = api.getEntity(oneIds[i])!;
-      const e2 = otherEnum ? (dbRow[column2] as number) : api.getEntity(keyToTaggedId(meta2!, dbRow[column2])!)!;
-      i++;
+    for (let i = 0; i < dbRows.length; i++) {
+      const dbRow = dbRows[i];
+      const e1 = api.getEntityByDbId(meta1, oneIds[i])!;
+      const e2 = otherEnum ? (dbRow[column2] as number) : api.getEntityByDbId(meta2!, twoIds![i])!;
       let row = this.index.get(this.m2m, e1, e2);
       if (!row) {
         row = {
@@ -331,12 +324,11 @@ export class JoinRows {
     return this.rows.some(({ op }) => op === JoinRowOperation.Pending || op === JoinRowOperation.Flushed);
   }
 
-  /** The db int value for `row`'s `columnName`: an entity's id, or (for enums) the enum's id itself. */
+  /** Returns the `DbId` for `row`'s `columnName`: an entity's `DbId`, or the enum's numeric ID. */
   #dbValue(row: JoinRow, columnName: string): number {
     const value = row.columns[columnName];
     if (typeof value === "number") return value;
-    const meta = columnName === this.m2m.columnName ? this.m2m.meta : this.m2m.otherMeta!;
-    return keyToNumber(meta, value.idTagged)!;
+    return getDbId(value)! as number;
   }
 
   /**
@@ -467,10 +459,9 @@ class ManyToManyIndex {
       // The other side is an enum, so its column value is already its numeric id.
       return rows.sort((a, b) => (a.columns[otherColumn] as number) - (b.columns[otherColumn] as number));
     }
-    const otherMeta = columnName === this.m2m.columnName ? this.m2m.otherMeta! : this.m2m.meta;
     const key = (r: JoinRow) => {
       const other = r.columns[otherColumn] as Entity;
-      return other.isNewEntity ? Infinity : keyToNumber(otherMeta, other.id)!;
+      return other.isNewEntity ? Infinity : (getDbId(other)! as number);
     };
     return rows.sort((a, b) => key(a) - key(b));
   }

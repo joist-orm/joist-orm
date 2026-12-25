@@ -2,7 +2,7 @@ import { getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
-import { keyToNumber, tagId } from "src/keys.ts";
+import { type DbId, normalizeDbId } from "src/keys.ts";
 import { buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
@@ -12,19 +12,54 @@ import { abbreviation } from "src/utils.ts";
 export const loadOperation = "load";
 
 /**
+ * Either a bare `DbId` (the common zero-allocation case) or a batch of `DbId`s paired with a
+ * `LoadHint` when the join preloader needs to inject lateral joins into the SELECT.
+ */
+export type LoadBatchKey = DbId | { dbIds: readonly DbId[]; hint: LoadHint<any> };
+
+/**
  * Batches em.load-style fetches, writing to identity map (via hydrate) instead of returning values.
  * After the batch resolves, callers retrieve their entity from the internal identity map.
  *
- * Accepts tuples of `{ taggedId, hint }` so the preloader can inject join-based
- * preloading into the same SELECT that fetches the entities.
+ * Callers pass bare `DbId`s unless both a `LoadHint` and a preloader are active, avoiding per-ID
+ * wrapper objects on the common path.
  */
 export function loadBatchLoader(
   em: EntityManager,
   meta: EntityMetadata,
   overwriteExisting: boolean = false,
-): BatchLoader<{ taggedId: string; hint: LoadHint<any> | undefined }> {
+): BatchLoader<LoadBatchKey> {
   return em.getBatchLoader(loadOperation, `${meta.type}-${overwriteExisting}`, async (loads) => {
-    const keys = loads.map((l) => keyToNumber(meta, l.taggedId));
+    let hasHinted = false;
+    for (let i = 0; i < loads.length; i++) {
+      if (typeof loads[i] === "object") {
+        hasHinted = true;
+        break;
+      }
+    }
+
+    let keys: DbId[];
+    let hintedLoads: { entities: readonly DbId[]; hint: LoadHint<any> | undefined }[] | undefined;
+    if (!hasHinted) {
+      keys = loads as DbId[];
+    } else {
+      keys = [];
+      hintedLoads = [];
+      let hasUnhinted = false;
+      for (let i = 0; i < loads.length; i++) {
+        const load = loads[i];
+        if (typeof load === "object") {
+          for (let j = 0; j < load.dbIds.length; j++) keys.push(load.dbIds[j]);
+          hintedLoads.push({ entities: load.dbIds, hint: load.hint });
+        } else {
+          hasUnhinted = true;
+          keys.push(load);
+        }
+      }
+      // Include unhinted batch IDs in `root.entities` so `JsonAggregatePreloader` knows the hint only covers a subset.
+      if (hasUnhinted) hintedLoads.push({ entities: keys, hint: undefined });
+    }
+
     const alias = abbreviation(meta.tableName);
     const query = {
       selects: meta.hasLazyColumns ? lazyExcludedSelects(meta, alias) : [`"${alias}".*`],
@@ -37,24 +72,23 @@ export function loadBatchLoader(
       orderBys: [{ alias, column: "id", order: "ASC" }],
     } satisfies ParsedFindQuery;
     addTablePerClassJoinsAndClassTag(query, meta, alias, true);
-    // Inject preloading joins into the query if enabled
+    // Inject preloading joins into the query if enabled and at least one caller supplied a hint
     const api = getEmInternalApi(em);
     const { preloader } = api;
     const preloadHydrator =
-      preloader &&
-      preloader.addPreloading(meta, buildHintTree(loads.map((l) => ({ entities: [l.taggedId], hint: l.hint }))), query);
+      preloader && hintedLoads ? preloader.addPreloading(meta, buildHintTree(hintedLoads), query) : undefined;
     const rowData = await em["executeFindRowData"](meta, loadOperation, query, {});
     em["hydrateAndFinalize"](meta.cstr, rowData, {
       overwriteExisting,
       sidecars: (entities) => {
         preloadHydrator && preloadHydrator(rowData, entities);
         // If we're missing any requested rows, mark any requested-but-not-found entities as deleted
-        if (rowData.rowCount !== loads.length) {
-          const foundIds = new Set<string>();
-          for (let i = 0; i < rowData.rowCount; i++) foundIds.add(tagId(meta, rowData.get(i, "id")));
-          for (const load of loads) {
-            if (!foundIds.has(load.taggedId)) {
-              const existingEntity = api.getEntity(load.taggedId);
+        if (rowData.rowCount !== keys.length) {
+          const foundIds = new Set<DbId>();
+          for (let i = 0; i < rowData.rowCount; i++) foundIds.add(normalizeDbId(meta, rowData.get(i, "id"))!);
+          for (const dbId of keys) {
+            if (!foundIds.has(dbId)) {
+              const existingEntity = api.getEntityByDbId(meta, dbId);
               if (existingEntity) {
                 getInstanceData(existingEntity).markDeletedBecauseNotFound();
               }

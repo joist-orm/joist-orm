@@ -1,3 +1,4 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { getConstructorFromTaggedId } from "src/configure.ts";
 import type { InsertFixup } from "src/drivers/EntityWriter.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
@@ -10,10 +11,10 @@ import {
   getBaseMeta,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { maybeResolveReferenceToId } from "src/keys.ts";
+import { keyToTaggedId, maybeResolveReferenceToId, toDbId } from "src/keys.ts";
 import type { RowData } from "src/RowData.ts";
 import type { Column } from "src/serde/columns.ts";
-import { KeySerde, type TimestampCodec } from "src/serde/serde.ts";
+import { type TimestampCodec } from "src/serde/serde.ts";
 import { groupBy } from "src/utils.ts";
 
 export function hasSerde(field: Field): field is SerdeField {
@@ -99,8 +100,6 @@ export class FieldColumn {
   /** Defers FK writes whose new target must be inserted after this entity. */
   dbValue(data: any, entity: Entity, tableName: string, fixups: InsertFixup[] | undefined): any {
     const value = data[this.fieldName];
-    // Primary keys are already stored in `__values["id"]` as raw `DbId`s; avoid re-parsing text keys as tagged IDs.
-    if (this.fieldName === "id" && this.column.codec instanceof KeySerde) return value;
     if (
       this.column.idMetadata &&
       fixups &&
@@ -110,7 +109,7 @@ export class FieldColumn {
       getMetadata(entity).nonDeferredFkOrder &&
       getMetadata(value).nonDeferredFkOrder! >= getMetadata(entity).nonDeferredFkOrder!
     ) {
-      fixups.push({ entity, tableName, column: this, value: this.mapToDbValue(maybeResolveReferenceToId(value)) });
+      fixups.push({ entity, tableName, column: this, value: getDbId(value) });
       return null;
     }
     return this.mapToDbValue(value);
@@ -118,7 +117,6 @@ export class FieldColumn {
 
   /** Reconstruct the driver's row representation, which can differ from write bindings for Date and JSON. */
   rowValue(data: any): any {
-    if (this.fieldName === "id" && this.column.codec instanceof KeySerde) return data[this.fieldName];
     return this.column.codec.mapToRow(data[this.fieldName]);
   }
 }
@@ -128,11 +126,7 @@ export class SimpleFieldSerde extends FieldColumn implements FieldSerde {
   readonly columns: FieldColumn[] = [this];
   /** Decode this field's physical column without changing entity data. */
   fromRow(rowData: RowData, rowIndex: number): unknown {
-    const raw = rowData.get(rowIndex, this.column.columnName);
-    if (this.fieldName === "id" && this.column.codec instanceof KeySerde) {
-      return this.column.codec.mapFromDbRaw(raw);
-    }
-    return this.column.mapFromDb(raw);
+    return this.column.mapFromDb(rowData.get(rowIndex, this.column.columnName));
   }
   mapFromNow(now: Date): unknown {
     return (this.column.codec as TimestampCodec<unknown>).mapFromNow(now);
@@ -148,17 +142,16 @@ export class PolymorphicKeySerde implements FieldSerde {
   ) {
     this.columns = components.map((component) => new PolymorphicFieldColumn(fieldName, component, components));
   }
-  /** Select the first truthy component whose decoded ID is not nullish. */
+  /** Select the first truthy component and tag its ID so the single field slot carries its target entity type. */
   fromRow(rowData: RowData, rowIndex: number): unknown {
-    let decoded: unknown;
     for (const column of this.columns) {
       const value = rowData.get(rowIndex, column.columnName);
       if (value) {
-        decoded = column.mapFromDb(value);
-        if (decoded != null) return decoded;
+        const decoded = keyToTaggedId(column.otherMetadata(), value);
+        if (decoded !== undefined) return decoded;
       }
     }
-    return decoded;
+    return undefined;
   }
 }
 
@@ -209,8 +202,11 @@ class PolymorphicFieldColumn extends FieldColumn {
 
   /** Preserve exact subtype selection when multiple components share a base type. */
   mapToDbValue(value: unknown): unknown {
-    const id = maybeResolveReferenceToId(value as Parameters<typeof maybeResolveReferenceToId>[0]);
-    const cstr = isEntity(value) ? getMetadata(value).cstr : id ? getConstructorFromTaggedId(id) : undefined;
+    const valueIsEntity = isEntity(value);
+    const id = valueIsEntity
+      ? undefined
+      : maybeResolveReferenceToId(value as Parameters<typeof maybeResolveReferenceToId>[0]);
+    const cstr = valueIsEntity ? getMetadata(value).cstr : id ? getConstructorFromTaggedId(id) : undefined;
     // If our poly has multiple components from the same base type, i.e.
     // `parent_small_publisher_id` and `parent_large_publisher_id`, then we
     // need slightly different logic...
@@ -226,7 +222,7 @@ class PolymorphicFieldColumn extends FieldColumn {
       : cstr === otherMeta.cstr ||
         cstr === getBaseMeta(otherMeta).cstr ||
         otherMeta.subTypes.some((subTypeMeta) => cstr === subTypeMeta.cstr);
-    return applies ? this.column.mapToDbValue(id) : undefined;
+    return applies ? (valueIsEntity ? getDbId(value) : toDbId(otherMeta, id)) : undefined;
   }
   // Polymorphic writes historically do not schedule non-deferred FK fixups.
   dbValue(data: any): any {

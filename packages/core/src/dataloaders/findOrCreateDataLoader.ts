@@ -1,10 +1,13 @@
 import type DataLoader from "dataloader";
+import { getDbId } from "src/BaseEntity.ts";
 import { whereFilterHash } from "src/dataloaders/prepareFind.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager, TooManyError, sameEntity } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 import { equalArrays, normalizeFieldId } from "src/fields.ts";
-import { type ManyToOneReference, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
+import { toFilterDbKey } from "src/IndexManager.ts";
+import { sameEntityOrDbId } from "src/keys.ts";
+import { type ManyToOneReferenceImpl, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
 import { newWhereEqual, resurrectIfSoftDeleted } from "src/resurrection.ts";
 import type { OptsOf } from "src/typeMap.ts";
 import { cleanStringValue, fail } from "src/utils.ts";
@@ -121,7 +124,7 @@ export function entityMatches<T extends Entity>(entity: T, opts: Partial<OptsOf<
     const fn = fieldName as keyof T & keyof OptsOf<T>;
     switch (field.kind) {
       case "primaryKey":
-        return entity[fn] === normalizeFieldId(field, value);
+        return getDbId(entity) === toFilterDbKey(field, meta, value);
       case "enum":
         return entity[fn] === value;
       case "primitive":
@@ -134,9 +137,13 @@ export function entityMatches<T extends Entity>(entity: T, opts: Partial<OptsOf<
         } else {
           return entity[fn] === value;
         }
-      case "m2o":
-      case "poly":
-        const relation = entity[fn] as ManyToOneReference<T, any, any> | PolymorphicReference<T, any, any>;
+      case "m2o": {
+        const relation = entity[fn] as ManyToOneReferenceImpl<T, any, any>;
+        const current = relation.isLoaded ? relation.get : relation.idDbMaybe;
+        return sameEntityOrDbId(current, toFilterDbKey(field, meta, value));
+      }
+      case "poly": {
+        const relation = entity[fn] as PolymorphicReference<T, any, any>;
         if (isLoadedReference(relation)) {
           // Prefer using `.get` because it will handle new/id-less entities
           return sameEntity(relation.get, value as any);
@@ -147,6 +154,7 @@ export function entityMatches<T extends Entity>(entity: T, opts: Partial<OptsOf<
           // Relation is not set, match if value is null-ish (null or undefined)
           return value === undefined || value === null;
         }
+      }
       default:
         throw new Error(`Unsupported field ${fieldName}`);
     }

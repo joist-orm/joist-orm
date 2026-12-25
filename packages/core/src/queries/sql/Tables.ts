@@ -18,7 +18,7 @@ import {
   getBaseSelfAndSubMetas,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { maybeResolveReferenceToId, taggedIdPrefix, toIdOf } from "src/keys.ts";
+import { type DbId, dbIdToIdOf, maybeResolveReferenceToId, taggedIdPrefix } from "src/keys.ts";
 import type { SqlCondition } from "src/queries/conditions.ts";
 import type { ParsedValueFilter } from "src/queries/parsedConditions.ts";
 import { skipCondition } from "src/queries/skipCondition.ts";
@@ -590,11 +590,11 @@ class TableColumn extends BaseExpr {
     return columnSql(alias, this.column.columnName);
   }
 
-  /** Decodes result-set values with public PK/FK ids, while hydration keeps internal tagged ids. */
+  /** Decodes result-set values to public PK/FK IDs, while entity storage keeps `DbId`s. */
   decode(value: unknown): unknown {
     if (value === null || value === undefined) return value;
     const idMeta = this.idMetadata;
-    if (idMeta) return toIdOf(idMeta, this.column.mapFromDb(value) as TaggedId | undefined);
+    if (idMeta) return dbIdToIdOf(idMeta, this.column.mapFromDb(value) as DbId | undefined);
     return this.column.mapFromDb(value);
   }
 

@@ -1,6 +1,8 @@
 import ansis from "ansis";
 import { getFuzzyCallerName } from "src/config.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
+import { getMetadata } from "src/EntityMetadata.ts";
+import { keyToTaggedId } from "src/keys.ts";
 
 const { gray, green, yellow, blue, red } = ansis;
 export type WriteFn = (line: string) => void;
@@ -42,11 +44,19 @@ export class FieldLogger {
   logSet(entity: Entity, fieldName: string, value: unknown): void {
     const log = this.shouldLog(entity, fieldName);
     if (!log) return;
-    const color = this.getColor(value);
+    // Joist stores PK and m2o values as `DbId`s, so format them as tagged strings for readable logs.
+    let displayValue = value;
+    if (value !== undefined && !isEntity(value)) {
+      const meta = getMetadata(entity);
+      const field = meta.allFields[fieldName];
+      if (field?.kind === "primaryKey") displayValue = keyToTaggedId(meta, value as string | number);
+      else if (field?.kind === "m2o") displayValue = keyToTaggedId(field.otherMetadata(), value as string | number);
+    }
+    const color = this.getColor(displayValue);
     this.log(
       green.bold(`${entity.toTaggedString()}`) + yellow(`.${fieldName}`),
       gray(`=`),
-      color(`${value}`),
+      color(`${displayValue}`),
       // We don't know if we'll be called from getField or M2O.set+getField, i.e. how many stack frames to skip
       // to really get "the caller's location", so use `getFuzzyCallerName` instead of `getCallerName`.
       gray(`at ${getFuzzyCallerName()}`),

@@ -65,8 +65,12 @@ export function getForeignKeyDbId(
       if (isPoly && getBaseMeta(getMetadata(stored)) !== getBaseMeta(targetMeta)) return undefined;
       return getDbId(stored);
     }
-    if (isPoly && (typeof stored !== "string" || !isTaggedId(targetMeta, stored))) return undefined;
-    return toDbId(targetMeta, stored as string | number);
+    if (isPoly) {
+      // Polymorphic fields keep tagged IDs in `data`, so verify the tag matches `targetMeta`'s root type before parsing.
+      if (typeof stored !== "string" || !isTaggedId(targetMeta, stored)) return undefined;
+      return toDbId(targetMeta, stored);
+    }
+    return stored as DbId;
   }
   if (instanceData.isNewEntity) return undefined;
   return normalizeDbId(targetMeta, instanceData.getColumn(columnName));

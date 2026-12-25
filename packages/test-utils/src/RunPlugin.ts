@@ -26,6 +26,7 @@ import {
   getMetadata,
   getRelations,
   isEntity,
+  toDbId,
 } from "joist-core";
 
 /*
@@ -142,7 +143,12 @@ export class RunPlugin extends Plugin {
             preloadReference(em, r.fieldName, oldEntity, other);
             if (other) maybePreloadOtherSide(em, r.fieldName, oldEntity, other);
             const originalId = (newEntity as any).changes[r.fieldName].originalValue;
-            const originalOther = originalId ? api.getEntity(originalId) : undefined;
+            const originalOther =
+              originalId !== undefined
+                ? r instanceof PolymorphicReferenceImpl
+                  ? api.getEntity(originalId)
+                  : api.getEntityByDbId(r.otherMeta, toDbId(r.otherMeta, originalId)!)
+                : undefined;
             if (originalOther) maybePreloadOtherSide(em, r.fieldName, oldEntity, originalOther, true);
           });
       });
@@ -154,9 +160,14 @@ export class RunPlugin extends Plugin {
           // entity used to belong to in the old em so we can remove it.  So just grab the other id directly from the
           // old entity's data and then preload its other side relation.
           const entityOrId = getInstanceData(oldEntity).data[r.fieldName];
-          const originalOther = entityOrId
-            ? api.getEntity(isEntity(entityOrId) ? entityOrId.idTagged : entityOrId)
-            : undefined;
+          const originalOther =
+            entityOrId !== undefined
+              ? isEntity(entityOrId)
+                ? entityOrId
+                : r instanceof PolymorphicReferenceImpl
+                  ? api.getEntity(entityOrId)
+                  : api.getEntityByDbId(r.otherMeta, entityOrId)
+              : undefined;
           if (originalOther) maybePreloadOtherSide(em, r.fieldName, oldEntity, originalOther, true);
         });
       });
@@ -272,7 +283,7 @@ function preloadReference(em: EntityManager, fieldName: string, entity: Entity, 
   const reference = (entity as any)[fieldName] as ConcreteReference;
   (reference as any).unload();
   const { data } = getInstanceData(entity);
-  data[fieldName] = other?.idTagged;
+  data[fieldName] = reference instanceof PolymorphicReferenceImpl ? other?.idTagged : other?.idDbMaybe;
   if (!entity.isDeletedEntity) reference.preload();
 }
 

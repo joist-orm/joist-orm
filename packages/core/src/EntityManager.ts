@@ -61,11 +61,13 @@ import {
   type GraphQLFilterWithAlias,
   type InstanceData,
   type Lens,
+  type ManyToOneField,
   NoIdError,
   OneToManyCollection,
   type ParsedFindQuery,
   type PartialOrNull,
   type Plugin,
+  type PolymorphicField,
   PolymorphicReferenceImpl,
   ReactionLogger,
   type ReactiveHint,
@@ -96,6 +98,7 @@ import {
   normalizeDbId,
   normalizeTaggedId,
   optimizeCollectionJoins,
+  sameEntityOrDbId,
   setOpts,
   splitFindOptions,
   tagId,
@@ -170,6 +173,8 @@ import {
   getOrSet,
   groupBy,
   hasAnyKey,
+  maybeAdd,
+  maybeRemove,
   partition,
   toArray,
 } from "src/utils.ts";
@@ -376,7 +381,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   #hasRunPreWriteValidation = false;
   // Set while regular (pre-flush) validation rules run, so `em.find*` can fail fast (see #assertFindAllowed)
   #findRestricted: boolean = false;
-  readonly #pendingPercolate: Map<string, Map<string, { adds: Entity[]; removes: Entity[] }>> = new Map();
+  readonly #pendingPercolate = new PendingPercolateMap();
   // The outer key is a field name and the inner key is the owning entity, i.e. `books` -> `a1` -> `[b1, b2]`.
   // An EntityManager may load thousands of authors but only a few relations, so this order creates fewer inner maps.
   #preloadedRelations: Map<string, Map<EntityW, unknown[]>> = new Map();
@@ -1234,6 +1239,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // 2. Clone each found entity
     const deferredRelations: [Entity, string, Entity][] = [];
+    const deferredUnloadedM2os: [Entity, string, DbId][] = [];
     const overrideMap = new WeakMap<Entity, object>();
     const clones = [...todo].map((entity) => {
       const skip = skipMap.get(entity) ?? [];
@@ -1269,21 +1275,22 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               case "poly": {
                 if (f.kind === "m2o" && f.derived) return undefined;
                 const existingIdOrEntity = getField(entity, f.fieldName);
-                const target =
-                  // Check undefined b/c an unset m2o has no id to look up, and `IdentityMap.get` requires a string
-                  (
-                    isEntity(existingIdOrEntity) || existingIdOrEntity === undefined
-                      ? existingIdOrEntity
-                      : this.#getEntity(existingIdOrEntity)
-                  ) as Entity | undefined;
+                const target = this.#resolveStoredEntity(f, existingIdOrEntity);
                 // Defer relations within the cloned subgraph because setting a clone field before remapping can update
                 // its other side, and that update is not fixed up later. Even for o2m collections that are fixed up,
                 // briefly attaching a cloned child to its source parent would queue reactions on the source parent.
                 if (target && todo.has(target)) {
                   deferredRelations.push([entity, f.fieldName, target]);
                   return [f.fieldName, undefined];
-                } else {
+                } else if (target !== undefined) {
+                  return [f.fieldName, target];
+                } else if (f.kind === "poly" || existingIdOrEntity === undefined) {
                   return [f.fieldName, existingIdOrEntity];
+                } else {
+                  // Copy unloaded m2o `DbId`s with `setFromDbId` after `create`. Passing raw strings into `create`
+                  // would parse them as public IDs and reject an untagged `text` PK that contains `:`.
+                  deferredUnloadedM2os.push([entity, f.fieldName, existingIdOrEntity]);
+                  return [f.fieldName, undefined];
                 }
               }
               case "primaryKey":
@@ -1311,6 +1318,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // 3. Now mutate the m2o relations. We focus on only m2o's because they "own" the field/column,
     // and will drive percolation to keep the other-side o2m & o2o updated.
     clones.forEach(([original, clone]) => {
+      const meta = getMetadata(clone);
       getRelationEntries(clone).forEach(([fieldName, value]) => {
         // Overridden references already have their final values and do not need fixup.
         if (Object.hasOwn(overrideMap.get(original)!, fieldName)) return;
@@ -1321,12 +1329,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         ) {
           // What's the existing entity? Have we cloned it?
           const existingIdOrEntity = getField(clone, fieldName);
-          // Use O(1) lookup via #entitiesById Map instead of O(N) .find() scan
-          const existing =
-            // Check undefined b/c an unset m2o has no id to look up, and `IdentityMap.get` requires a string
-            isEntity(existingIdOrEntity) || existingIdOrEntity === undefined
-              ? existingIdOrEntity
-              : this.#getEntity(existingIdOrEntity);
+          const existing = this.#resolveStoredEntity(
+            meta.allFields[fieldName] as ManyToOneField | PolymorphicField,
+            existingIdOrEntity,
+          );
           // If we didn't find a loaded entity for this value, assume that it a) itself is not being cloned,
           // and b) we don't need to bother telling it about the newly cloned entity
           if (existing) {
@@ -1339,6 +1345,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     deferredRelations.forEach(([source, fieldName, target]) => {
       const clone = entityToClone.get(source)!;
       ((clone as any)[fieldName] as any).set(entityToClone.get(target)!);
+    });
+
+    deferredUnloadedM2os.forEach(([source, fieldName, dbId]) => {
+      const clone = entityToClone.get(source)!;
+      ((clone as any)[fieldName] as ManyToOneReferenceImpl<any, any, any>).setFromDbId(dbId);
     });
 
     if (postClone) {
@@ -2649,6 +2660,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     return this.#entitiesById.get(id) as T | undefined;
   }
 
+  /** Resolves a stored m2o (`DbId`) or poly (`TaggedId`) field value to its loaded entity, or `undefined`. */
+  #resolveStoredEntity(field: ManyToOneField | PolymorphicField, value: unknown): Entity | undefined {
+    if (value === undefined || isEntity(value)) return value as Entity | undefined;
+    return field.kind === "poly"
+      ? this.#entitiesById.get(value as string)
+      : this.#entitiesById.getByDbId(field.otherMetadata(), value as DbId);
+  }
+
   /**
    * Takes a result `row` from a custom query and maps the db values into a new-or-existing domain object for that row.
    *
@@ -3678,6 +3697,77 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   };
 }
 
+/** Pending additions and removals for one unloaded owner's collection. */
+export type PendingPercolateEntry = { adds: Entity[]; removes: Entity[] };
+
+/**
+ * Maps a root type and `DbId` to uncommitted m2o changes for a target not yet in the EntityManager.
+ *
+ * I.e. when `b1.author.id = "a:2"` runs before `a2` loads, `a2.books` picks up `b1` once `a2` loads.
+ */
+export class PendingPercolateMap {
+  /** Per-root-type maps indexed by `EntityMetadata.rootTypeIndex`. */
+  readonly #byType: (Map<DbId, Map<string, PendingPercolateEntry>> | undefined)[] = [];
+  // Tracks active entries so `get` and `take` return immediately in the common empty case.
+  #size = 0;
+
+  get(entity: Entity, fieldName: string): PendingPercolateEntry | undefined {
+    if (this.#size === 0) return undefined;
+    const dbId = getDbId(entity);
+    if (dbId === undefined) return undefined;
+    return this.#byType[getMetadata(entity).rootTypeIndex!]?.get(dbId)?.get(fieldName);
+  }
+
+  /** Returns and removes any pending percolation entry for `entity[fieldName]`. */
+  take(entity: Entity, fieldName: string): PendingPercolateEntry | undefined {
+    if (this.#size === 0) return undefined;
+    const dbId = getDbId(entity);
+    if (dbId === undefined) return undefined;
+    const byField = this.#byType[getMetadata(entity).rootTypeIndex!]?.get(dbId);
+    const pending = byField?.get(fieldName);
+    if (pending !== undefined) {
+      byField!.delete(fieldName);
+      this.#size--;
+    }
+    return pending;
+  }
+
+  /** Records a pending addition of `child` to `meta`/`dbId`'s `fieldName` collection. */
+  add(meta: EntityMetadata, dbId: DbId, fieldName: string, child: Entity): void {
+    const pending = this.#getOrCreate(meta, dbId, fieldName);
+    maybeAdd(pending.adds, child);
+    maybeRemove(pending.removes, child);
+  }
+
+  /** Records a pending removal of `child` from `meta`/`dbId`'s `fieldName` collection. */
+  remove(meta: EntityMetadata, dbId: DbId, fieldName: string, child: Entity): void {
+    const pending = this.#getOrCreate(meta, dbId, fieldName);
+    maybeAdd(pending.removes, child);
+    maybeRemove(pending.adds, child);
+  }
+
+  #getOrCreate(meta: EntityMetadata, dbId: DbId, fieldName: string): PendingPercolateEntry {
+    const idx = meta.rootTypeIndex!;
+    let byId = this.#byType[idx];
+    if (!byId) {
+      byId = new Map();
+      this.#byType[idx] = byId;
+    }
+    let byField = byId.get(dbId);
+    if (!byField) {
+      byField = new Map();
+      byId.set(dbId, byField);
+    }
+    let pending = byField.get(fieldName);
+    if (!pending) {
+      pending = { adds: [], removes: [] };
+      byField.set(fieldName, pending);
+      this.#size++;
+    }
+    return pending;
+  }
+}
+
 /** Provides an internal API to the `EntityManager`. */
 export interface EntityManagerInternalApi {
   /** Loads a relation target without filtering visibility or changing execution context. */
@@ -3715,8 +3805,8 @@ export interface EntityManagerInternalApi {
   getEntities<T extends Entity>(type: MaybeAbstractEntityConstructor<T>): readonly T[];
   joinRows: (m2m: ManyToManyLike) => JoinRows;
 
-  /** Map of taggedId -> fieldName -> pending children, i.e. when `a1.books` later loads, add/remove b1. */
-  pendingPercolate: Map<string, Map<string, { adds: Entity[]; removes: Entity[] }>>;
+  /** Pending m2o changes for unloaded targets (see `PendingPercolateMap`). */
+  pendingPercolate: PendingPercolateMap;
 
   /** List of mutated o2m collections to reset added/removed post-flush. */
   mutatedCollections: Set<OneToManyCollection<any, any>>;
@@ -3804,6 +3894,11 @@ export function sameEntity(a: Entity | string | number | undefined, b: Entity | 
     typeof bId === "string" &&
     normalizeTaggedId(aId) === normalizeTaggedId(bId)
   );
+}
+
+/** Returns whether `a` and `b` identify the same entity for `field` (`poly` uses tagged IDs; `m2o` uses `DbId`s). */
+export function sameEntityForField(field: Field, a: Entity | DbId | undefined, b: Entity | DbId | undefined): boolean {
+  return field.kind === "poly" ? sameEntity(a, b) : sameEntityOrDbId(a, b);
 }
 
 /** Compares the value `a` to `b`, with handling of new entities w/o ids assigned yet. */

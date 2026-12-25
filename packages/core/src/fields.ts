@@ -11,6 +11,7 @@ import {
   hasLegacyIds,
   maybeResolveReferenceToId,
   normalizeTaggedId,
+  sameEntityOrDbId,
 } from "src/index.ts";
 import { type InstanceData, readWordName, stateOf } from "src/InstanceData.ts";
 import { type PluginManager, hasBeforeGetField, hasCanViewEntity } from "src/PluginManager.ts";
@@ -156,7 +157,8 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   const currentValue = getFieldByIndex(entity, instanceData, fieldName, field.readIndex, true);
   const isReference = field.kind === "m2o" || field.kind === "poly";
   // An old link to the current target must not mark the relationship dirty.
-  newValue = normalizeFieldId(field, newValue);
+  // Primary keys and m2o fields already hold canonical `DbId`s; only poly fields still hold tagged strings.
+  if (field.kind === "poly") newValue = normalizeFieldId(field, newValue);
   const currentEqualsNew = fieldValueEquals(field, currentValue, newValue);
 
   // Check `config.setTransitions` tables while the change is still synchronous, before we change anything,
@@ -241,7 +243,7 @@ export function setField(entity: Entity, nameOrIndex: string | number, newValue:
   return true;
 }
 
-/** Normalize ID fields only. A book title like "a:1" must still match the literal text. */
+/** Normalize public ID fields only. A book title like "a:1" must still match the literal text. */
 export function normalizeFieldId(field: Field, value: unknown): unknown {
   if (!hasLegacyIds()) return value;
   if (typeof value === "string" && (field.kind === "m2o" || field.kind === "poly" || field.kind === "primaryKey")) {
@@ -289,8 +291,9 @@ export function resolveOriginalValue(entity: Entity, field: Field, dbValue: unkn
  * The lazy-field `notLoadedValue` symbol never equals any value, because symbols only `===` themselves.
  */
 function fieldValueEquals(field: Field, a: unknown, b: unknown): boolean {
-  // Primitive scalar sets are the common path, so avoid Date/Temporal/entity checks when both values cannot need them.
-  if (field.kind !== "m2o" && field.kind !== "poly" && isNonObjectValue(a) && isNonObjectValue(b)) return a === b;
+  if (field.kind === "m2o") return sameEntityOrDbId(a as any, b as any);
+  // Scalar sets (including unloaded poly tagged IDs) can compare with `===`, skipping Date/Temporal/entity checks.
+  if (isNonObjectValue(a) && isNonObjectValue(b)) return a === b;
   if (isJsonField(field)) return jsonValueEquals(a, b);
   return equalOrSameEntity(a, b);
 }

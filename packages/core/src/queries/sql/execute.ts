@@ -1,8 +1,9 @@
+import { getDbId } from "src/BaseEntity.ts";
 import type { DriverQueryResult } from "src/drivers/Driver.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
 import type { EntityMetadata } from "src/EntityMetadata.ts";
-import { keyToTaggedId, toTaggedId } from "src/keys.ts";
+import { normalizeDbId, toDbId } from "src/keys.ts";
 import type { SqlCondition } from "src/queries/conditions.ts";
 import { AliasAssigner } from "src/queries/sql/AliasAssigner.ts";
 import {
@@ -728,17 +729,18 @@ function assignmentToSql(target: MutationTarget, column: Column, value: unknown,
     const other = column.idMetadata();
     if (isEntity(value)) {
       if (column.columnName === "id" || !(value instanceof other.cstr)) fail(`Expected a ${other.type} reference`);
-      if (value.isNewEntity || value.idTaggedMaybe === undefined)
+      const dbId = getDbId(value);
+      if (value.isNewEntity || dbId === undefined)
         fail(`Cannot reference an unflushed ${other.type}, even with an assigned ID`);
-      value = value.idTaggedMaybe;
+      value = dbId;
     } else if (typeof value !== (other.idType === "number" ? "number" : "string")) {
       fail(`Expected a persisted ${other.type} or its ID; nested creation is not supported`);
     } else {
-      // Public untagged TEXT ids may contain delimiters or start with the entity tag.
+      // Untagged text IDs may contain delimiters or start with the entity tag, so normalize them without detagging.
       value =
         other.idType === "untagged-string"
-          ? keyToTaggedId(other, value as string)
-          : toTaggedId(other, value as string | number);
+          ? normalizeDbId(other, value as string)
+          : toDbId(other, value as string | number);
     }
   }
   if (!column.codec.mapToDbValue)

@@ -1,4 +1,4 @@
-import { type Entity } from "src/Entity.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityManager, type FindOperation, getEmInternalApi, isDefined } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 import { resetReadFields } from "src/fields.ts";
@@ -320,11 +320,12 @@ export class PluginManager implements Required<PluginMethods> {
   }
 }
 
-/** Formats `primaryKey` `DbId`s as public IDs before passing them to `beforeSetField` hooks. */
+/** Formats `primaryKey` and `m2o` `DbId`s as public IDs before passing them to `beforeSetField` hooks. */
 function formatBeforeSetValue(entity: Entity, fieldName: string, value: unknown): unknown {
-  if (value === undefined) return value;
+  if (value === undefined || isEntity(value)) return value;
   const meta = getMetadata(entity);
   const field = meta.allFields[fieldName];
   if (field?.kind === "primaryKey") return dbIdToIdOf(meta, value as DbId);
+  if (field?.kind === "m2o") return dbIdToIdOf(field.otherMetadata(), value as DbId);
   return value;
 }

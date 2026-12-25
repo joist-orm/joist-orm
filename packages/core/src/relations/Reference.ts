@@ -1,5 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, type TaggedId } from "src/EntityManager.ts";
+import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { type DbId } from "src/keys.ts";
 import {
   CustomReference,
   ManyToOneReferenceImpl,
@@ -74,4 +76,16 @@ export function isLoadedReference(
   maybeReference: any,
 ): maybeReference is Reference<any, any, any> & LoadedReference<any, any, any> {
   return isReference(maybeReference) && maybeReference.isLoaded;
+}
+
+/** A single-target reference (`ManyToOneReferenceImpl` or `ReactiveReferenceImpl`) that stores a `DbId`. */
+export interface DbIdReference {
+  readonly idDbMaybe: DbId | undefined;
+  readonly idTaggedMaybe: TaggedId | undefined;
+  readonly otherMeta: EntityMetadata;
+}
+
+/** Returns true for non-polymorphic references that store a `DbId`. */
+export function isDbIdReference(value: unknown): value is DbIdReference {
+  return value instanceof ManyToOneReferenceImpl || value instanceof ReactiveReferenceImpl;
 }

@@ -1,4 +1,5 @@
 import { getEmInternalApi } from "joist-orm";
+import { insertAuthor, insertBook } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 import {
@@ -247,5 +248,43 @@ describe("IndexManager", () => {
     const admins = em.filterEntities(AdminUser, { passwordHistory: [] });
     // Then the search matches the admin by the contents of the array
     expect(admins).toMatchEntity([admin]);
+  });
+
+  it("applies the same filterEntities matching and type checks before and after indexing", async () => {
+    // Given an author and book that share raw database id 1
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    function assertFilterChecks() {
+      // Matches m2o by tagged id
+      expect(em.filterEntities(Book, { author: "a:1" })).toMatchEntity([book]);
+      // And matches m2o by untagged id
+      expect(em.filterEntities(Book, { author: "1" as any })).toMatchEntity([book]);
+      // And rejects a wrong entity type for an m2o filter
+      expect(() => em.filterEntities(Book, { author: book as any })).toThrow("Invalid author value");
+      // And rejects a wrong tag for an m2o filter
+      expect(() => em.filterEntities(Book, { author: "b:1" as any })).toThrow(
+        "Invalid tagged id, expected tag a, got b:1",
+      );
+      // And matches primary key by tagged id
+      expect(em.filterEntities(Book, { id: "b:1" } as any)).toMatchEntity([book]);
+      // And matches primary key by untagged id
+      expect(em.filterEntities(Book, { id: "1" } as any)).toMatchEntity([book]);
+      // And rejects a wrong tag for a primary key filter
+      expect(() => em.filterEntities(Book, { id: "a:1" } as any)).toThrow("Invalid tagged id, expected tag b, got a:1");
+      // And rejects an entity instance for a primary key filter
+      expect(() => em.filterEntities(Book, { id: book as any } as any)).toThrow("Invalid id value");
+    }
+    // When running without FieldIndex
+    // Then every match and rejection rule passes
+    assertFilterChecks();
+    // When enough books for another author exist to activate FieldIndex (indexThreshold = 500)
+    const otherAuthor = newAuthor(em, { firstName: "a2" });
+    for (let i = 0; i < 500; i++) {
+      newBook(em, { title: `extra-${i}`, author: otherAuthor });
+    }
+    // Then indexed filtering passes the exact same assertions
+    assertFilterChecks();
   });
 });

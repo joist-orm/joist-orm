@@ -9,9 +9,11 @@ import {
   alias,
   aliases,
   getAliasMetadata,
+  getInstanceData,
   getMetadata,
   optimizeCollectionJoins,
   parseFindQuery,
+  sameReference,
 } from "joist-orm";
 import {
   Author,
@@ -4522,6 +4524,36 @@ describe("em.find", () => {
     const authors = await em.find(Author, { or: [{ firstName: "a1" }, { age: { gte: 65 } }] });
     // Then both matching Authors are found
     expect(authors).toMatchEntity([{ firstName: "a1" }, { firstName: "a2" }]);
+  });
+
+  it("filters by unloaded many-to-one references and compares them without formatting tagged ids", async () => {
+    // Given two authors, two books, and a comment on the first author
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    const em = newEntityManager();
+    const [b1, b2] = await em.find(Book, {}, { orderBy: { id: "ASC" } });
+    // When finding books and polymorphic comments using an unloaded m2o reference
+    const matchingBooks = await em.find(Book, { author: b1.author });
+    const matchingComments = await em.find(Comment, { parent: b1.author as any });
+    // Then both queries match the target rows and sameReference matches without loading or tagging
+    expect(matchingBooks).toMatchEntity([b1, b2]);
+    expect(matchingComments).toMatchEntity([{ text: "c1" }]);
+    expect(sameReference(b1.author, b2.author)).toBe(true);
+    expect(getInstanceData(b1).data["author"]).toBe(1);
+  });
+
+  it("rejects filtering a relation by an entity of the wrong type", async () => {
+    // Given a persisted author and book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // When we query books with a book in the author filter
+    // Then the filter rejects the mismatched entity tag
+    await expect(em.find(Book, { author: book as any })).rejects.toThrow("Invalid tagged id, expected tag a, got b:1");
   });
 });
 

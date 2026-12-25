@@ -109,6 +109,26 @@ describe("EntityManager.plugins", () => {
       b1.author.set(a2);
       expect(plugin.calls).toMatchEntity([[b1, "author", a2]]);
     });
+
+    it("passes tagged ids to beforeSetField hooks when reassigning an m2o by id", async () => {
+      // Given two authors and a book with a beforeSetField observer
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const observed: Array<[string, unknown]> = [];
+      class SpySetPlugin extends Plugin {
+        beforeSetField(_entity: any, fieldName: string, value: unknown): void {
+          observed.push([fieldName, value]);
+        }
+      }
+      const em = newEntityManager();
+      em.addPlugin(new SpySetPlugin());
+      const book = await em.load(Book, "b:1");
+      // When we reassign the book's author by id
+      book.author.id = "a:2";
+      // Then beforeSetField receives the tagged author id
+      expect(observed).toEqual([["author", "a:2"]]);
+    });
   });
 
   describe("beforeGetField", () => {
@@ -163,6 +183,32 @@ describe("EntityManager.plugins", () => {
       void b1.author.get;
       // Then the author field is observed once, independent of preloading's other reads
       expect(plugin.calls.filter((call) => call[0] === b1 && call[1] === "author")).toEqual([[b1, "author"]]);
+    });
+
+    it("re-runs beforeGetField on idTagged after a plugin invalidates permissions", async () => {
+      // Given an author loaded under a plugin that gates id reads
+      await insertAuthor({ first_name: "a1" });
+      let allowIdRead = true;
+      class GateIdPlugin extends Plugin {
+        beforeGetField(_entity: any, fieldName: string): void {
+          if (fieldName === "id" && !allowIdRead) {
+            throw new Error("id read denied");
+          }
+        }
+      }
+      const em = newEntityManager();
+      const plugin = new GateIdPlugin();
+      em.addPlugin(plugin);
+      const author = await em.load(Author, "a:1");
+      // And an initial allowed read caches the author's tagged id
+      expect(author.id).toBe("a:1");
+      expect((author as any).__taggedId).toBe("a:1");
+      // When the plugin revokes id access and invalidates permissions
+      allowIdRead = false;
+      plugin.invalidatePermissions();
+      // Then reading the cached tagged id still re-checks beforeGetField
+      expect(() => author.id).toThrow("id read denied");
+      expect(() => author.idTagged).toThrow("id read denied");
     });
   });
 

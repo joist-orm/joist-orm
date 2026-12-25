@@ -91,8 +91,6 @@ import {
   hasLegacyIds,
   isLoadedReference,
   isTaggedId,
-  keyToNumber,
-  keyToTaggedId,
   loadLens,
   mergeFindOptions,
   normalizeDbId,
@@ -103,7 +101,6 @@ import {
   splitFindOptions,
   tagId,
   toDbId,
-  toTaggedId,
 } from "src/index.ts";
 import { IndexManager } from "src/IndexManager.ts";
 import { isDeleted, stateOf } from "src/InstanceData.ts";
@@ -160,6 +157,7 @@ import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } 
 import { type LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
 import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCollection.ts";
+import { isDbIdReference } from "src/relations/Reference.ts";
 import { PojoRowData, type RowData } from "src/RowData.ts";
 import { type SimpleRule, TransitionGuardErrors } from "src/rules.ts";
 import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
@@ -2964,12 +2962,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * @param opts optional DataLoader options
    * @returns a DataLoader scoped to the `operation` + `batchKey` combination
    */
-  public getLoader<K, V>(
+  public getLoader<K, V, C = K>(
     operation: string,
     batchKey: string,
     fn: BatchLoadFn<K, V>,
-    opts?: Options<K, V>,
-  ): DataLoader<K, V> {
+    opts?: Options<K, V, C>,
+  ): DataLoader<K, V, C> {
     // If we wanted to, if not in a transaction, we could potentially do lookups against a global cache,
     // to achieve cross-request batching. Granted we'd need all DataLoaders to have caching disabled, see:
     // https://github.com/joist-orm/joist-orm/issues/629
@@ -3903,6 +3901,12 @@ export function sameEntityForField(field: Field, a: Entity | DbId | undefined, b
 
 /** Compares the value `a` to `b`, with handling of new entities w/o ids assigned yet. */
 export function sameReference<T extends Entity>(a: Reference<any, T, any>, b: Reference<any, T, any>): boolean {
+  if (isDbIdReference(a) && isDbIdReference(b)) {
+    const aVal = isLoadedReference(a) ? a.get : a.idDbMaybe;
+    const bVal = isLoadedReference(b) ? b.get : b.idDbMaybe;
+    if (aVal === undefined || bVal === undefined) return aVal === bVal;
+    return a.otherMeta.rootTypeIndex === b.otherMeta.rootTypeIndex && sameEntityOrDbId(aVal, bVal);
+  }
   return sameEntity(isLoadedReference(a) ? a.get : a.idTaggedMaybe, isLoadedReference(b) ? b.get : b.idTaggedMaybe);
 }
 

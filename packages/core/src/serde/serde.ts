@@ -3,7 +3,9 @@ import { createRequire } from "node:module";
 import { getDbId } from "src/BaseEntity.ts";
 import { isEntity } from "src/Entity.ts";
 import { isDefined } from "src/EntityManager.ts";
+import { getMetadata } from "src/EntityMetadata.ts";
 import { type DbId, keyToNumber, maybeResolveReferenceToId, normalizeDbId } from "src/keys.ts";
+import { isDbIdReference } from "src/relations/Reference.ts";
 import { getRuntimeConfig } from "src/runtimeConfig.ts";
 import { type Temporal, requireTemporal } from "src/serde/temporal.ts";
 import {
@@ -419,9 +421,20 @@ export class KeySerde implements ScalarCodec {
   }
 
   mapToDb(value: any) {
-    // Numeric IDs are already database values; entities supply their `DbId` directly.
+    // Numeric IDs are already database values; entities and single-target references supply their `DbId` directly.
     if (value === null || typeof value === "number") return value;
-    if (isEntity(value)) return getDbId(value);
+    if (isEntity(value)) {
+      if (getMetadata(value).tagName !== this.meta.tagName) {
+        throw new Error(`Invalid tagged id, expected tag ${this.meta.tagName}, got ${value.idTaggedMaybe ?? value}`);
+      }
+      return getDbId(value);
+    }
+    if (isDbIdReference(value)) {
+      if (value.otherMeta.tagName !== this.meta.tagName) {
+        throw new Error(`Invalid tagged id, expected tag ${this.meta.tagName}, got ${value.idTaggedMaybe}`);
+      }
+      return value.idDbMaybe;
+    }
     return keyToNumber(this.meta, maybeResolveReferenceToId(value));
   }
 

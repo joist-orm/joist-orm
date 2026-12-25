@@ -1,6 +1,10 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { isEntity } from "src/Entity.ts";
+import { getMetadata } from "src/EntityMetadata.ts";
+import { type DbId } from "src/keys.ts";
 import { isAlias } from "src/queries/find/Aliases.ts";
 import { isReference } from "src/relations/index.ts";
+import { isDbIdReference } from "src/relations/Reference.ts";
 import { maybeRequireTemporal } from "src/serde/temporal.ts";
 import {
   plainDateMapper,
@@ -90,7 +94,12 @@ function appendStableObject(key: string, value: object, seen: WeakSet<object>): 
     return `${key}}`;
   }
 
-  if (isEntity(value)) return `${key}e${value.toString().length}:${value.toString()};`;
+  if (isEntity(value)) {
+    const dbId = getDbId(value);
+    if (dbId !== undefined) return appendDbId(key, "E", getMetadata(value).tagName, dbId);
+    const clientId = value.$clientId!;
+    return `${key}e${clientId.length}:${clientId};`;
+  }
   const referenceKey = appendReferenceValue(key, value);
   if (referenceKey !== undefined) return referenceKey;
   const temporalValue = toTemporalDbValue(value);
@@ -106,9 +115,14 @@ function appendArrayBufferView(key: string, value: ArrayBufferView): string {
   return `${key}y${value.constructor.name.length}:${value.constructor.name}:${bytes.length}:${bytes};`;
 }
 
-/** Appends a Joist reference by its tagged id. */
+/** Appends a Joist reference by its `DbId`, or by its tagged ID for polymorphic and o2o references. */
 function appendReferenceValue(key: string, value: object): string | undefined {
   if (!isReference(value)) return undefined;
+  if (isDbIdReference(value)) {
+    const dbId = value.idDbMaybe;
+    // Unset references use `r;` so they hash identically across reference kinds.
+    return dbId === undefined ? `${key}r;` : appendDbId(key, "R", value.otherMeta.tagName, dbId);
+  }
   const id = value.idTaggedMaybe;
   return id === undefined ? `${key}r;` : `${key}r${id.length}:${id};`;
 }
@@ -133,6 +147,14 @@ function appendValueObject(key: string, value: object, seen: WeakSet<object>): s
   }
   seen.delete(value);
   return `${key}}`;
+}
+
+/** Appends an entity (`"E"`) or reference (`"R"`) `DbId`, i.e. `Ena:1;` or `Es1:a:4:uuid;`. */
+function appendDbId(key: string, prefix: "E" | "R", tag: string, dbId: DbId): string {
+  // Length-prefix string `DbId`s so `text` PKs containing `:` or `;` cannot collide across tags or values.
+  return typeof dbId === "number"
+    ? `${key}${prefix}n${tag}:${dbId};`
+    : `${key}${prefix}s${tag.length}:${tag}:${dbId.length}:${dbId};`;
 }
 
 /** Appends a Temporal value as a distinct scalar type. */

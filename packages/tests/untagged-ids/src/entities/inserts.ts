@@ -20,13 +20,19 @@ function nextId(): string {
 beforeEach(() => (_nextId = 0));
 
 // Only meant for testing Joist's internals; in real apps use factories instead.
-export async function insertAuthor(row: { first_name: string; last_name?: string | null }) {
+export async function insertAuthor(row: { first_name: string; last_name?: string | null }): Promise<string> {
+  const id = nextId();
   await knex
     .insert({
-      id: nextId(),
+      id,
       created_at: new Date(),
       updated_at: new Date(),
       ...row,
     })
     .into("authors");
+  return id;
+}
+
+export async function insertBookReview(row: { id: string; rating: number; book_id: string }): Promise<void> {
+  await knex.insert(row).into("book_reviews");
 }

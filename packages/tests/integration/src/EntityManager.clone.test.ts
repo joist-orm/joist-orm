@@ -1,6 +1,6 @@
 import { expectTypeOf } from "expect-type";
 import { type Entity, EntityManager, type MaybeAbstractEntityConstructor, Plugin } from "joist-orm";
-import { insertAuthor } from "src/entities/inserts";
+import { insertAuthor, insertBook } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 import {
@@ -728,6 +728,19 @@ describe("EntityManager.clone", () => {
     // When TypeScript checks valid and invalid callback maps
     // Then the assertions are checked without executing invalid calls
     expect(typeof cloneCallbackTypeAssertions).toBe("function");
+  });
+
+  it("clones unloaded m2o references without tagging the source entity", async () => {
+    // Given an author and a book whose author reference stays unloaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // When cloning the book while its author reference is still unloaded
+    const cloned = await em.clone(book);
+    // Then the clone inherits the author reference without tagging the original book
+    expect((book as any).__taggedId).toBeUndefined();
+    expect(cloned.author.id).toBe("a:1");
   });
 });
 

@@ -1,9 +1,10 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, appendStack, hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
 import { type EntityMetadata, type LargeOneToManyField, getMetadataForField } from "src/EntityMetadata.ts";
 import { getStoredField } from "src/fields.ts";
-import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata, normalizeTaggedId } from "src/index.ts";
+import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata, toDbId } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -33,24 +34,24 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    id = normalizeTaggedId(id) as IdOf<U>;
+    const otherId = toDbId(this.otherMeta, id);
+    if (otherId === undefined) return undefined;
     // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query
-    const localAdd = this.#locallyAdded.find((u) => u.id === id);
+    const localAdd = this.#locallyAdded.find((u) => getDbId(u) === otherId);
     if (localAdd) {
       return localAdd;
     }
-    const localRemove = this.#locallyRemoved.find((u) => u.id === id);
+    const localRemove = this.#locallyRemoved.find((u) => getDbId(u) === otherId);
     if (localRemove) {
       return undefined;
     }
-    if (this.entity.isNewEntity) {
+    const ownerId = getDbId(this.entity);
+    if (ownerId === undefined) {
       return undefined;
     }
-    // Make a cacheable tuple to look up this specific o2m row
-    const key = `id=${id},${this.#field.otherColumnName}=${this.entity.id}`;
     return oneToManyFindDataLoader(this.entity.em, this)
-      .load(key)
+      .load({ otherId, ownerId })
       .catch(function find(err) {
         throw appendStack(err, new Error());
       });
@@ -105,6 +106,10 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 
   get otherFieldName(): keyof U & string {
     return this.#field.otherFieldName as keyof U & string;
+  }
+
+  get otherColumnName(): string {
+    return this.#field.otherColumnName;
   }
 
   toString(): string {

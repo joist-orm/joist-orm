@@ -1,4 +1,5 @@
 import { isPlainObject } from "joist-utils";
+import { getDbId } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { isDefined } from "src/EntityManager.ts";
 import type { EntityMetadata } from "src/EntityMetadata.ts";
@@ -6,13 +7,14 @@ import { isAlias } from "src/queries/find/Aliases.ts";
 import type { ValueFilter } from "src/queries/find/EntityFilter.ts";
 import { isScope } from "src/queries/find/scopes.ts";
 import type { ParsedValueFilter } from "src/queries/parsedConditions.ts";
+import { type DbIdReference, isDbIdReference } from "src/relations/Reference.ts";
 import type { Column } from "src/serde/columns.ts";
 import { assertNever } from "src/utils.ts";
 
 /** An ADT version of `EntityFilter`. */
 export type ParsedEntityFilter =
-  // ParsedValueFilter is any simple match on `id`
-  | ParsedValueFilter<string | number>
+  // ParsedValueFilter is any simple match on `id` (IDs, persisted entities, or set single-target references)
+  | ParsedValueFilter<string | number | Entity | DbIdReference>
   // Otherwise we return the join/complex
   | { kind: "join"; subFilter: object };
 
@@ -41,15 +43,22 @@ export function parseEntityFilter(_meta: EntityMetadata, filter: any): ParsedEnt
   } else if (Array.isArray(filter)) {
     return {
       kind: "in",
-      value: filter.flatMap((value: string | number | Entity) => {
+      value: filter.flatMap<string | number | Entity>((value: string | number | Entity) => {
         if (!isEntity(value)) return [value];
+        // Keep persisted entities unwrapped so `KeySerde.mapToDb` reads `getDbId` without tagging.
         // If no IDs remain, `in: []` marks the condition as unable to match a database row.
-        return isNotInDb(value) ? [] : [value.idTagged];
+        return isNotInDb(value) ? [] : [value];
       }),
     };
   } else if (isEntity(filter)) {
     // We use `in: []` to mark an ID-less entity as unable to match a database row.
-    return isNotInDb(filter) ? { kind: "in", value: [] } : { kind: "eq", value: filter.idTagged };
+    return isNotInDb(filter) ? { kind: "in", value: [] } : { kind: "eq", value: filter };
+  } else if (isReferenceLike(filter)) {
+    if (isDbIdReference(filter)) {
+      return filter.idDbMaybe === undefined ? { kind: "in", value: [] } : { kind: "eq", value: filter };
+    }
+    const id = filter.idTaggedMaybe;
+    return id === undefined ? { kind: "in", value: [] } : { kind: "eq", value: id };
   } else if (typeof filter === "object") {
     // Looking for `{ firstName: "f1" }` or `{ ne: "f1" }`
     const keys = Object.keys(filter);
@@ -64,7 +73,7 @@ export function parseEntityFilter(_meta: EntityMetadata, filter: any): ParsedEnt
         return { kind: "ne", value };
       } else if (isEntity(value)) {
         // No persisted FK can equal an ID-less entity, and SQL `!=` excludes nulls, so this is `IS NOT NULL`.
-        return isNotInDb(value) ? { kind: "not-null" } : { kind: "ne", value: value.idTagged };
+        return isNotInDb(value) ? { kind: "not-null" } : { kind: "ne", value };
       } else {
         throw new Error(`Unsupported "ne" value ${value}`);
       }
@@ -79,7 +88,7 @@ export function parseEntityFilter(_meta: EntityMetadata, filter: any): ParsedEnt
       } else if (typeof value === "string" || typeof value === "number") {
         return { kind: "eq", value };
       } else if (isEntity(value)) {
-        return isNotInDb(value) ? { kind: "in", value: [] } : { kind: "eq", value: value.idTagged };
+        return isNotInDb(value) ? { kind: "in", value: [] } : { kind: "eq", value };
       } else {
         return parseValueFilter(value)[0] as any;
       }
@@ -90,7 +99,11 @@ export function parseEntityFilter(_meta: EntityMetadata, filter: any): ParsedEnt
     const subFilter = {} as any;
     for (const [key, value] of Object.entries(filter)) {
       if (isReferenceLike(value)) {
-        subFilter[key] = value.idTaggedMaybe === undefined ? [] : value.idTaggedMaybe;
+        if (isDbIdReference(value)) {
+          subFilter[key] = value.idDbMaybe === undefined ? [] : value;
+        } else {
+          subFilter[key] = value.idTaggedMaybe === undefined ? [] : value.idTaggedMaybe;
+        }
       } else {
         subFilter[key] = value;
       }
@@ -280,11 +293,11 @@ export function shouldPruneValueFilter(key: unknown, value: unknown): boolean {
 /**
  * Returns whether an entity is known not to be queryable from the database.
  *
- * We check `idTaggedMaybe` instead of `isNewEntity` because commit rules run after INSERTs while those
+ * We check `getDbId` instead of `isNewEntity` because commit rules run after INSERTs while those
  * entities still report as new until the flush completes (and yet, because they are in the database, we
  * must keep them in the query instead of ignoring them). An ID can also be assigned before INSERT, so an
  * ID-bearing entity conservatively falls through to a harmless database query.
  */
 function isNotInDb(value: Entity): boolean {
-  return value.idTaggedMaybe === undefined;
+  return getDbId(value) === undefined;
 }

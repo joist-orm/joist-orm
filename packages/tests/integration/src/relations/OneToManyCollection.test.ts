@@ -1061,4 +1061,33 @@ describe("OneToManyCollection", () => {
       expect(publisher.authors.get).toMatchEntity([second, first]);
     });
   });
+
+  it("updates unloaded o2m collections when an m2o id changes before its owners load", async () => {
+    // Given two authors and a book initially belonging to the first author
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // When we change the book's author id before either author loads
+    book.author.id = "a:2";
+    // And we load both authors with their books
+    const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"], "books");
+    // Then the first author's collection excludes the book and the second author's collection includes it
+    expect(a1.books.get).toEqual([]);
+    expect(a2.books.get).toMatchEntity([book]);
+  });
+
+  it("finds locally-added new entities with preassigned ids", async () => {
+    // Given an existing author and a new book with a preassigned id
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    const newB = newBook(em, { title: "b2", author });
+    await em.assignNewIds();
+    // When searching the unloaded collection by the preassigned id
+    const foundBook = await author.books.find(newB.id);
+    // Then the collection returns the locally-added new book from memory
+    expect(foundBook).toMatchEntity(newB);
+  });
 });

@@ -1,7 +1,9 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { fastWhereFilterHash } from "src/dataloaders/fastWhereFilterHash.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { normalizeFieldId } from "src/fields.ts";
+import { toDbId } from "src/keys.ts";
 import { type ManyToOneReference, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
 
 type FieldValue = any;
@@ -71,8 +73,14 @@ export class IndexManager {
       const index = (fieldIndexes[field.readIndex] ??= new FieldIndex(field.serde?.columns[0]?.isArray ?? false));
       if (index.indexedOffset !== entities.length) index.addNewEntities(entities, field);
       // filterEntities passes the caller's where clause directly to the index, bypassing entityMatches.
-      // Without normalization, { author: "a:1" } misses books indexed under `a1`.
-      const fieldCandidates = index.get(normalizeFieldId(field, value));
+      // Normalize primaryKey values to raw DB IDs (matching `__values["id"]`), and other IDs for legacy delimiters.
+      const lookupValue =
+        field.kind === "primaryKey"
+          ? value === undefined || value === null
+            ? undefined
+            : toDbId(meta, value as string | number)
+          : normalizeFieldId(field, value);
+      const fieldCandidates = index.get(lookupValue);
       if (!candidates) {
         candidates = fieldCandidates ?? emptySet; // This is the 1st clause
       } else {
@@ -93,7 +101,7 @@ function getFieldValue(entity: Entity, field: Field): any {
   const fn = field.fieldName as keyof Entity;
   switch (field.kind) {
     case "primaryKey":
-      return entity.idTaggedMaybe;
+      return getDbId(entity);
     case "enum":
     case "primitive":
       return (entity as any)[fn];

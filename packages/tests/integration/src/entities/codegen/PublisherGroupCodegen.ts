@@ -18,6 +18,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type LargeCollection,
   type Lens,
   type Loaded,
@@ -53,6 +54,7 @@ import {
   newPublisherGroup,
   type Publisher,
   type PublisherGroup,
+  publisherGroupMeta,
   type PublisherId,
   type SmallPublisher,
   type SmallPublisherGroup,
@@ -200,7 +202,7 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   readonly critics: LargeCollection<PublisherGroup, Critic> = hasLargeMany();
 
   get id(): PublisherGroupId {
-    return this.idMaybe || failNoIdYet("PublisherGroup");
+    return this.idMaybe ?? failNoIdYet("PublisherGroup");
   }
 
   get idMaybe(): PublisherGroupId | undefined {
@@ -212,6 +214,14 @@ export abstract class PublisherGroupCodegen extends BaseEntity<EntityManager, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(publisherGroupMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

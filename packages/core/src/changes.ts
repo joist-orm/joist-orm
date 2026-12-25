@@ -4,11 +4,13 @@ import { type IdOf } from "src/EntityManager.ts";
 import { getField, isChangeableField } from "src/fields.ts";
 import type { JoinColumnValue, JoinRows } from "src/flush/JoinRows.ts";
 import {
+  type DbId,
   type Field,
   type ManyToManyCollection,
   type OneToManyCollection,
   type RelationsOf,
   assertNever,
+  dbIdToIdOf,
   getEmInternalApi,
   getMetadata,
   isEntity,
@@ -74,6 +76,15 @@ export interface PrimitiveFieldStatus<T> extends FieldStatus<T> {
 /** Implements the primitive field status, by extend base & just adding our `kind` const. */
 class PrimitiveFieldStatusImpl<T> extends BaseFieldStatusImpl<T> implements PrimitiveFieldStatus<T> {
   kind = "field" as const;
+
+  override get originalValue(): T | undefined {
+    const value = super.originalValue;
+    // Joist stores primary keys as `DbId`s, so convert `value` back to the entity's public ID type.
+    if (this.fieldName === "id" && value !== undefined) {
+      return dbIdToIdOf(getMetadata(this.entity), value as DbId) as T;
+    }
+    return value;
+  }
 }
 
 /** Implements the m2o field status, by extend base, & adding `originalEntity`. */

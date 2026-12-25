@@ -1,7 +1,7 @@
 import { getInstanceData } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
-import { type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import {
   JsonSerde,
   SuperstructSerde,
@@ -439,9 +439,9 @@ function runFieldReadHooks(
   } catch (error) {
     const state = stateOf(entity);
     // A reentrant ID getter may have cached a conversion before the outer hook failed, so clear it.
-    // Tagged-id entity types have no `__untaggedId` field, and adding one here would give that one
-    // entity a different shape from the rest of its type.
-    if (fieldName === "id" && state.__untaggedId !== undefined) state.__untaggedId = undefined;
+    // Non-tagged entity types omit `__taggedId`. Adding the property here would give this entity
+    // a different V8 shape from the rest of its type.
+    if (fieldName === "id" && state.__taggedId !== undefined) state.__taggedId = undefined;
     throw error;
   } finally {
     endActiveRead(instanceData, index);

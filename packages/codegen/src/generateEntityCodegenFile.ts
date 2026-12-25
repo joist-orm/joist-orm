@@ -1,6 +1,6 @@
 import { camelCase, pascalCase } from "change-case";
 import pluralize from "pluralize";
-import { type Code, code, imp, joinCode } from "ts-poet";
+import { type Code, type Import, code, imp, joinCode } from "ts-poet";
 
 import { type Config } from "./config.ts";
 import { type ParsedDoc, buildJSDocBlock, generatedTag } from "./docs/index.ts";
@@ -84,6 +84,7 @@ import {
   hasRecursiveParents,
   isEntity,
   isLoaded,
+  keyToTaggedId,
   loadLens,
   mustBeSubType,
   newChangesProxy,
@@ -93,7 +94,6 @@ import {
   nowUTC,
   setField,
   setOpts,
-  toIdOf,
   toJSON,
   updatePartial,
 } from "./symbols.ts";
@@ -154,16 +154,10 @@ export function generateEntityCodegenFile(
   const contextType = config.contextType ? imp(`t:${config.contextType}`) : "{}";
   const factoryMethod = imp(`new${entity.name}@./entities.ts`);
 
-  // If we're not tagged-strings, detag on the way out of id
-  // Assigned IDs are immutable; an undefined conversion stays retryable until assignment.
-  const idMaybeCode =
-    !config.idType || config.idType === "tagged-string"
-      ? code`return this.idTaggedMaybe;`
-      : code`
-        return (this.__untaggedId ??= ${toIdOf}(${metadata}, this.idTaggedMaybe)) as ${entity.idName} | undefined;
-      `;
   const idType = getIdType(config);
   const idDbType = meta.primaryKey.columnType === "int" ? "number" : "string";
+  const idMaybeCode = generateIdMaybeBody(config, meta, entity);
+  const idTaggedMaybeCode = generateIdTaggedMaybeBody(config, readIndexes, metadata);
 
   const maybeSoftDeleteMethods = meta.deletedAt
     ? code`
@@ -356,7 +350,7 @@ export function generateEntityCodegenFile(
         })}
 
       get id(): ${entity.idName} {
-        return this.idMaybe || ${failNoIdYet}("${entityName}");
+        return this.idMaybe ?? ${failNoIdYet}("${entityName}");
       }
 
       get idMaybe(): ${entity.idName} | undefined {
@@ -368,6 +362,10 @@ export function generateEntityCodegenFile(
       }
 
       get idTaggedMaybe(): ${TaggedId} | undefined {
+        ${idTaggedMaybeCode}
+      }
+
+      get idDbMaybe(): ${idDbType} | undefined {
         return ${fieldReadExpression(readIndexes, "id")};
       }
 
@@ -1418,14 +1416,61 @@ export function getIdType(config: Config) {
   }
 }
 
+/** Generates the body of `idMaybe`, formatting `__values.id` (`DbId`) into the entity's public ID type. */
+function generateIdMaybeBody(config: Config, meta: EntityDbMetadata, entity: Entity): Code {
+  if (!config.idType || config.idType === "tagged-string") {
+    return code`return this.idTaggedMaybe;`;
+  }
+  const isInt = meta.primaryKey.columnType === "int";
+  // `number` entities coerce `bigint` strings with `Number`; `untagged-string` entities coerce `int` numbers with `String`.
+  const coerce =
+    config.idType === "number" && !isInt
+      ? "Number"
+      : config.idType === "untagged-string" && isInt
+        ? "String"
+        : undefined;
+  if (coerce) {
+    return code`const id = this.idDbMaybe; return id === undefined ? undefined : (${coerce}(id) as ${entity.idName});`;
+  }
+  return code`return this.idDbMaybe as ${entity.idName} | undefined;`;
+}
+
+/** Generates the body of `idTaggedMaybe`, caching the tagged string on tagged-string entity types. */
+function generateIdTaggedMaybeBody(config: Config, readIndexes: ReadonlyMap<string, number>, metadata: Import): Code {
+  if (!config.idType || config.idType === "tagged-string") {
+    const { word, bit } = fieldReadSlot(readIndexes, "id");
+    // Check the warm bit so `idTaggedMaybe` still runs `idDbMaybe` and its read hooks after `resetReadFields`, failed reads, or trusted reads.
+    return code`
+      if ((this.${word} & ${bit}) !== 0 && this.__taggedId !== undefined) return this.__taggedId;
+      const id = this.idDbMaybe;
+      return id === undefined ? undefined : (this.__taggedId ??= ${keyToTaggedId}(${metadata}, id)!);
+    `;
+  }
+  return code`
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : ${keyToTaggedId}(${metadata}, id);
+  `;
+}
+
 /** Generates a getter that calls getColdField only while the field is cold. */
 function fieldReadExpression(indexes: ReadonlyMap<string, number>, fieldName: string): Code {
+  const { index, word, bit } = fieldReadSlot(indexes, fieldName);
+  return code`(this.${word} & ${bit}) !== 0 ? this.__values.${fieldName} : ${getColdField}(this, "${fieldName}", ${index})`;
+}
+
+/** Returns the read index, `__readFields*` word name, and bit mask for `fieldName`. */
+function fieldReadSlot(
+  indexes: ReadonlyMap<string, number>,
+  fieldName: string,
+): { index: number; word: string; bit: number } {
   const index = fieldIndex(indexes, fieldName);
   // Each word holds 32 warm bits. Pass the index to getColdField so markReadField sets the bit we test here.
   // I.e. index 33 uses __readFields1 and a mask of 2.
-  const bit = 1 << (index & 31);
-  const word = index < 32 ? "__readFields" : `__readFields${index >>> 5}`;
-  return code`(this.${word} & ${bit}) !== 0 ? this.__values.${fieldName} : ${getColdField}(this, "${fieldName}", ${index})`;
+  return {
+    index,
+    bit: 1 << (index & 31),
+    word: index < 32 ? "__readFields" : `__readFields${index >>> 5}`,
+  };
 }
 
 /** Generated getters and setters use the same index across an inheritance family. */

@@ -328,7 +328,7 @@ function translateFixupsIntoUpdates(ops: Ops, fixups: InsertFixup[]): void {
       columns: [getMetadata(entity).fields["id"].serde!.columns[0], column],
       columnValues: [
         // Make 1 column of ids, and 1 column of values
-        fixups.map((fixup) => fixup.entity.id),
+        fixups.map((fixup) => getDbId(fixup.entity)!),
         fixups.map((fixup) => fixup.value),
       ],
       updatedAt: undefined,

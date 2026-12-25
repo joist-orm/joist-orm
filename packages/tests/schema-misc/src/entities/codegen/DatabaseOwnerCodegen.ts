@@ -16,6 +16,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -39,7 +40,15 @@ import {
   type ValueGraphQLFilter,
 } from "joist-orm";
 import type { Context } from "src/context";
-import { type DatabaseOwner, type Entity, EntityManager, newDatabaseOwner, type Tag, type TagId } from "../entities";
+import {
+  type DatabaseOwner,
+  databaseOwnerMeta,
+  type Entity,
+  EntityManager,
+  newDatabaseOwner,
+  type Tag,
+  type TagId,
+} from "../entities";
 
 export type DatabaseOwnerId = Flavor<string, "DatabaseOwner">;
 
@@ -129,7 +138,7 @@ export abstract class DatabaseOwnerCodegen extends BaseEntity<EntityManager, str
   readonly tags: Collection<DatabaseOwner, Tag> = hasManyToMany(); // database_owner_to_tags databaseOwnerId tagId
 
   get id(): DatabaseOwnerId {
-    return this.idMaybe || failNoIdYet("DatabaseOwner");
+    return this.idMaybe ?? failNoIdYet("DatabaseOwner");
   }
 
   get idMaybe(): DatabaseOwnerId | undefined {
@@ -141,6 +150,14 @@ export abstract class DatabaseOwnerCodegen extends BaseEntity<EntityManager, str
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 1) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(databaseOwnerMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 1) !== 0 ? this.__values.id : getColdField(this, "id", 0);
   }
 

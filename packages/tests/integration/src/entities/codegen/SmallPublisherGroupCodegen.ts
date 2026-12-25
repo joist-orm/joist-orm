@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -50,6 +51,7 @@ import {
   type PublisherGroupOrder,
   type SmallPublisher,
   type SmallPublisherGroup,
+  smallPublisherGroupMeta,
   type SmallPublisherId,
 } from "../entities";
 
@@ -138,7 +140,7 @@ export abstract class SmallPublisherGroupCodegen extends PublisherGroup implemen
   readonly publishers: Collection<SmallPublisherGroup, SmallPublisher> = hasMany();
 
   get id(): SmallPublisherGroupId {
-    return this.idMaybe || failNoIdYet("SmallPublisherGroup");
+    return this.idMaybe ?? failNoIdYet("SmallPublisherGroup");
   }
 
   get idMaybe(): SmallPublisherGroupId | undefined {
@@ -150,6 +152,14 @@ export abstract class SmallPublisherGroupCodegen extends PublisherGroup implemen
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(smallPublisherGroupMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

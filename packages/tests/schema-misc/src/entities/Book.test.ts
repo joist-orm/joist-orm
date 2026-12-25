@@ -25,7 +25,7 @@ describe("Book", () => {
     `);
     // Then we still don't see any values
     expect(getInstanceData(b).data).toEqual({
-      id: "b:1",
+      id: 1,
       author: expect.anything(),
       title: "title",
     });

@@ -15,6 +15,7 @@ import {
   isEntity,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -40,7 +41,7 @@ import {
   type ValueGraphQLFilter,
 } from "joist-orm";
 import type { Context } from "src/context";
-import { Author, Book, type Comment, type Entity, EntityManager, newComment } from "../entities";
+import { Author, Book, type Comment, commentMeta, type Entity, EntityManager, newComment } from "../entities";
 
 export type CommentId = Flavor<string, "Comment">;
 
@@ -158,7 +159,7 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   readonly parent: PolymorphicReference<Comment, CommentParent, never> = hasOnePolymorphic();
 
   get id(): CommentId {
-    return this.idMaybe || failNoIdYet("Comment");
+    return this.idMaybe ?? failNoIdYet("Comment");
   }
 
   get idMaybe(): CommentId | undefined {
@@ -170,6 +171,14 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(commentMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -30,7 +31,6 @@ import {
   setField,
   setOpts,
   type TaggedId,
-  toIdOf,
   toJSON,
   type ToJsonHint,
   updatePartial,
@@ -143,11 +143,11 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   readonly book: ManyToOneReference<BookReview, Author, never> = hasOne();
 
   get id(): BookReviewId {
-    return this.idMaybe || failNoIdYet("BookReview");
+    return this.idMaybe ?? failNoIdYet("BookReview");
   }
 
   get idMaybe(): BookReviewId | undefined {
-    return (this.__untaggedId ??= toIdOf(bookReviewMeta, this.idTaggedMaybe)) as BookReviewId | undefined;
+    return this.idDbMaybe as BookReviewId | undefined;
   }
 
   get idTagged(): TaggedId {
@@ -155,6 +155,11 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : keyToTaggedId(bookReviewMeta, id);
+  }
+
+  get idDbMaybe(): string | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

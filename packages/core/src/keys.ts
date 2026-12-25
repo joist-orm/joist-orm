@@ -133,6 +133,24 @@ function parseDbKeySlice(meta: HasTagName, id: string, keyStart: number): DbId {
   return keyStart === 0 ? id : id.slice(keyStart);
 }
 
+/** Converts a `DbId` to the domain entity's public `id` type (`IdOf<T>`), or returns `undefined`. */
+export function dbIdToIdOf<T extends Entity>(
+  meta: Pick<EntityMetadata<T>, "idType" | "idDbType" | "tagName">,
+  id: DbId | undefined,
+): IdOf<T> | undefined {
+  if (id === undefined) return undefined;
+  switch (meta.idType) {
+    case "number":
+      return (typeof id === "number" ? id : Number(id)) as IdOf<T>;
+    case "tagged-string":
+      return keyToTaggedId(meta, id) as IdOf<T>;
+    case "untagged-string":
+      return (typeof id === "string" ? id : String(id)) as IdOf<T>;
+    default:
+      return assertNever(meta.idType);
+  }
+}
+
 /** Converts a tagged `id` to the domain entity's `id` type (could be a number or uuid). */
 export function toIdOf<T extends Entity>(meta: EntityMetadata<T>, id: TaggedId | undefined): IdOf<T> | undefined {
   if (!id) return undefined;

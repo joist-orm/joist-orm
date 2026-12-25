@@ -17,6 +17,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -55,6 +56,7 @@ import {
   type Entity,
   type Image,
   type LargePublisher,
+  largePublisherMeta,
   newLargePublisher,
   Publisher,
   type PublisherFactoryExtras,
@@ -191,7 +193,7 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   declare readonly logoColors: EnumCollection<LargePublisher, Color>;
 
   get id(): LargePublisherId {
-    return this.idMaybe || failNoIdYet("LargePublisher");
+    return this.idMaybe ?? failNoIdYet("LargePublisher");
   }
 
   get idMaybe(): LargePublisherId | undefined {
@@ -203,6 +205,14 @@ export abstract class LargePublisherCodegen extends Publisher implements Entity 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 4096) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(largePublisherMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 4096) !== 0 ? this.__values.id : getColdField(this, "id", 12);
   }
 

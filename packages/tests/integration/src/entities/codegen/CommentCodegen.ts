@@ -20,6 +20,7 @@ import {
   isEntity,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -56,6 +57,7 @@ import {
   BookReview,
   ChildGroup,
   type Comment,
+  commentMeta,
   type Entity,
   EntityManager,
   newComment,
@@ -276,7 +278,7 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   readonly scope: PolymorphicReference<Comment, CommentScopePoly, undefined> = hasOnePolymorphic();
 
   get id(): CommentId {
-    return this.idMaybe || failNoIdYet("Comment");
+    return this.idMaybe ?? failNoIdYet("Comment");
   }
 
   get idMaybe(): CommentId | undefined {
@@ -288,6 +290,14 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, n
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(commentMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

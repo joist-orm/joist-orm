@@ -17,6 +17,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -51,6 +52,7 @@ import {
   type ParentGroupId,
   type ParentGroupOrder,
   type ParentItem,
+  parentItemMeta,
 } from "../entities";
 
 export type ParentItemId = Flavor<string, "ParentItem">;
@@ -169,7 +171,7 @@ export abstract class ParentItemCodegen extends BaseEntity<EntityManager, string
   readonly parentGroup: ManyToOneReference<ParentItem, ParentGroup, never> = hasOne();
 
   get id(): ParentItemId {
-    return this.idMaybe || failNoIdYet("ParentItem");
+    return this.idMaybe ?? failNoIdYet("ParentItem");
   }
 
   get idMaybe(): ParentItemId | undefined {
@@ -181,6 +183,14 @@ export abstract class ParentItemCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(parentItemMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

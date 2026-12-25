@@ -45,13 +45,13 @@ export interface EntityState extends Record<ReadWordName, number> {
   __flags: number;
   readonly [instanceDataKey]: InstanceData;
   /**
-   * Caches the entity's number/untagged id, so the `id` getter converts the tagged id only once.
+   * Caches the entity's tagged ID so the `id` and `idTagged` getters format the `DbId` only once.
    *
    * An assigned id never changes, so the cache never goes stale.
    *
-   * Only entity types without tagged ids have this field.
+   * Only entity types with tagged ids have this field.
    */
-  __untaggedId?: string | number | undefined;
+  __taggedId?: string | undefined;
 }
 
 /** Returns whether `fieldName` is one of the `EntityState` fields, i.e. `__values` or `__readFields1`. */
@@ -106,8 +106,7 @@ export function isDeleted(entity: Entity): boolean {
  *    spends most of its time waiting on memory, so a repeat read of `book.title` or `book.author.get`
  *    should stay within the entity's first cache line and never visit this object.
  *
- *    Fields that only some entity types have are also there, i.e. `__untaggedId` on types without
- *    tagged ids.
+ *    Fields specific to certain entity types also live there, i.e. `__taggedId` on tagged-string types.
  *
  * 2. In this `InstanceData`, when the state is the same for every entity type and only the ORM's
  *    shared code reads it, i.e. during cold reads, hydration, and `em.flush`. That code
@@ -448,4 +447,4 @@ const emptyObject: Record<any, any> = Object.freeze({});
 const emptyArray: readonly any[] = Object.freeze([]);
 
 /** The `EntityState` fields with fixed names; `isEntityStateField` matches the numbered read words by prefix. */
-const entityStateFields = new Set(["__values", "__relations", "__flags", "__untaggedId"]);
+const entityStateFields = new Set(["__values", "__relations", "__flags", "__taggedId"]);

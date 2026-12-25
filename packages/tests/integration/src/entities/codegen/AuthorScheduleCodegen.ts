@@ -19,6 +19,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -49,6 +50,7 @@ import {
   type AuthorId,
   type AuthorOrder,
   type AuthorSchedule,
+  authorScheduleMeta,
   type Entity,
   EntityManager,
   newAuthorSchedule,
@@ -194,7 +196,7 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   );
 
   get id(): AuthorScheduleId {
-    return this.idMaybe || failNoIdYet("AuthorSchedule");
+    return this.idMaybe ?? failNoIdYet("AuthorSchedule");
   }
 
   get idMaybe(): AuthorScheduleId | undefined {
@@ -206,6 +208,14 @@ export abstract class AuthorScheduleCodegen extends BaseEntity<EntityManager, st
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 4) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(authorScheduleMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 

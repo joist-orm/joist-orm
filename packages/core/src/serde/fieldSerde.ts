@@ -13,7 +13,7 @@ import {
 import { maybeResolveReferenceToId } from "src/keys.ts";
 import type { RowData } from "src/RowData.ts";
 import type { Column } from "src/serde/columns.ts";
-import type { TimestampCodec } from "src/serde/serde.ts";
+import { KeySerde, type TimestampCodec } from "src/serde/serde.ts";
 import { groupBy } from "src/utils.ts";
 
 export function hasSerde(field: Field): field is SerdeField {
@@ -99,6 +99,8 @@ export class FieldColumn {
   /** Defers FK writes whose new target must be inserted after this entity. */
   dbValue(data: any, entity: Entity, tableName: string, fixups: InsertFixup[] | undefined): any {
     const value = data[this.fieldName];
+    // Primary keys are already stored in `__values["id"]` as raw `DbId`s; avoid re-parsing text keys as tagged IDs.
+    if (this.fieldName === "id" && this.column.codec instanceof KeySerde) return value;
     if (
       this.column.idMetadata &&
       fixups &&
@@ -116,6 +118,7 @@ export class FieldColumn {
 
   /** Reconstruct the driver's row representation, which can differ from write bindings for Date and JSON. */
   rowValue(data: any): any {
+    if (this.fieldName === "id" && this.column.codec instanceof KeySerde) return data[this.fieldName];
     return this.column.codec.mapToRow(data[this.fieldName]);
   }
 }
@@ -125,7 +128,11 @@ export class SimpleFieldSerde extends FieldColumn implements FieldSerde {
   readonly columns: FieldColumn[] = [this];
   /** Decode this field's physical column without changing entity data. */
   fromRow(rowData: RowData, rowIndex: number): unknown {
-    return this.column.mapFromDb(rowData.get(rowIndex, this.column.columnName));
+    const raw = rowData.get(rowIndex, this.column.columnName);
+    if (this.fieldName === "id" && this.column.codec instanceof KeySerde) {
+      return this.column.codec.mapFromDbRaw(raw);
+    }
+    return this.column.mapFromDb(raw);
   }
   mapFromNow(now: Date): unknown {
     return (this.column.codec as TimestampCodec<unknown>).mapFromNow(now);

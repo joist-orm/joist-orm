@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -46,6 +47,7 @@ import {
   type Task,
   type TaskId,
   type TaskItem,
+  taskItemMeta,
   type TaskNew,
   type TaskNewId,
   type TaskNewOrder,
@@ -172,7 +174,7 @@ export abstract class TaskItemCodegen extends BaseEntity<EntityManager, string, 
   readonly task: ManyToOneReference<TaskItem, Task, undefined> = hasOne();
 
   get id(): TaskItemId {
-    return this.idMaybe || failNoIdYet("TaskItem");
+    return this.idMaybe ?? failNoIdYet("TaskItem");
   }
 
   get idMaybe(): TaskItemId | undefined {
@@ -184,6 +186,14 @@ export abstract class TaskItemCodegen extends BaseEntity<EntityManager, string, 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(taskItemMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

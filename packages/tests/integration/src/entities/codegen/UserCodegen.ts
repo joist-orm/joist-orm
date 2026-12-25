@@ -22,6 +22,7 @@ import {
   isEntity,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -65,6 +66,7 @@ import {
   newUser,
   SmallPublisher,
   type User,
+  userMeta,
 } from "../entities";
 
 export type UserId = Flavor<string, "User">;
@@ -352,7 +354,7 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   readonly favoritePublisher: PolymorphicReference<User, UserFavoritePublisher, undefined> = hasOnePolymorphic();
 
   get id(): UserId {
-    return this.idMaybe || failNoIdYet("User");
+    return this.idMaybe ?? failNoIdYet("User");
   }
 
   get idMaybe(): UserId | undefined {
@@ -364,6 +366,14 @@ export abstract class UserCodegen extends BaseEntity<EntityManager, string, numb
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 32) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(userMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 32) !== 0 ? this.__values.id : getColdField(this, "id", 5);
   }
 

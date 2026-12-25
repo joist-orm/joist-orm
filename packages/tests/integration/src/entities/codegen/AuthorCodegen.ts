@@ -24,6 +24,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -60,6 +61,7 @@ import { assert } from "superstruct";
 import { z } from "zod";
 import {
   type Author,
+  authorMeta,
   type AuthorSchedule,
   type AuthorScheduleId,
   type Book,
@@ -616,7 +618,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   readonly tags: Collection<Author, Tag> = hasManyToMany(); // authors_to_tags author_id tag_id
 
   get id(): AuthorId {
-    return this.idMaybe || failNoIdYet("Author");
+    return this.idMaybe ?? failNoIdYet("Author");
   }
 
   get idMaybe(): AuthorId | undefined {
@@ -628,6 +630,14 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 8192) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(authorMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 8192) !== 0 ? this.__values.id : getColdField(this, "id", 13);
   }
 

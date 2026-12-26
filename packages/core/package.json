@@ -45,7 +45,7 @@
     "joist-utils": "workspace:*"
   },
   "dependencies": {
-    "ansis": "^4.5.0",
+    "ansis": "^4.6.0",
     "dataloader": "^2.2.3",
     "temporal-spec": "^1.0.1"
   },

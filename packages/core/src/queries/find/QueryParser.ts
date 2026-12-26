@@ -1,5 +1,5 @@
 import { groupBy } from "joist-utils";
-import { getConstructorFromTaggedId, getMetadataForTable } from "src/configure.ts";
+import { getConstructorFromValue, getMetadataForTable } from "src/configure.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import type { MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
 import { type EntityMetadata, type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
@@ -433,7 +433,7 @@ export function parseFindQuery(meta: EntityMetadata, filter: any, opts: FindPars
           // We're left with basically a ValueFilter against the ids
           // For now only support eq/ne/in/is-null
           if (f.kind === "eq" || f.kind === "ne") {
-            const cstr = getFilterConstructor(f.value);
+            const cstr = getConstructorFromValue(f.value);
             const comp = field.components.find((p) => {
               const otherMeta = p.otherMetadata();
               // Subclass entities and tagged IDs map to their base type, so match the component's `baseType` as a fallback.
@@ -475,7 +475,7 @@ export function parseFindQuery(meta: EntityMetadata, filter: any, opts: FindPars
               return;
             }
             // Split up the ids by constructor
-            const idsByConstructor = groupBy(f.value, (id) => getFilterConstructor(id).name);
+            const idsByConstructor = groupBy(f.value, (id) => getConstructorFromValue(id).name);
             // Or together `parent_book_id in (1,2,3) OR parent_author_id IN (4,5,6)`
             // ...if there is a `parent IN [b:1, b:2, a:1, null]` we'd need to pull the `null` out and do an `OR (all columns are null)`...
             const conditions = Object.entries(idsByConstructor).map(([cstrName, ids]) => {
@@ -897,13 +897,6 @@ function checkDomainCondition(condition: ConditionInput | undefined): void {
   } else if ("or" in condition && condition.or) {
     for (const child of condition.or) checkDomainCondition(child);
   }
-}
-
-/** Resolves the base entity constructor for a polymorphic filter value without allocating a tagged ID. */
-function getFilterConstructor(value: unknown): MaybeAbstractEntityConstructor<any> {
-  if (isEntity(value)) return getBaseMeta(getMetadata(value)).cstr;
-  if (isDbIdReference(value)) return getBaseMeta(value.otherMeta).cstr;
-  return getConstructorFromTaggedId(value as string);
 }
 
 /** Formats a polymorphic filter value as a tagged ID for invalid-target error messages. */

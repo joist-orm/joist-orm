@@ -1,7 +1,7 @@
 import { groupBy } from "joist-utils";
 // Load configure first: relations must not evaluate before their base classes exist.
-import { getConstructorFromTaggedId } from "src/configure.ts";
-import type { Entity } from "src/Entity.ts";
+import { getConstructorFromValue } from "src/configure.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
 import type { IdOf, MaybeAbstractEntityConstructor, TaggedId } from "src/EntityManager.ts";
 import {
   type EntityMetadata,
@@ -11,7 +11,6 @@ import {
   getBaseAndSelfMetas,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { maybeResolveReferenceToId } from "src/keys.ts";
 import type { PredicateBrand } from "src/queries/conditions.ts";
 import { withDeferredAlias } from "src/queries/find/DeferredAlias.ts";
 import type { ExpressionCondition } from "src/queries/find/EntityFilter.ts";
@@ -326,7 +325,7 @@ class PolyReferenceAlias {
   in(values: readonly (Entity | TaggedId)[] | undefined): ExpressionCondition {
     if (values === undefined) return skipCondition;
     // Split up the ids by constructor
-    const groups = groupBy(values, (id) => getConstructorFromTaggedId(maybeResolveReferenceToId(id)!).name);
+    const groups = groupBy(values, (id) => getConstructorFromValue(id).name);
     // Or together `parent_book_id in (1,2,3) OR parent_author_id IN (4,5,6)`
     return {
       or: Object.entries(groups).map(([name, ids]) => {
@@ -353,7 +352,9 @@ class PolyReferenceAlias {
         ? value.field.kind === "m2o"
           ? value.field.otherMetadata()
           : value.meta
-        : getMetadata(getConstructorFromTaggedId(maybeResolveReferenceToId(value as Entity | TaggedId)!));
+        : isEntity(value)
+          ? getMetadata(value)
+          : getMetadata(getConstructorFromValue(value));
     const comp =
       this.field.components.find((c) => getBaseAndSelfMetas(otherMeta).includes(c.otherMetadata())) ??
       fail(`${this.field.fieldName} has no component for ${otherMeta.type}`);

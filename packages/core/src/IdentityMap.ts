@@ -5,17 +5,26 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 import { type DbId, parseIntDbId, taggedKeyStart, taggedTagEnd } from "src/keys.ts";
 
+const emptyArray: readonly any[] = [];
+
 /**
- * Stores an EntityManager's loaded entities by root type and `DbId`.
+ * Stores an EntityManager's registered entities: all entities in registration order,
+ * per-root-type ID maps (`DbId -> E`) and entity lists, plus client IDs (`a#1 -> E`).
  *
- * Each root type gets its own `Map<DbId, E>` so hydration and internal callers can look up
- * entities directly by `DbId` (see `keys.ts`). That avoids allocating and hashing tagged strings.
+ * Each root type gets its own `Map<DbId, E>` and `E[]` indexed by `EntityMetadata.rootTypeIndex`,
+ * avoiding both tagged-string allocation and string-map hashing on `tagName`.
  *
  * Client IDs (`a#1`) live in a separate string map because they have no database key.
  */
 export class IdentityMap<E extends Entity> {
-  /** Per-root-type maps indexed by `EntityMetadata.rootTypeIndex`. */
+  /** All registered entities (persisted and new) in registration order. */
+  readonly #entities: E[] = [];
+  /** Per-root-type ID maps indexed by `EntityMetadata.rootTypeIndex`. */
   readonly #byType: (Map<DbId, E> | undefined)[] = [];
+  /** Per-root-type lists of all registered entities (persisted and new), indexed by `EntityMetadata.rootTypeIndex`. */
+  readonly #listByType: (E[] | undefined)[] = [];
+  /** Non-empty per-root-type lists in first-registration order, so `em.fork` preserves entity ordering. */
+  readonly #entityGroups: E[][] = [];
   /** Client IDs (`a#1`), kept separate from database keys. */
   readonly #byClientId = new Map<string, E>();
   /** Caches the prefix, root metadata, and map from the last tagged lookup that found a map. */
@@ -97,5 +106,35 @@ export class IdentityMap<E extends Entity> {
       this.#byType[index] = entities;
     }
     return entities;
+  }
+
+  /** Returns all registered entities (persisted and new) in registration order. */
+  get entities(): readonly E[] {
+    return this.#entities;
+  }
+
+  /** Appends `entity` to the global and per-root-type lists, returning its `entityIndex`. */
+  register(meta: EntityMetadata, entity: E): number {
+    const entityIndex = this.#entities.length;
+    this.#entities.push(entity);
+    const index = meta.rootTypeIndex!;
+    let list = this.#listByType[index];
+    if (list === undefined) {
+      list = [];
+      this.#listByType[index] = list;
+      this.#entityGroups.push(list);
+    }
+    list.push(entity);
+    return entityIndex;
+  }
+
+  /** Returns all registered entities (persisted and new) in `meta`'s root type. */
+  entitiesOf(meta: EntityMetadata): readonly E[] {
+    return this.#listByType[meta.rootTypeIndex!] ?? emptyArray;
+  }
+
+  /** Returns each non-empty per-root-type entity list in first-registration order. */
+  entityGroups(): readonly E[][] {
+    return this.#entityGroups;
   }
 }

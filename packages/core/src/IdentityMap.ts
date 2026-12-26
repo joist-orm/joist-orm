@@ -69,8 +69,8 @@ export class IdentityMap<E extends Entity> {
     this.ofType(meta).set(dbId, entity);
   }
 
-  /** Adds `entity` under its own root type and `DbId`. */
-  setEntity(entity: E): void {
+  /** Registers `entity` under its own root type and newly assigned `DbId`. */
+  registerDbId(entity: E): void {
     this.setByDbId(getMetadata(entity), getDbId(entity)!, entity);
   }
 

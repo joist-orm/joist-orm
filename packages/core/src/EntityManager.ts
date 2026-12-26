@@ -368,7 +368,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   readonly #maybePendingFlushEntities: Set<Entity> = new Set();
   // Indexes loaded entities by root type and `DbId`, plus client IDs (i.e. `a#1`). This keeps
   // identity lookups O(1) instead of scanning `#entitiesArray`.
-  readonly #entitiesById = new IdentityMap<Entity>();
+  readonly #identityMap = new IdentityMap<Entity>();
   readonly #entitiesByTag: Map<string, Entity[]> = new Map();
   // Provides field-based indexing for entity types with >1000 entities to optimize findWithNewOrChanged
   readonly #indexManager = new IndexManager();
@@ -508,7 +508,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   getEntity<T extends Entity & { id: string }>(id: IdOf<T>): T | undefined;
   getEntity(id: TaggedId): Entity | undefined;
   getEntity(id: TaggedId): Entity | undefined {
-    const entity = this.#entitiesById.get(normalizeTaggedId(id));
+    const entity = this.#identityMap.get(normalizeTaggedId(id));
     return entity && this.#canViewEntity(entity) ? entity : undefined;
   }
 
@@ -1510,7 +1510,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // Client IDs refer only to entities already registered in this EM; never query them as database IDs.
     if (isClientId(id)) {
-      const entity = this.#entitiesById.getClientId(id) as T | undefined;
+      const entity = this.#identityMap.getClientId(id) as T | undefined;
       if (!entity) throw new NotFoundError(`${id} was not found`);
       if (!(entity instanceof type)) {
         throw new Error(`${id} is ${entity.constructor.name} but should be ${type.name}`);
@@ -1527,7 +1527,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** Loads an entity by its type and `DbId` without parsing a public ID or checking visibility. */
   async #loadByDbId<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>, dbId: DbId, hint?: any): Promise<T> {
     const meta = getMetadata(type);
-    let entity = this.#entitiesById.getByDbId(meta, dbId) as T | undefined;
+    let entity = this.#identityMap.getByDbId(meta, dbId) as T | undefined;
     if (!entity) {
       const loader = loadBatchLoader(this, meta);
       await (hint && this.__api.preloader ? loader.load({ dbIds: [dbId], hint }) : loader.load(dbId)).catch(
@@ -1535,7 +1535,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           throw appendStack(err, new Error());
         },
       );
-      entity = this.#entitiesById.getByDbId(meta, dbId) as T | undefined;
+      entity = this.#identityMap.getByDbId(meta, dbId) as T | undefined;
     }
     if (!entity) {
       throw new NotFoundError(`${tagId(meta, dbId)} was not found`);
@@ -1565,7 +1565,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     hint?: any,
   ): Promise<T[]> {
     const meta = getMetadata(type);
-    const loaded = this.#entitiesById.ofType(meta);
+    const loaded = this.#identityMap.ofType(meta);
 
     // Use pre-allocated arrays and loops instead of `.filter` on this hot path.
     // Record each missed `DbId` and its index so the all-hit path avoids allocating extra arrays.
@@ -1576,7 +1576,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     for (let i = 0; i < _ids.length; i++) {
       const input = _ids[i];
       if (isClientId(input)) {
-        const entity = this.#entitiesById.getClientId(input) as T | undefined;
+        const entity = this.#identityMap.getClientId(input) as T | undefined;
         if (!entity) throw new NotFoundError(`${input} was not found`);
         if (!(entity instanceof type)) {
           throw new Error(`${input} is ${entity.constructor.name} but should be ${type.name}`);
@@ -1619,7 +1619,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     dbIds: readonly DbId[],
   ): Promise<T[]> {
     const meta = getMetadata(type);
-    const loaded = this.#entitiesById.ofType(meta);
+    const loaded = this.#identityMap.ofType(meta);
     const entities = new Array<T | undefined>(dbIds.length);
     let idsToLoad: DbId[] | undefined;
     let positionsToLoad: number[] | undefined;
@@ -1685,7 +1685,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     hint?: any,
   ): Promise<T[]> {
     const meta = getMetadata(type);
-    const loaded = this.#entitiesById.ofType(meta);
+    const loaded = this.#identityMap.ofType(meta);
 
     // Use pre-allocated arrays/for loops instead of `.filter`s since this can be a hot spot;
     // the all-hit path returns the single pre-sized array without any id copies or rebuilds
@@ -1697,7 +1697,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     for (let i = 0; i < _ids.length; i++) {
       const input = _ids[i];
       if (isClientId(input)) {
-        const entity = this.#entitiesById.getClientId(input) as T | undefined;
+        const entity = this.#identityMap.getClientId(input) as T | undefined;
         if (entity && !(entity instanceof type)) {
           throw new Error(`${input} is ${entity.constructor.name} but should be ${type.name}`);
         }
@@ -2037,7 +2037,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // `onInvalidate` callbacks can call `em.getEntity`, and pass each type's `id` field for hints watching `id`.
       const idFields = new Set<Field>();
       for (const e of entities) {
-        this.#entitiesById.setEntity(e);
+        this.#identityMap.registerDbId(e);
         idFields.add(getMetadata(e).allFields["id"]);
       }
       this.#cacheManager.invalidateFields(idFields);
@@ -2376,7 +2376,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             if (this.#rm.hasPendingReactiveQueries()) {
               // Reset all flushed entities to we only flush net-new changes
               for (const e of entitiesToFlush) {
-                if (e.isNewEntity && !e.isDeletedEntity) this.#entitiesById.setEntity(e);
+                if (e.isNewEntity && !e.isDeletedEntity) this.#identityMap.registerDbId(e);
                 getInstanceData(e).resetForRqfLoop();
               }
               // Actually do the recalc
@@ -2407,7 +2407,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             // Make just-inserted entities findable by id (like the RQF loop does) so commit rules'
             // `em.find`s return these same instances rather than hydrating duplicate ones.
             for (const e of allFlushedEntities) {
-              if (e.isNewEntity && !e.isDeletedEntity) this.#entitiesById.setEntity(e);
+              if (e.isNewEntity && !e.isDeletedEntity) this.#identityMap.registerDbId(e);
             }
             await runCommitValidation(commitRuleTodos, commitRuleJoinRowTodos);
           }
@@ -2437,7 +2437,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         for (const e of allFlushedEntities) {
           const instanceData = getInstanceData(e);
           if (e.isNewEntity && !e.isDeletedEntity) {
-            this.#entitiesById.setEntity(e);
+            this.#identityMap.registerDbId(e);
             // The driver might have just assigned this entity's id
             changedFields.add(instanceData.metadata.allFields["id"]);
           }
@@ -2655,15 +2655,15 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
   /** Canonical identity lookup for Unit of Work deduplication, independent of public visibility. */
   #getEntity<T extends EntityW>(id: string): T | undefined {
-    return this.#entitiesById.get(id) as T | undefined;
+    return this.#identityMap.get(id) as T | undefined;
   }
 
   /** Resolves a stored m2o (`DbId`) or poly (`TaggedId`) field value to its loaded entity, or `undefined`. */
   #resolveStoredEntity(field: ManyToOneField | PolymorphicField, value: unknown): Entity | undefined {
     if (value === undefined || isEntity(value)) return value as Entity | undefined;
     return field.kind === "poly"
-      ? this.#entitiesById.get(value as string)
-      : this.#entitiesById.getByDbId(field.otherMetadata(), value as DbId);
+      ? this.#identityMap.get(value as string)
+      : this.#identityMap.getByDbId(field.otherMetadata(), value as DbId);
   }
 
   /**
@@ -2735,7 +2735,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const count = rowData.rowCount;
     const entities = new Array(count);
     // Look up each row's entity in the root type's map by `DbId` (see `IdentityMap.ofType`).
-    const loaded = this.#entitiesById.ofType(maybeBaseMeta);
+    const loaded = this.#identityMap.ofType(maybeBaseMeta);
     const isInt = maybeBaseMeta.idDbType === "int";
     let refreshedMetas: Set<EntityMetadata> | undefined;
     for (let i = 0; i < count; i++) {
@@ -3205,9 +3205,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     function mapEntity(oldEntity: Entity): Entity {
       if (oldEntity.isNewEntity) {
-        return newEm.#entitiesById.getClientId(oldEntity.$clientId!)!;
+        return newEm.#identityMap.getClientId(oldEntity.$clientId!)!;
       } else {
-        return newEm.#entitiesById.getByDbId(getMetadata(oldEntity), getDbId(oldEntity)!)!;
+        return newEm.#identityMap.getByDbId(getMetadata(oldEntity), getDbId(oldEntity)!)!;
       }
     }
 
@@ -3217,7 +3217,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       if (entity.$clientId) {
         const copy = mapEntity(entity);
         getInstanceData(copy).clientId = entity.$clientId;
-        newEm.#entitiesById.setClientId(entity.$clientId, copy);
+        newEm.#identityMap.setClientId(entity.$clientId, copy);
       }
     }
     if (oldEm.#createCounter) newEm.#createCounter = new Map(oldEm.#createCounter);
@@ -3355,7 +3355,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (source.em === this) return source as T;
 
     const meta = getMetadata(source);
-    let existing = this.#entitiesById.getByDbId(meta, getDbId(source)!) as T | undefined;
+    let existing = this.#identityMap.getByDbId(meta, getDbId(source)!) as T | undefined;
     if (!existing) {
       const row = createRowFromEntityData(source);
       existing = this.#hydrateCanonical(getBaseMeta(meta).cstr, [row])[0]! as T;
@@ -3446,14 +3446,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // Add a created entity to the identity map under its client id and its explicit id, and fail if
     // another instance already has that id. Hydration adds its own entities (see `hydrateFromRowData`).
-    this.#entitiesById.setClientId(clientId, entity as any);
+    this.#identityMap.setClientId(clientId, entity as any);
     // Validate the tag and parse any explicit ID into a `DbId` before `setOpts` runs.
     const dbId = toDbId(meta, fields.id);
     if (dbId !== undefined) {
-      if (this.#entitiesById.getByDbId(meta, dbId) !== undefined) {
+      if (this.#identityMap.getByDbId(meta, dbId) !== undefined) {
         throw new Error(`Entity ${entity} has a duplicate instance already loaded`);
       }
-      this.#entitiesById.setByDbId(meta, dbId, entity as any);
+      this.#identityMap.setByDbId(meta, dbId, entity as any);
     }
     this.#doRegister(entity as any);
 
@@ -3503,7 +3503,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /**
    * Registers a newly-instantiated entity with our EntityManager; only called by #doCreate and hydrate.
    *
-   * This does not add the entity to `#entitiesById`, because each caller adds it under its own ids.
+   * This does not add the entity to `#identityMap`, because each caller adds it under its own ids.
    */
   #doRegister(entity: Entity, meta?: EntityMetadata): void {
     // Keep our indexes up to date...
@@ -3570,7 +3570,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     getEntityByDbId<T extends EntityW>(meta: EntityMetadata, dbId: DbId): T | undefined {
-      return this.#em.#entitiesById.getByDbId(meta, dbId) as T | undefined;
+      return this.#em.#identityMap.getByDbId(meta, dbId) as T | undefined;
     }
 
     hydrate<T extends EntityW>(

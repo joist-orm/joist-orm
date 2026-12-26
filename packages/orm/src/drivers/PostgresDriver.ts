@@ -28,7 +28,7 @@ import array from "postgres-array";
 
 import { getBinaryTypeParser, registerDatabaseBinaryParsers, registerTemporalBinaryParsers } from "./binaryParsers.ts";
 import { ensureLazyDataRows } from "./patchPgProtocol.ts";
-import { buildWrites, sendWrites, toPgParams } from "./postgresSql.ts";
+import { type Write, buildWrites, finishWrites, toPgParams } from "./postgresSql.ts";
 import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgresDriverOpts {
@@ -75,6 +75,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     readonly pool: pg.Pool,
     opts?: PostgresDriverOpts,
   ) {
+    failIfQueryTimeout(pool);
     this.onQuery = opts?.onQuery;
     this.#preloadPlugin = opts?.preloadPlugin;
     this.#statementNames = opts?.preparedStatements === false ? undefined : new StatementNames();
@@ -177,7 +178,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       });
       if (commit) this.onQuery?.("COMMIT;");
 
-      const sent = sendWrites((write) => this.send(client, write.sql, write.bindings, true), writes, joinRows);
+      const sent = finishWrites(writes, this.sendWrites(client, writes), joinRows);
       if (commit) {
         // Send an early `COMMIT`, i.e. without waiting for the writes. If a write fails, i.e. with an oplock failure,
         // Postgres aborts the transaction, and turns this `COMMIT` into a rollback. The `COMMIT` itself doesn't return
@@ -190,6 +191,19 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     } finally {
       if (!txn) client.release();
     }
+  }
+
+  /** Sends all of the `writes` right away, and returns their results once they have all finished. */
+  private async sendWrites(client: pg.PoolClient, writes: Write[]): Promise<DriverQueryResult[]> {
+    const sent = writes.map((write) => this.send(client, write.sql, write.bindings, true));
+    // The other statements may still be running after one fails, so wait for them all. With `transaction: false`, `flush`
+    // releases the connection next, and it shouldn't go back to the pool while it's busy.
+    await Promise.allSettled(sent);
+    // Throw the first failure, because it has the actual cause. After a statement fails in a transaction, Postgres
+    // rejects the later ones too, saying only that the transaction is aborted.
+    const results: DriverQueryResult[] = [];
+    for (const result of sent) results.push(await result);
+    return results;
   }
 
   get defaultPlugins() {
@@ -258,7 +272,9 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       // Don't wait for the replies. Postgres runs a connection's statements in order, so `fn` can already send more.
       const begun = Promise.all([
         client.query("BEGIN"),
-        ...statements.map(({ sql, bindings }) => this.send(client, sql, bindings, false)),
+        // Nobody reads these statements' rows, so don't parse them. If a parser threw, `em.flush` would fail, but Postgres
+        // wouldn't know, and an early `COMMIT` would still save the writes.
+        ...statements.map(({ sql, bindings }) => client.query({ text: sql, values: bindings, types: rawTypes })),
       ]);
       // If `begun` fails before we await it, Node exits because of the unhandled rejection. This only prevents the
       // exit: when we do await `begun`, it still throws.
@@ -415,6 +431,26 @@ const runtimeRequire = createRequire(import.meta.url);
 // submit/bind logic while letting us intercept row handling (the same seam pg-cursor uses).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PgQuery: any = runtimeRequire("pg/lib/query");
+/**
+ * Throws if the `pool` sets `query_timeout`, because a flush that times out could still be saved.
+ *
+ * `query_timeout` is a timer inside node-pg, so Postgres doesn't know when it fires. If `flush` has already sent the
+ * `COMMIT`, Postgres finishes the slow write, and then commits it, even though `em.flush` threw.
+ */
+function failIfQueryTimeout(pool: pg.Pool): void {
+  // Ask a new, unconnected client, because `query_timeout` can also come from the connection string or `pg.defaults`
+  const client = new pg.Client(pool.options) as pg.Client & { connectionParameters: pg.ClientConfig };
+  if (!client.connectionParameters.query_timeout) return;
+  throw new Error(
+    "Joist doesn't support pg's `query_timeout`, because a flush that times out could still be saved. " +
+      "Use `statement_timeout` instead. If you need `query_timeout`, please upvote or comment on " +
+      "https://github.com/joist-orm/joist-orm/issues/2315",
+  );
+}
+
+/** Returns each value as the text that Postgres sent, without calling the application's type parsers. */
+const rawTypes = { getTypeParser: () => (value: unknown) => value };
+
 /** node-pg's own encoder, which turns a value into a string, a `Buffer`, or null before node-pg sends it. */
 const prepareValue: (value: unknown) => unknown = runtimeRequire("pg/lib/utils").prepareValue;
 

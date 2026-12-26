@@ -66,8 +66,8 @@ export interface Driver<TX = unknown> {
    * If `commit` is true, these are the transaction's last writes. To save a round trip, drivers can send `COMMIT` right
    * behind them, and then unset `em.txn` so that `transaction` doesn't commit again. Otherwise `transaction` commits.
    *
-   * Drivers should only do this if a failed write also stops the `COMMIT`. I.e. `PostgresDriver` checks oplocks in SQL,
-   * so that an oplock failure aborts the transaction.
+   * Drivers should only do this if a failed write also stops the `COMMIT`. I.e. we check oplocks in SQL, so that an
+   * oplock failure aborts the transaction.
    */
   flush(
     em: EntityManager,

@@ -1,6 +1,6 @@
 import { Plugin, sql } from "joist-orm";
-import { Child, newAuthorStat } from "src/entities";
-import { insertChild, select, update } from "src/entities/inserts";
+import { Author, Child, newAuthorStat } from "src/entities";
+import { insertAuthor, insertChild, select, update } from "src/entities/inserts";
 import { knex, newEntityManager } from "src/testEm";
 
 // `Child` and `AuthorStat` have no hooks, commit rules, or reactive fields, so with `pg`, `em.flush` sends the `COMMIT`
@@ -54,12 +54,26 @@ describe("EntityManager.earlyCommit", () => {
     const em = newEntityManager();
     const c1 = await em.load(Child, "child:1");
     c1.name = "c1 renamed";
+    // And a new child, whose insert is sent before the update
+    em.create(Child, { name: "c2" });
     // And a database without the function, until the failed flush rolls this back
     em.afterBeginSql(() => [sql`drop function joist_oplock_failure`]);
     // When we flush
     const flushed = em.flush();
     // Then the error names the migration helper
     await expect(flushed).rejects.toThrow("add a migration that calls `createOplockFailureFunction(b)`");
+  });
+
+  it("doesn't blame the oplock function when a different function is missing", async () => {
+    // Given an author whose array column we've changed
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    author.nickNames = ["n1"];
+    // And a database without the function that we use for array columns, until the failed flush rolls this back
+    em.afterBeginSql(() => [sql`drop function unnest_arrays`]);
+    // When we flush, then the error names the function that is missing
+    await expect(em.flush()).rejects.toThrow(/^function unnest_arrays\(/);
   });
 
   it("saves nothing when the driver can't encode an afterBeginSql value", async () => {

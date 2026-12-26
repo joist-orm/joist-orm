@@ -17,7 +17,7 @@ import {
 } from "joist-core";
 
 /** A statement that saves some of a flush's changes. */
-interface Write {
+export interface Write {
   sql: string;
   bindings: unknown[];
   /** Saves data from the statement's result, i.e. the ids of new many-to-many rows. */
@@ -47,26 +47,20 @@ export function buildWrites(entityTodos: Record<string, Todo>, joinRows: Record<
   ];
 }
 
-/** Calls `send` for all of the `writes` right away, waits for them to finish, and marks the `joinRows` as saved. */
-export async function sendWrites(
-  send: (write: Write) => Promise<DriverQueryResult>,
+/** Waits for the `sent` results of the `writes`, saves any new ids, and marks the `joinRows` as saved. */
+export async function finishWrites(
   writes: Write[],
+  sent: Promise<DriverQueryResult[]>,
   joinRows: Record<string, JoinRowTodo>,
 ): Promise<void> {
-  const sent = writes.map(async (write) => {
-    const { rows } = await send(write);
-    write.onRows?.(rows);
-  });
-  // The other statements may still be running after one fails, so wait for them all. With `transaction: false`, the
-  // driver releases the connection next, and it shouldn't go back to the pool while it's busy.
-  const results = await Promise.allSettled(sent);
-  // Throw the first failure, because it has the actual cause. After a statement fails in a transaction, Postgres
-  // rejects the later ones too, saying only that the transaction is aborted.
-  const failure = results.find((result) => result.status === "rejected");
-  if (failure) {
-    failIfMissingOplockFunction(failure.reason);
-    throw failure.reason;
+  let results: DriverQueryResult[];
+  try {
+    results = await sent;
+  } catch (err) {
+    failIfMissingOplockFunction(err);
+    throw err;
   }
+  writes.forEach((write, i) => write.onRows?.(results[i].rows as any[]));
 
   for (const { newRows, deletedRows } of Object.values(joinRows)) {
     for (const row of newRows) {
@@ -257,7 +251,8 @@ export function toPgParams(sql: string): string {
 function failIfMissingOplockFunction(err: any): void {
   // I.e. `function joist_oplock_failure(unknown, integer[], integer[]) does not exist`
   const undefinedFunction = "42883";
-  if (err?.code !== undefinedFunction || !err.message.includes("joist_oplock_failure")) return;
+  // Include `(unknown`, because PostgreJS adds our SQL to its message, and every `UPDATE` has this function's name in it
+  if (err?.code !== undefinedFunction || !err.message.includes("joist_oplock_failure(unknown")) return;
   throw new Error(
     "Joist can't update entities, because it can't find the `joist_oplock_failure` Postgres function. " +
       "To install it, add a migration that calls `createOplockFailureFunction(b)` from `joist-migration-utils`, " +

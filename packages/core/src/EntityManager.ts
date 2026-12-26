@@ -307,9 +307,11 @@ export interface FlushOptions {
    *
    * This is mainly for benchmarks. With `transaction: false`:
    *
-   * - If a statement fails, the others can stay saved, because Postgres commits each statement separately.
-   * - Postgres checks foreign keys after each statement, instead of at the `COMMIT`. Create parents before their children,
-   *   because we insert entity types in the order they were created. New entities that reference each other always fail.
+   * - With `pg`, if a statement fails, the others can stay saved, because Postgres commits each statement separately.
+   *   PostgreJS sends the writes as one unit, so Postgres saves all of them or none.
+   * - With `pg`, Postgres checks foreign keys after each statement, instead of at the `COMMIT`. Create parents before
+   *   their children, because we insert entity types in the order they were created. New entities that reference each
+   *   other always fail.
    * - Transaction hooks, i.e. `em.beforeCommit`, don't run, even with `forceTransaction: true`.
    *
    * Inside an existing transaction, i.e. `EntityManager.transaction`, this has no effect.
@@ -2978,11 +2980,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * Registers SQL to run after the transaction begins, i.e. to tell an audit trigger who the current user is.
    *
    * ```ts
-   * em.afterBeginSql(() => [sql`select set_config('app.user_id', ${userId}, true)`]);
+   * em.afterBeginSql(() => [sql`select set_config('app.user_id', ${String(userId)}, true)`]);
    * ```
    *
-   * This is faster than `afterBeginAsync`, because with `pg`, `em.flush` doesn't wait for the SQL to finish before it
-   * sends its next statement. `fn` can't be `async`, so if it needs to `await` something, use `afterBeginAsync` instead.
+   * This is faster than `afterBeginAsync`, because `em.flush` doesn't wait for the SQL to finish before it sends its
+   * next statement. (`PostgreJsDriver` does wait if a value isn't a string, number, boolean, or null.) `fn` can't be
+   * `async`, so if it needs to `await` something, use `afterBeginAsync` instead.
    */
   public afterBeginSql(fn: AfterBeginSqlFn, opts: EntityManagerHookOptions = {}) {
     this.#hooks.afterBeginSql.push(fn);

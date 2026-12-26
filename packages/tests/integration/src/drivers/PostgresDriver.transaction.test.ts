@@ -1,8 +1,17 @@
-import { newPgConnectionConfig, sql } from "joist-orm";
+import { fail, newPgConnectionConfig, sql } from "joist-orm";
 import { PostgresDriver } from "joist-orm/pg";
 import pg from "pg";
-import { Author, Child, EntityManager, Tag, User, newAuthorStat } from "src/entities";
-import { insertAuthor, insertChild, insertComment, insertTag, insertUser, select } from "src/entities/inserts";
+import {
+  Author,
+  Child,
+  EntityManager,
+  SmallPublisher,
+  SmallPublisherGroup,
+  Tag,
+  User,
+  newAuthorStat,
+} from "src/entities";
+import { insertAuthor, insertChild, insertComment, insertTag, insertUser, select, update } from "src/entities/inserts";
 import { knex, newEntityManager } from "src/testEm";
 
 describe("PostgresDriver.transaction", () => {
@@ -68,6 +77,16 @@ describe("PostgresDriver.transaction", () => {
     expect(await otherFind).toMatchObject([{ name: "t1" }]);
   });
 
+  it.each([
+    ["an option", { query_timeout: 5_000 }],
+    ["a connection string", { connectionString: "postgres://localhost/joist?query_timeout=5000" }],
+  ])("rejects a pool that sets query_timeout with %s", (_, config) => {
+    // Given a pool that sets `query_timeout`
+    const pool = new pg.Pool(config);
+    // When we create a driver, then it suggests `statement_timeout`
+    expect(() => new PostgresDriver(pool)).toThrow("Use `statement_timeout` instead");
+  });
+
   it("sends the whole transaction without waiting for replies when a flush has no new entities", async () => {
     // Given a child that we've renamed
     await insertChild({ name: "c1" });
@@ -125,6 +144,26 @@ describe("PostgresDriver.transaction", () => {
     expect(await select("children")).toEqual([]);
   });
 
+  it("ignores the rows that afterBeginSql returns", async () => {
+    // Given a pool whose parser throws for numeric values
+    const types = {
+      getTypeParser(oid: number, format: any): any {
+        if (oid === pg.types.builtins.NUMERIC) return () => fail("parser failed");
+        return pg.types.getTypeParser(oid, format);
+      },
+    };
+    const pool = new pg.Pool({ ...newPgConnectionConfig(), max: 1, types });
+    const em = newSingleConnectionEm(new PostgresDriver(pool));
+    em.create(Child, { name: "c1" });
+    // And SQL that returns a numeric value, which nobody reads
+    em.afterBeginSql(() => [sql`select 1.5::numeric`]);
+    // When we flush
+    await em.flush();
+    await pool.end();
+    // Then the child is saved
+    expect(await select("children")).toMatchObject([{ name: "c1" }]);
+  });
+
   it("sends every many-to-many delete before the COMMIT", async () => {
     // Given two users that like the same comment
     await insertAuthor({ first_name: "a1" });
@@ -150,6 +189,33 @@ describe("PostgresDriver.transaction", () => {
       "send DELETE",
       "send COMMIT",
     ]);
+  });
+
+  it("fails without a transaction when a child is created before its parent", async () => {
+    // Given a new publisher, and then a new publisher group for it
+    const em = newSingleConnectionEm();
+    const publisher = em.create(SmallPublisher, { name: "p1", city: "c1" });
+    publisher.group.set(em.create(SmallPublisherGroup, { name: "pg1" }));
+    // When we flush them without a transaction
+    const result = em.flush({ transaction: false });
+    // Then Postgres rejects the publisher, because its group isn't saved yet
+    await expect(result).rejects.toThrow("publishers_group_id_fkey");
+  });
+
+  it("keeps the new entities without a transaction when a later UPDATE fails", async () => {
+    // Given an author that we loaded and renamed
+    await insertAuthor({ first_name: "a1" });
+    const em = newSingleConnectionEm();
+    const author = await em.load(Author, "a:1");
+    author.firstName = "a2";
+    // And another request updated the author since then
+    await update("authors", { id: 1, updated_at: new Date("2050-01-01T00:00:00Z") });
+    // And a new tag
+    em.create(Tag, { name: "t1" });
+    // When we flush them without a transaction
+    await expect(em.flush({ transaction: false })).rejects.toThrow("Oplock failure");
+    // Then the tag is saved
+    expect(await select("tags")).toMatchObject([{ name: "t1" }]);
   });
 
   /** Runs `fn`, and returns a log of its statements and Postgres's replies, i.e. `["send BEGIN", "reply BEGIN"]`. */

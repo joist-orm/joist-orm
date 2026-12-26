@@ -1,6 +1,7 @@
 import * as crypto from "crypto";
 
 import { getDbId, getInstanceData } from "src/BaseEntity.ts";
+import type { Entity } from "src/Entity.ts";
 import type { Todo } from "src/flush/Todo.ts";
 import { normalizeDbId } from "src/keys.ts";
 import { kq } from "src/queries/sql/keywords.ts";
@@ -38,28 +39,44 @@ export class SequenceIdAssigner implements IdAssigner {
 
   async assignNewIds(todos: Record<string, Todo>, txn: unknown): Promise<void> {
     const seqStatements: string[] = [];
-    Object.values(todos).forEach((todo) => {
-      // Even if we have INSERTs, the user may have already assigned ids...
-      const needsIds = todo.inserts.filter((e) => getDbId(e) === undefined);
-      if (needsIds.length > 0) {
+    const pending: { todo: Todo; inserts: Entity[] }[] = [];
+    for (const key in todos) {
+      const todo = todos[key];
+      const { inserts } = todo;
+      if (inserts.length === 0) continue;
+
+      // Reuse `todo.inserts` directly when no insert has a pre-assigned ID, and only copy on the rare mixed case.
+      let needsIds: Entity[] | undefined;
+      for (let i = 0; i < inserts.length; i++) {
+        const entity = inserts[i];
+        if (getDbId(entity) === undefined) {
+          if (needsIds) needsIds.push(entity);
+        } else if (!needsIds) {
+          needsIds = inserts.slice(0, i);
+        }
+      }
+
+      const toAssign = needsIds ?? inserts;
+      if (toAssign.length > 0) {
         // Quote camel-cased names, because Postgres lower-cases an unquoted name, even inside `nextval('...')`.
         // I.e. `nextval('Publisher_id_seq')` looks for a `publisher_id_seq` sequence.
         const sequenceName = kq(`${todo.metadata.tableName}_id_seq`);
-        const sql = `select nextval('${sequenceName}') from generate_series(1, ${needsIds.length})`;
-        seqStatements.push(sql);
+        seqStatements.push(`select nextval('${sequenceName}') from generate_series(1, ${toAssign.length})`);
+        pending.push({ todo, inserts: toAssign });
       }
-    });
+    }
+
     if (seqStatements.length > 0) {
       // There will be 1 per table; 1 single insert should be fine but we might need to batch for super-large schemas?
       const sql = seqStatements.join(" UNION ALL ");
       const result = await this.#runner(sql, txn);
       let i = 0;
-      Object.values(todos).forEach((todo) => {
-        for (const insert of todo.inserts.filter((e) => getDbId(e) === undefined)) {
+      for (const { todo, inserts } of pending) {
+        for (const insert of inserts) {
           // Postgres returns `nextval` as a bigint string, so normalize it into the column's `DbId`.
           getInstanceData(insert).data["id"] = normalizeDbId(todo.metadata, result[i++]["nextval"]);
         }
-      });
+      }
     }
   }
 }

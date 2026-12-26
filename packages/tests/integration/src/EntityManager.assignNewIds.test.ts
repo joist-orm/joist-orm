@@ -1,7 +1,7 @@
 import { getMetadata, isNew, setOpt } from "joist-orm";
 import { newEntityManager } from "src/testEm";
 
-import { newPublisher } from "./entities";
+import { Author, newAuthor, newPublisher } from "./entities";
 
 describe("EntityManager.assignNewIds", () => {
   it("can assign entity IDs on request", async () => {
@@ -58,5 +58,19 @@ describe("EntityManager.assignNewIds", () => {
     // When application opts attempt to replace that identity before insertion
     // Then the assigned ID is immutable even though the entity is still new
     expect(() => setOpt(getMetadata(publisher), publisher, "id", "p:999")).toThrow("Cannot change assigned id");
+  });
+
+  it("assigns sequence IDs only to unassigned inserts in a mixed batch", async () => {
+    // Given an author with an explicit ID between two unassigned authors
+    const em = newEntityManager();
+    const first = newAuthor(em, { firstName: "a1" });
+    const explicit = em.create(Author, { id: "a:100", firstName: "a100" });
+    const third = newAuthor(em, { firstName: "a3" });
+    // When we flush all three authors together
+    await em.flush();
+    // Then only the two unassigned authors consume sequence IDs and the explicit ID stays intact
+    expect(first.id).toEqual("a:1");
+    expect(explicit.id).toEqual("a:100");
+    expect(third.id).toEqual("a:2");
   });
 });

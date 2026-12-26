@@ -3423,7 +3423,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       throw new Error("id must be a database id; use $clientId for client identity");
     } else if ($clientId !== undefined) {
       assertClientId(meta, $clientId);
-      if (this.#getEntity($clientId)) throw new Error(`Client id ${$clientId} is already registered`);
+      if (this.#identityMap.getClientId($clientId)) throw new Error(`Client id ${$clientId} is already registered`);
       // Explicitly check for writes, since technically "only setting $clientId" won't go through
       // setters like the rest of opts do, which would normally do the writes-allowed check.
       this.__api.checkWritesAllowed();
@@ -3436,7 +3436,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       let i = counter.get(meta.tagName) ?? 0;
       do {
         clientId = `${meta.tagName}${clientIdTag}${++i}`;
-      } while (this.#getEntity(clientId));
+      } while (this.#identityMap.getClientId(clientId));
       counter.set(meta.tagName, i);
     }
     const entity = newEntity(this, type, true);

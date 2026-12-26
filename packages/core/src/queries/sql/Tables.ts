@@ -1,7 +1,7 @@
 import { groupBy } from "joist-utils";
 // Load configure first: otherwise the built cjs/esm module graph evaluates relations/* before their
 // base classes exist ("Class extends value undefined").
-import { getConstructorFromTaggedId } from "src/configure.ts";
+import { getConstructorFromValue } from "src/configure.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import type { IdOf, MaybeAbstractEntityConstructor, TaggedId } from "src/EntityManager.ts";
 import {
@@ -18,7 +18,7 @@ import {
   getBaseSelfAndSubMetas,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { type DbId, dbIdToIdOf, maybeResolveReferenceToId, taggedIdPrefix } from "src/keys.ts";
+import { type DbId, dbIdToIdOf, taggedIdPrefix } from "src/keys.ts";
 import type { SqlCondition } from "src/queries/conditions.ts";
 import type { ParsedValueFilter } from "src/queries/parsedConditions.ts";
 import { skipCondition } from "src/queries/skipCondition.ts";
@@ -915,7 +915,7 @@ class PolyReferenceImpl<T extends Entity> {
     if (values === undefined) return skipCondition;
     if (isExpr(values)) return this.inSubquery(values);
     // Split up the ids by constructor
-    const idsByConstructor = groupBy(values, (id) => getConstructorFromTaggedId(maybeResolveReferenceToId(id)!).name);
+    const idsByConstructor = groupBy(values, (id) => getConstructorFromValue(id).name);
     // Or together `parent_book_id in (1,2,3) OR parent_author_id IN (4,5,6)`
     return {
       or: Object.entries(idsByConstructor).map(([cstrName, ids]) => {
@@ -1002,10 +1002,10 @@ class PolyReferenceImpl<T extends Entity> {
       };
     } else {
       // If we have a value, we can find the component
+      const cstr = getConstructorFromValue(value);
       const comp =
-        this.field.components.find(
-          (p) => p.otherMetadata().cstr === getConstructorFromTaggedId(maybeResolveReferenceToId(value) as string),
-        ) || fail(`Could not find component for ${value}`);
+        this.field.components.find((p) => p.otherMetadata().cstr === cstr) ||
+        fail(`Could not find component for ${value}`);
       return this.componentColumn(comp)[kind](value);
     }
   }

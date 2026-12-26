@@ -2,6 +2,7 @@ import { type Entity } from "src/Entity.ts";
 import { isDefined } from "src/EntityManager.ts";
 import type { New } from "src/loading/loadHints.ts";
 import { isReactiveField, isReference } from "src/relations/index.ts";
+import { isDbIdReference } from "src/relations/Reference.ts";
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -192,8 +193,19 @@ export function compareValues(av: any, bv: any, direction: "ASC" | "DESC"): numb
       if (aIsNew) return 1 * d; // New entities are always "greater than" loaded entities
       if (bIsNew) return -1 * d; // Loaded entities are always "less than" new entities
     }
-    av = av.idTaggedMaybe ?? (av.isLoaded && (av as any).get?.toString()) ?? undefined;
-    bv = bv.idTaggedMaybe ?? (bv.isLoaded && (bv as any).get?.toString()) ?? undefined;
+    if (isDbIdReference(av) && isDbIdReference(bv)) {
+      const aId = av.idDbMaybe;
+      const bId = bv.idDbMaybe;
+      // Among new entities, sort ones without a preassigned DbId after ones that already have one.
+      if (aIsNew && bIsNew && (aId === undefined) !== (bId === undefined)) {
+        return (aId === undefined ? 1 : -1) * d;
+      }
+      av = aId ?? (av.isLoaded && (av as any).get?.$clientId) ?? undefined;
+      bv = bId ?? (bv.isLoaded && (bv as any).get?.$clientId) ?? undefined;
+    } else {
+      av = av.idTaggedMaybe ?? (av.isLoaded && (av as any).get?.$clientId) ?? undefined;
+      bv = bv.idTaggedMaybe ?? (bv.isLoaded && (bv as any).get?.$clientId) ?? undefined;
+    }
   }
   if (!isDefined(av) || !isDefined(bv)) {
     return !av && !bv ? 0 : (!av ? 1 : -1) * d;

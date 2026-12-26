@@ -2,7 +2,7 @@ import { CacheSlots } from "src/CacheSlots.ts";
 import { clientIdTag } from "src/clientIds.ts";
 import { type Reactable, setAfterMetadataLocked, setBooted } from "src/config.ts";
 import { AsyncDefault } from "src/defaults.ts";
-import { type Entity } from "src/Entity.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
 import { type MaybeAbstractEntityConstructor, type TaggedId } from "src/EntityManager.ts";
 import {
   type EntityMetadata,
@@ -10,6 +10,7 @@ import {
   type ManyToOneField,
   type OneToManyField,
   getBaseAndSelfMetas,
+  getBaseMeta,
   getBaseSelfAndSubMetas,
   getMetadata,
 } from "src/EntityMetadata.ts";
@@ -22,6 +23,7 @@ import { ReactivePropertyImpl } from "src/relations/hasProperty.ts";
 import { ReactiveAsyncMethodImpl } from "src/relations/hasReactiveAsyncMethod.ts";
 import { type ReactiveManyToManyImpl, type ReactiveReferenceImpl, type Reference } from "src/relations/index.ts";
 import { type ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
+import { isDbIdReference } from "src/relations/Reference.ts";
 import { isCannotBeUpdatedRule } from "src/rules.ts";
 import { maybeGetRuntimeConfig } from "src/runtimeConfig.ts";
 import { SimpleFieldSerde } from "src/serde/fieldSerde.ts";
@@ -225,11 +227,20 @@ export function maybeGetMetadataForType<T extends Entity = Entity>(typeName: str
   return typeToMetaMap.get(typeName) as EntityMetadata<T> | undefined;
 }
 
+/** Resolves the base entity constructor for an entity, reference, or tagged ID without formatting a tagged ID. */
 export function maybeGetConstructorFromReference(
   value: string | Entity | Reference<any, any, any> | undefined,
 ): MaybeAbstractEntityConstructor<any> | undefined {
+  if (value === undefined) return undefined;
+  if (isEntity(value)) return getBaseMeta(getMetadata(value)).cstr;
+  if (isDbIdReference(value)) return getBaseMeta(value.otherMeta).cstr;
   const id = maybeResolveReferenceToId(value);
   return id ? getConstructorFromTaggedId(id) : undefined;
+}
+
+/** Resolves the base entity constructor for an entity, reference, or tagged ID, throwing on invalid tags. */
+export function getConstructorFromValue(value: unknown): MaybeAbstractEntityConstructor<any> {
+  return maybeGetConstructorFromReference(value as any) ?? getConstructorFromTaggedId(value as string);
 }
 
 function populateConstructorMaps(metas: EntityMetadata[]): void {

@@ -13,7 +13,7 @@ import { type recursiveParentsOperation } from "src/batchloaders/recursiveParent
 import { CacheManager } from "src/CacheManager.ts";
 import { assertClientId, clientIdTag, isClientId } from "src/clientIds.ts";
 import { type ReactiveRule, constraintNameToValidationError } from "src/config.ts";
-import { getConstructorFromTag, getMetadataForType } from "src/configure.ts";
+import { getMetadataForType } from "src/configure.ts";
 import { findByUniqueDataLoader, type findByUniqueOperation } from "src/dataloaders/findByUniqueDataLoader.ts";
 import {
   findCountDataLoader,
@@ -363,13 +363,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** When we're flushing, the connection/transaction. */
   public txn: TX | undefined;
   public entityLimit: number = defaultEntityLimit;
-  readonly #entitiesArray: Entity[] = [];
-  // Incrementally track dirty entities so we don't have to scan `#entityArray` during flush
+  // Incrementally track dirty entities so we don't have to scan `#identityMap.entities` during flush
   readonly #maybePendingFlushEntities: Set<Entity> = new Set();
-  // Indexes loaded entities by root type and `DbId`, plus client IDs (i.e. `a#1`). This keeps
-  // identity lookups O(1) instead of scanning `#entitiesArray`.
+  // Owns all registered entities: registration-order list, per-root-type ID maps and lists, plus client IDs (`a#1`).
   readonly #identityMap = new IdentityMap<Entity>();
-  readonly #entitiesByTag: Map<string, Entity[]> = new Map();
   // Provides field-based indexing for entity types with >1000 entities to optimize findWithNewOrChanged
   readonly #indexManager = new IndexManager();
   #isValidating: boolean = false;
@@ -436,7 +433,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const pluginManager = new PluginManager(this, () => {
       this.#hasVisibilityHook = true;
       // Reads warmed before the hook was installed were never checked by it.
-      for (const entity of this.#entitiesArray) resetReadFields(entity);
+      for (const entity of this.#identityMap.entities) resetReadFields(entity);
     });
 
     if (opts.em) {
@@ -456,13 +453,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
   /** Returns a read-only shallow copy of the currently-loaded entities. */
   get entities(): ReadonlyArray<Entity> {
-    return this.#filterVisible([...this.#entitiesArray]);
+    return this.#filterVisible([...this.#identityMap.entities]);
   }
 
   /** Returns a list of all pending creates, updates, deletes, and m2m changes that would be flushed. */
   get pendingChanges(): PendingChange[] {
     const changes: PendingChange[] = [];
-    for (const entity of this.#entitiesArray) {
+    for (const entity of this.#identityMap.entities) {
       const op = getInstanceData(entity).pendingOperation;
       if (!this.#canViewEntity(entity)) continue;
       switch (op) {
@@ -499,9 +496,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** Returns a read-only list of the currently-loaded entities of `type`. */
   getEntities<T extends Entity>(type: MaybeAbstractEntityConstructor<T>): ReadonlyArray<T> {
     const meta = getMetadata(type);
-    const entities = this.#entitiesByTag.get(meta.tagName) ?? [];
+    const entities = this.#identityMap.entitiesOf(meta);
     // If we're a subtype, `entities` might have base/other subtypes
-    return this.#filterVisible(meta.baseType ? entities.filter((e) => e instanceof type) : entities) as T[];
+    return this.#filterVisible(
+      meta.baseType ? entities.filter((e) => e instanceof type) : (entities as Entity[]),
+    ) as T[];
   }
 
   /** Looks up `id` in the list of already-loaded entities. */
@@ -933,7 +932,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // clause before knowing if it should adjust teh amount.
     const isSelectAll = isSelectAllFilter(where, options.conditions);
     if (isSelectAll) {
-      const tagged = this.#entitiesByTag.get(getMetadata(type).tagName) ?? [];
+      const tagged = this.#identityMap.entitiesOf(getMetadata(type));
       for (const entity of tagged) {
         // Still do an `instanceof` to handle subtypes
         if (entity instanceof type && this.#canViewEntity(entity)) {
@@ -2022,7 +2021,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   async assignNewIds() {
-    let pendingEntities = this.#entitiesArray.filter(
+    let pendingEntities = this.#identityMap.entities.filter(
       (e) => e.isNewEntity && !e.isDeletedEntity && getDbId(e) === undefined,
     );
     await this.getLoader<Entity, Entity>("assign-new-ids", "global", async (entities) => {
@@ -2567,17 +2566,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     this.#batchLoaders = {};
     this.#preloadedRelations = new Map();
     const deepLoad = param && "deepLoad" in param && param.deepLoad;
-    let todo =
+    let todo: EntityW[] =
       param === undefined
-        ? this.#entitiesArray
+        ? [...this.#identityMap.entities]
         : Array.isArray(param)
-          ? param
+          ? [...param]
           : isEntity(param)
             ? [param]
-            : this.#entitiesArray;
-    const done = new Set<Entity>();
+            : [...this.#identityMap.entities];
+    const done = new Set<EntityW>();
     while (todo.length > 0) {
-      const copy = [...todo];
+      const copy = todo;
       copy.forEach((e) => done.add(e));
       todo = [];
 
@@ -3118,7 +3117,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** Returns entities matching the filter using indexed search when available. */
   filterEntities<T extends Entity>(cstr: EntityConstructor<T>, where: Partial<OptsOf<T>>): T[] {
     const meta = getMetadata(cstr);
-    const entities = this.#filterVisible((this.#entitiesByTag.get(meta.tagName) as T[]) ?? []);
+    const entities = this.#filterVisible(this.#identityMap.entitiesOf(meta) as T[]);
     // Don't bother filtering if there's no where clause (particularly b/c IndexManager.findMatching
     // really expects there to be at least 1 condition)
     if (!hasAnyKey(where)) {
@@ -3178,9 +3177,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const newEm = new EntityManager<C, Entity, TX>(ctx as C, { em: oldEm });
     if (allowPendingChanges) newEm.mode = "in-memory-writes";
     // hydrate (ie, create) each entity from the oldEm in the newEm
-    for (const [tag, entities] of oldEm.#entitiesByTag.entries()) {
-      // tags are always defined by the base constructor, so we use that as hydrate expects the base class as its argument
-      const baseCstr = getConstructorFromTag(tag);
+    for (const entities of oldEm.#identityMap.entityGroups()) {
+      // hydrate expects the root/base constructor for the inheritance family
+      const baseCstr = getBaseMeta(getMetadata(entities[0])).cstr;
       let rows = new Array<any>(entities.length);
       let i = 0;
       for (const entity of entities) {
@@ -3213,7 +3212,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // Hydration copies database fields only. Copy persisted entities' client IDs separately,
     // and keep the creation counters so automatic IDs do not reuse deleted entities' numbers.
-    for (const entity of oldEm.#entitiesArray) {
+    for (const entity of oldEm.#identityMap.entities) {
       if (entity.$clientId) {
         const copy = mapEntity(entity);
         getInstanceData(copy).clientId = entity.$clientId;
@@ -3231,7 +3230,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // If we are allowing pending changes, then we need to copy any changes across to newEm
     if (allowPendingChanges) {
-      for (const oldEntity of oldEm.#entitiesArray) {
+      for (const oldEntity of oldEm.#identityMap.entities) {
         const oldInstanceData = getInstanceData(oldEntity);
         if (!(oldInstanceData.isNewEntity || oldInstanceData.isDirtyEntity)) continue;
         const { originalData: oldOriginalData, data: oldData } = oldInstanceData;
@@ -3251,7 +3250,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     // import every loaded concrete (ie, not custom) relation into the new em
-    for (const oldEntity of oldEm.#entitiesArray) {
+    for (const oldEntity of oldEm.#identityMap.entities) {
       const newEntity = mapEntity(oldEntity);
       if (oldEntity.isDeletedEntity) {
         // If the old entity was deleted, that should be persisted in the new em
@@ -3503,20 +3502,15 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /**
    * Registers a newly-instantiated entity with our EntityManager; only called by #doCreate and hydrate.
    *
-   * This does not add the entity to `#identityMap`, because each caller adds it under its own ids.
+   * This adds the entity to `#identityMap`'s entity lists, but not its ID maps, because each caller adds its own IDs.
    */
   #doRegister(entity: Entity, meta?: EntityMetadata): void {
-    // Keep our indexes up to date...
-    getInstanceData(entity).entityIndex = this.#entitiesArray.length;
-    this.#entitiesArray.push(entity);
-
     meta ??= getMetadata(entity);
-    const set = this.#entitiesByTag.get(meta.tagName) ?? [];
-    if (set.length === 0) this.#entitiesByTag.set(meta.tagName, set);
-    set.push(entity);
-    if (this.#entitiesArray.length >= this.entityLimit) {
-      const topTypes = [...this.#entitiesByTag.entries()]
-        .map(([tag, entities]) => ({ tag, count: entities.length }))
+    getInstanceData(entity).entityIndex = this.#identityMap.register(meta, entity);
+    if (this.#identityMap.entities.length >= this.entityLimit) {
+      const topTypes = this.#identityMap
+        .entityGroups()
+        .map((entities) => ({ tag: getMetadata(entities[0]).tagName, count: entities.length }))
         .sort((a, b) => b.count - a.count)
         .slice(0, 3)
         .map(({ tag, count }) => `${tag}=${count}`)
@@ -3582,7 +3576,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     get entities() {
-      return this.#em.#entitiesArray;
+      return this.#em.#identityMap.entities;
     }
 
     get hasFailedFlush() {
@@ -3602,7 +3596,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     getEntities<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>): readonly T[] {
       const meta = getMetadata(type);
-      const entities = this.#em.#entitiesByTag.get(meta.tagName) ?? [];
+      const entities = this.#em.#identityMap.entitiesOf(meta);
       return (meta.baseType ? entities.filter((entity) => entity instanceof type) : entities) as unknown as T[];
     }
 

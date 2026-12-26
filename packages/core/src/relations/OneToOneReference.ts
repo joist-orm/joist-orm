@@ -1,3 +1,4 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
@@ -9,7 +10,6 @@ import {
   type OneToOneField,
   type TaggedId,
   appendStack,
-  deTagId,
   ensureNotDeleted,
   getEmInternalApi,
   getInstanceData,
@@ -154,7 +154,12 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   }
 
   private get idUntaggedMaybe(): string | undefined {
-    return deTagId(this.otherMeta, this.idMaybe);
+    ensureNotDeleted(this.entity, "pending");
+    if (this._isLoaded) {
+      const dbId = this.loaded ? getDbId(this.loaded) : undefined;
+      return dbId === undefined ? undefined : String(dbId);
+    }
+    throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
   }
 
   get isSet(): boolean {

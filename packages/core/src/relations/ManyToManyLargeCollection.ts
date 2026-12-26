@@ -1,8 +1,9 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, appendStack, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadataForField } from "src/EntityMetadata.ts";
-import { type ManyToManyCollection, ensureNotDeleted, getMetadata, normalizeTaggedId, toTaggedId } from "src/index.ts";
+import { type ManyToManyCollection, ensureNotDeleted, getMetadata, toDbId } from "src/index.ts";
 import { lazyField, resolveOtherMeta } from "src/newEntity.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -58,33 +59,34 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    id = normalizeTaggedId(id) as IdOf<U>;
+    const otherId = toDbId(this.otherMeta, id);
+    if (otherId === undefined) return undefined;
 
-    // locallyAdded is never authorative b/c we never become fully loaded (unlike OneToManyCollection),
+    // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query
-    const localAdd = this.locallyAdded.find((u) => u.id === id);
+    const localAdd = this.locallyAdded.find((u) => getDbId(u) === otherId);
     if (localAdd) {
       return localAdd;
     }
 
-    const localRemove = this.locallyRemoved.find((u) => u.id === id);
+    const localRemove = this.locallyRemoved.find((u) => getDbId(u) === otherId);
     if (localRemove) {
       return undefined;
     }
 
-    if (this.entity.isNewEntity) {
+    const ownerId = getDbId(this.entity);
+    if (ownerId === undefined) {
       return undefined;
     }
 
-    // Make a cacheable tuple to look up this specific m2m row
-    const key = `${this.columnName}=${this.entity.id},${this.otherColumnName}=${id}`;
     const includes = await manyToManyFindDataLoader(this.entity.em, this)
-      .load(key)
+      .load({ column1: this.columnName, id1: ownerId, column2: this.otherColumnName, id2: otherId })
       .catch(function find(err) {
         throw appendStack(err, new Error());
       });
-    const taggedId = toTaggedId(this.otherMeta, id);
-    return includes ? getEmInternalApi(this.entity.em).load(this.otherMeta.cstr, taggedId) : undefined;
+    return includes
+      ? (getEmInternalApi(this.entity.em).loadByDbId(this.otherMeta.cstr, otherId) as Promise<U>)
+      : undefined;
   }
 
   async includes(other: U): Promise<boolean> {
@@ -98,14 +100,14 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
       return false;
     }
 
-    if (this.entity.isNewEntity || other.isNewEntity) {
+    const ownerId = getDbId(this.entity);
+    const otherId = getDbId(other);
+    if (ownerId === undefined || otherId === undefined) {
       return false;
     }
 
-    // Make a cacheable tuple to look up this specific m2m row
-    const key = `${this.columnName}=${this.entity.id},${this.otherColumnName}=${other.id}`;
     return manyToManyFindDataLoader(this.entity.em, this)
-      .load(key)
+      .load({ column1: this.columnName, id1: ownerId, column2: this.otherColumnName, id2: otherId })
       .catch(function includes(err) {
         throw appendStack(err, new Error());
       });

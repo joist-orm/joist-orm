@@ -1,3 +1,4 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { lensDataLoader } from "src/dataloaders/lensDataLoader.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { appendStack, getEmInternalApi } from "src/EntityManager.ts";
@@ -143,14 +144,14 @@ async function loadLensPathAsync<T extends Entity, V>(
       if (isReadOnlyArray(start)) {
         const em = start[0].em;
         return (await lensDataLoader(em, meta.cstr, true, paths)
-          .loadMany(start.map((e) => e.idTagged))
+          .loadMany(start.map((e) => getDbId(e) ?? e.idDb))
           .catch(function loadLens(err) {
             throw appendStack(err, new Error());
           })) as V;
       } else {
         const em = start.em;
         return (await lensDataLoader(em, meta.cstr, false, paths)
-          .load(start.idTagged)
+          .load(getDbId(start) ?? start.idDb)
           .catch(function loadLens(err) {
             throw appendStack(err, new Error());
           })) as V;

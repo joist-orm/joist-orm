@@ -1,7 +1,7 @@
 import type DataLoader from "dataloader";
 import type { Entity } from "src/Entity.ts";
 import type { EntityManager } from "src/EntityManager.ts";
-import { keyToNumber, tagId } from "src/keys.ts";
+import { type DbId, normalizeDbId } from "src/keys.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import type { ManyToManyCollection } from "src/relations/ManyToManyCollection.ts";
 import type { ManyToManyLargeCollection } from "src/relations/ManyToManyLargeCollection.ts";
@@ -9,17 +9,27 @@ import { abbreviation } from "src/utils.ts";
 
 export const manyToManyFindOperation = "m2m-find";
 
+/** Batch key identifying a single `(column1=id1, column2=id2)` join-row lookup. */
+export interface ManyToManyFindKey {
+  column1: string;
+  id1: DbId;
+  column2: string;
+  id2: DbId;
+}
+
 /** Batches m2m.find/include calls (i.e. that don't fully load the m2m relation). */
 export function manyToManyFindDataLoader<T extends Entity, U extends Entity>(
   em: EntityManager,
   collection: ManyToManyCollection<T, U> | ManyToManyLargeCollection<T, U>,
-): DataLoader<string, boolean> {
-  return em.getLoader(manyToManyFindOperation, collection.joinTableName, (keys) => load(collection, keys));
+): DataLoader<ManyToManyFindKey, boolean, string> {
+  return em.getLoader(manyToManyFindOperation, collection.joinTableName, (keys) => load(collection, keys), {
+    cacheKeyFn: (key) => m2mPairKey(key.column1, key.id1, key.column2, key.id2),
+  });
 }
 
 async function load<T extends Entity, U extends Entity>(
   collection: ManyToManyCollection<T, U> | ManyToManyLargeCollection<T, U>,
-  keys: ReadonlyArray<string>,
+  keys: ReadonlyArray<ManyToManyFindKey>,
 ): Promise<boolean[]> {
   const { joinTableName } = collection;
   const { em } = collection.entity;
@@ -33,12 +43,9 @@ async function load<T extends Entity, U extends Entity>(
       kind: "exp",
       op: "or",
       conditions: keys.map((key) => {
-        const [one, two] = key.split(",");
-        const [columnOne, idOne] = one.split("=");
-        const [columnTwo, idTwo] = two.split("=");
         // Pick the right meta i.e. tag_id --> TagMeta or book_id --> BookMeta
         const [meta1, meta2] =
-          collection.columnName === columnOne
+          collection.columnName === key.column1
             ? [collection.meta, collection.otherMeta]
             : [collection.otherMeta, collection.meta];
         return {
@@ -48,16 +55,16 @@ async function load<T extends Entity, U extends Entity>(
             {
               kind: "column",
               alias,
-              column: columnOne,
+              column: key.column1,
               dbType: meta1.idDbType,
-              cond: { kind: "eq", value: keyToNumber(meta1, idOne) },
+              cond: { kind: "eq", value: key.id1 },
             },
             {
               kind: "column",
               alias,
-              column: columnTwo,
+              column: key.column2,
               dbType: meta2.idDbType,
-              cond: { kind: "eq", value: keyToNumber(meta2, idTwo) },
+              cond: { kind: "eq", value: key.id2 },
             },
           ],
         };
@@ -79,16 +86,28 @@ async function load<T extends Entity, U extends Entity>(
   const meta1 = collection.meta;
   const meta2 = collection.otherMeta;
 
-  // Because keys might come from either side of the m2m relationship, build
-  // a list of both `foo_id=2,bar_id=3` and `bar_id=3,foo_id=2` to make the
-  // final return value just a map of `Set.has`.
-  const found = new Set(
-    rows.flatMap((dbRow) => {
-      const a = `${column1}=${tagId(meta1, dbRow[column1] as number)}`;
-      const b = `${column2}=${tagId(meta2, dbRow[column2] as number)}`;
-      return [`${a},${b}`, `${b},${a}`];
-    }),
-  );
+  // Canonicalize the column order so lookups from either side of the join table match one key.
+  const found = new Set<string>();
+  for (const dbRow of rows) {
+    const id1 = normalizeDbId(meta1, dbRow[column1]);
+    const id2 = normalizeDbId(meta2, dbRow[column2]);
+    if (id1 !== undefined && id2 !== undefined) {
+      found.add(m2mPairKey(column1, id1, column2, id2));
+    }
+  }
 
-  return keys.map((key) => found.has(key));
+  return keys.map((key) => found.has(m2mPairKey(key.column1, key.id1, key.column2, key.id2)));
+}
+
+/** Builds an order-independent, delimiter-safe cache key for a join-table `(col, id)` pair. */
+function m2mPairKey(colA: string, idA: DbId, colB: string, idB: DbId): string {
+  // Sort by column name so lookups from either side produce the same key.
+  // Length-prefix the first ID so `|` or `:` in a `text` PK cannot shift the `|` boundary.
+  if (colA <= colB) {
+    const aStr = String(idA);
+    return `${colA}:${aStr.length}:${aStr}|${colB}:${idB}`;
+  } else {
+    const bStr = String(idB);
+    return `${colB}:${bStr.length}:${bStr}|${colA}:${idA}`;
+  }
 }

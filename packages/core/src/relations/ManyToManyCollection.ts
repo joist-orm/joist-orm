@@ -1,3 +1,4 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
 import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
@@ -5,6 +6,7 @@ import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import {
   type Collection,
+  type DbId,
   type Entity,
   type EntityMetadata,
   type IdOf,
@@ -15,8 +17,7 @@ import {
   getInstanceData,
   getMetadata,
   getMetadataForField,
-  normalizeTaggedId,
-  toTaggedId,
+  toDbId,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
@@ -107,28 +108,32 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    id = normalizeTaggedId(id) as IdOf<U>;
-    const inMemory = this.#state.find(id);
+    const otherId = toDbId(this.otherMeta, id);
+    if (otherId === undefined) return undefined;
+    const inMemory = this.#state.find(otherId);
     if (inMemory) return inMemory;
     if (this.#state.isLoaded) return undefined;
-    const key = `${this.columnName}=${this.entity.id},${this.otherColumnName}=${id}`;
+    const ownerId = getDbId(this.entity);
+    if (ownerId === undefined) return undefined;
     const includes = await manyToManyFindDataLoader(this.entity.em, this)
-      .load(key)
+      .load({ column1: this.columnName, id1: ownerId, column2: this.otherColumnName, id2: otherId })
       .catch(function load(err) {
         throw appendStack(err, new Error());
       });
-    const taggedId = toTaggedId(this.otherMeta, id);
-    return includes ? (getEmInternalApi(this.entity.em).load(this.otherMeta.cstr, taggedId) as Promise<U>) : undefined;
+    return includes
+      ? (getEmInternalApi(this.entity.em).loadByDbId(this.otherMeta.cstr, otherId) as Promise<U>)
+      : undefined;
   }
 
   async includes(other: U): Promise<boolean> {
     ensureNotDeleted(this.entity, "pending");
     const inMemory = this.#state.includesInMemory(other);
     if (inMemory !== undefined) return inMemory;
-    if (other.isNewEntity) return false;
-    const key = `${this.columnName}=${this.entity.id},${this.otherColumnName}=${other.id}`;
+    const ownerId = getDbId(this.entity);
+    const otherId = getDbId(other);
+    if (ownerId === undefined || otherId === undefined) return false;
     return manyToManyFindDataLoader(this.entity.em, this)
-      .load(key)
+      .load({ column1: this.columnName, id1: ownerId, column2: this.otherColumnName, id2: otherId })
       .catch(function includes(err) {
         throw appendStack(err, new Error());
       });
@@ -379,8 +384,8 @@ interface M2MState<T extends Entity, U extends Entity> {
   set(values: readonly U[]): M2MState<T, U>;
   /** Returns the current entities; throws if not loaded (except PendingSet returns pending values). */
   doGet(): U[];
-  /** Finds an entity by id in memory; returns undefined if not found or not tracked. */
-  find(id: IdOf<U>): U | undefined;
+  /** Finds an entity in memory by `DbId`, or returns `undefined` if this state doesn't hold it. */
+  find(otherId: DbId): U | undefined;
   /** Checks if entity is in memory; returns undefined if async lookup needed. */
   includesInMemory(other: U): boolean | undefined;
   /** Applies loaded DB entities; always transitions to Loaded. */
@@ -428,7 +433,7 @@ class UnloadedPristineState<T extends Entity, U extends Entity> implements M2MSt
     throw new Error(`${this.#m2m.entity}.${this.#m2m.fieldName}.get was called when not loaded`);
   }
 
-  find(_id: IdOf<U>): U | undefined {
+  find(_otherId: DbId): U | undefined {
     return undefined;
   }
 
@@ -493,8 +498,8 @@ class UnloadedAddedRemovedState<T extends Entity, U extends Entity> implements M
     throw new Error(`${this.#m2m.entity}.${this.#m2m.fieldName}.get was called when not loaded`);
   }
 
-  find(id: IdOf<U>): U | undefined {
-    return this.#added.find((u) => u.id === id);
+  find(otherId: DbId): U | undefined {
+    return this.#added.find((u) => getDbId(u) === otherId);
   }
 
   includesInMemory(other: U): boolean | undefined {
@@ -570,8 +575,8 @@ class PendingSetState<T extends Entity, U extends Entity> implements M2MState<T,
     return this.#pendingSet;
   }
 
-  find(id: IdOf<U>): U | undefined {
-    return this.#pendingSet.find((u) => u.id === id);
+  find(otherId: DbId): U | undefined {
+    return this.#pendingSet.find((u) => getDbId(u) === otherId);
   }
 
   includesInMemory(other: U): boolean | undefined {
@@ -665,8 +670,8 @@ class LoadedState<T extends Entity, U extends Entity> implements M2MState<T, U> 
     return this.#loaded;
   }
 
-  find(id: IdOf<U>): U | undefined {
-    return this.#loaded.find((u) => u.id === id);
+  find(otherId: DbId): U | undefined {
+    return this.#loaded.find((u) => getDbId(u) === otherId);
   }
 
   includesInMemory(other: U): boolean | undefined {

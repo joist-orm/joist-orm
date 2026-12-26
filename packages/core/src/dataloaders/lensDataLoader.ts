@@ -1,6 +1,6 @@
 import type DataLoader from "dataloader";
 import { type Entity } from "src/Entity.ts";
-import { type EntityManager, type MaybeAbstractEntityConstructor, type TaggedId } from "src/EntityManager.ts";
+import { type EntityManager, type MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
 import {
   type EntityMetadata,
   type ManyToOneField,
@@ -9,7 +9,7 @@ import {
   getBaseMeta,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { deTagIds, tagId } from "src/keys.ts";
+import { type DbId, normalizeDbId } from "src/keys.ts";
 import { mapPathsToTarget } from "src/loading/loadLens.ts";
 import {
   type ParsedFindQuery,
@@ -34,7 +34,7 @@ export function lensDataLoader<T extends Entity>(
   type: MaybeAbstractEntityConstructor<T>,
   startIsArray: boolean,
   paths: string[],
-): DataLoader<TaggedId, T | T[]> {
+): DataLoader<DbId, T | T[] | undefined> {
   // Batch lens loads by type + path to avoid N+1s
   const batchKey = `${type.name}-${paths.join("/")}`;
   return em.getLoader(lensOperation, batchKey, async (sourceIds) => {
@@ -114,7 +114,7 @@ export function lensDataLoader<T extends Entity>(
               alias,
               column: "id",
               dbType: other.idDbType,
-              cond: { kind: "in", value: deTagIds(source, sourceIds) },
+              cond: { kind: "in", value: sourceIds },
             });
           }
           lastAlias = alias;
@@ -141,7 +141,7 @@ export function lensDataLoader<T extends Entity>(
               alias: lastAlias,
               column: field.serde.columns[0].columnName,
               dbType: field.serde.columns[0].dbType,
-              cond: { kind: "in", value: deTagIds(source, sourceIds) },
+              cond: { kind: "in", value: sourceIds },
             });
             // Need to add filter for soft-deleted...
           }
@@ -176,7 +176,7 @@ export function lensDataLoader<T extends Entity>(
               alias,
               column: "id",
               dbType: other.idDbType,
-              cond: { kind: "in", value: deTagIds(source, sourceIds) },
+              cond: { kind: "in", value: sourceIds },
             });
           }
           resultIsArray = true;
@@ -192,11 +192,11 @@ export function lensDataLoader<T extends Entity>(
     const rows = await em["executeFind"](target, lensOperation, query, {});
 
     // Group the target entities (i.e. BookReview) by the source id we reached them from.
-    const entitiesBySourceId = new Map(
-      [...groupBy(rows, (row) => row["__source_id"]).entries()].map(([sourceId, rows]) => {
+    const entitiesBySourceId = new Map<DbId, T[]>(
+      [...groupBy(rows, (row) => normalizeDbId(source, row["__source_id"])!).entries()].map(([sourceId, rows]) => {
         // We may technically re-hydrate the same entity twice if it was reached
         // via multiple sources, but that should be fine/get deduped by hydrate.
-        return [tagId(source, sourceId), em.hydrate(target.cstr, rows)];
+        return [sourceId, em.hydrate(target.cstr, rows)];
       }),
     );
 

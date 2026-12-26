@@ -1370,4 +1370,19 @@ describe("ManyToManyCollection", () => {
       expect(book.tags.get).toBe(tags);
     });
   });
+
+  it("finds locally-added new entities with preassigned ids", async () => {
+    // Given an existing book with a newly added tag that has a preassigned id
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const existingBook = await em.load(Book, "b:1");
+    const newT = newTag(em, { name: "t1" });
+    existingBook.tags.add(newT);
+    await em.assignNewIds();
+    // When searching the unloaded collection by the preassigned id
+    const foundTag = await existingBook.tags.find(newT.id);
+    // Then the collection returns the locally-added new tag from memory
+    expect(foundTag).toMatchEntity(newT);
+  });
 });

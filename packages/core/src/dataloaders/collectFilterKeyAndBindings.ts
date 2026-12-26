@@ -198,18 +198,13 @@ function collectRelation(
     return true;
   }
 
-  const singleId =
-    typeof value === "string" || typeof value === "number"
-      ? value
-      : isEntity(value) || isReferenceLike(value)
-        ? value.idTaggedMaybe
-        : undefined;
-  if (singleId !== undefined) {
+  if (typeof value === "string" || typeof value === "number" || isEntity(value) || isReferenceLike(value)) {
+    const dbValue = relationIdColumn(field).mapToDb(value);
+    if (dbValue === undefined) return false;
     out.key += ":s;";
-    out.bindings.push(relationIdColumn(field).mapToDb(singleId));
+    out.bindings.push(dbValue);
     return true;
   }
-  if (isEntity(value) || isReferenceLike(value)) return false;
 
   if (Array.isArray(value)) {
     if (value.length === 0) return false;
@@ -217,10 +212,10 @@ function collectRelation(
     const ids = new Array(value.length);
     for (let i = 0; i < value.length; i++) {
       const item = value[i];
-      if (typeof item === "string" || typeof item === "number") {
-        ids[i] = col.mapToDb(item);
-      } else if (isEntity(item) && item.idTaggedMaybe !== undefined) {
-        ids[i] = col.mapToDb(item.idTaggedMaybe);
+      if (typeof item === "string" || typeof item === "number" || isEntity(item)) {
+        const dbValue = col.mapToDb(item);
+        if (dbValue === undefined) return false;
+        ids[i] = dbValue;
       } else {
         return false;
       }

@@ -1,3 +1,4 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
@@ -5,6 +6,7 @@ import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
 import { getStoredField, isSoftDeleted } from "src/fields.ts";
 import {
   type Collection,
+  type DbId,
   type Entity,
   type EntityMetadata,
   type IdOf,
@@ -15,7 +17,7 @@ import {
   getInstanceData,
   getMetadata,
   getMetadataForField,
-  normalizeTaggedId,
+  toDbId,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
@@ -87,13 +89,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    id = normalizeTaggedId(id) as IdOf<U>;
-    const inMemory = this.#state.find(id);
+    const otherId = toDbId(this.otherMeta, id);
+    if (otherId === undefined) return undefined;
+    const inMemory = this.#state.find(otherId);
     if (inMemory) return inMemory;
     if (this.#state.isLoaded) return undefined;
-    const key = `id=${id},${this.#field.otherColumnName}=${this.entity.id}`;
+    const ownerId = getDbId(this.entity);
+    if (ownerId === undefined) return undefined;
     return oneToManyFindDataLoader(this.entity.em, this)
-      .load(key)
+      .load({ otherId, ownerId })
       .catch(function find(err) {
         throw appendStack(err, new Error());
       });
@@ -241,6 +245,10 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#field.otherFieldName as keyof U & string;
   }
 
+  public get otherColumnName(): string {
+    return this.#field.otherColumnName;
+  }
+
   current(opts?: { withDeleted?: boolean }): U[] {
     return this.filterDeleted(this.#state.current(), opts);
   }
@@ -382,7 +390,7 @@ interface O2MState<T extends Entity, U extends Entity> {
   set(values: readonly U[]): O2MState<T, U>;
   /** Returns the current members. Callers must copy the array before changing it, because it may be our own state. */
   doGet(): readonly U[];
-  find(id: IdOf<U>): U | undefined;
+  find(otherId: DbId): U | undefined;
   applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U>;
   current(): readonly U[];
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U>;
@@ -426,7 +434,7 @@ class O2MUnloadedPristineState<T extends Entity, U extends Entity> implements O2
     throw new Error("get was called when not loaded");
   }
 
-  find(_id: IdOf<U>): U | undefined {
+  find(_otherId: DbId): U | undefined {
     return undefined;
   }
 
@@ -498,9 +506,9 @@ class O2MUnloadedAddedRemovedState<T extends Entity, U extends Entity> implement
     throw new Error("get was called when not loaded");
   }
 
-  find(id: IdOf<U>): U | undefined {
+  find(otherId: DbId): U | undefined {
     for (const u of this.#added) {
-      if (!u.isNewEntity && u.id === id) return u;
+      if (getDbId(u) === otherId) return u;
     }
     return undefined;
   }
@@ -583,9 +591,9 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
     return [...this.#pendingValues];
   }
 
-  find(id: IdOf<U>): U | undefined {
+  find(otherId: DbId): U | undefined {
     for (const u of this.#pendingValues) {
-      if (!u.isNewEntity && u.id === id) return u;
+      if (getDbId(u) === otherId) return u;
     }
     return undefined;
   }
@@ -733,9 +741,9 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     return loaded instanceof Set ? [...loaded] : loaded;
   }
 
-  find(id: IdOf<U>): U | undefined {
+  find(otherId: DbId): U | undefined {
     for (const other of this.#loaded) {
-      if (!other.isNewEntity && other.id === id) return other;
+      if (getDbId(other) === otherId) return other;
     }
     return undefined;
   }

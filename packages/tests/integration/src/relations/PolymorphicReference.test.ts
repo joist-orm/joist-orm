@@ -430,4 +430,20 @@ describe("PolymorphicReference", () => {
     expectTypeOf<GraphQLCommentScopePoly>().toEqualTypeOf<CommentScopePoly>();
     expect(owner).toBe(group);
   });
+
+  it("keeps polymorphic comments separate when different parent types share a raw database id", async () => {
+    // Given an author and a book that both have raw database id 1, with a comment on the author
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    const book = await em.load(Book, "b:1");
+    const comment = await em.load(Comment, "comment:1");
+    // When the comment moves from author 1 to book 1 before either parent loads its comments
+    comment.parent.set(book);
+    // Then author 1 has no comments and book 1 owns the comment
+    expect(await author.comments.load()).toEqual([]);
+    expect(await book.comments.load()).toMatchEntity([comment]);
+  });
 });

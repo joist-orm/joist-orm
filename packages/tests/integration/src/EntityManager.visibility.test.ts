@@ -1,4 +1,12 @@
-import { type Entity, Plugin, getEmInternalApi, getField, isInTrustedContext, runInTrustedContext } from "joist-orm";
+import {
+  type Entity,
+  NotFoundError,
+  Plugin,
+  getEmInternalApi,
+  getField,
+  isInTrustedContext,
+  runInTrustedContext,
+} from "joist-orm";
 import { Author, Book, ParentGroup } from "src/entities";
 import { insertAuthor, insertBook, insertParentGroup, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
@@ -667,6 +675,28 @@ describe("EntityManager.visibility", () => {
     plugin.invalidatePermissions();
     // Then the plugin denies the next read
     expect(() => author.books.get).toThrow("Cannot read books");
+  });
+
+  it("enforces visibility on changes.originalEntity when loading an m2o by DbId", async () => {
+    // Given two authors and a book assigned to the first author
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    let hideFirstAuthor = false;
+    class HideFirstAuthorPlugin extends Plugin {
+      canViewEntity(entity: any): boolean {
+        return !(hideFirstAuthor && entity instanceof Author && entity.firstName === "a1");
+      }
+    }
+    const em = newEntityManager();
+    em.addPlugin(new HideFirstAuthorPlugin());
+    const book = await em.load(Book, "b:1");
+    // When we reassign the book's author and the visibility plugin hides the original author
+    const a2 = await em.load(Author, "a:2");
+    book.author.set(a2);
+    hideFirstAuthor = true;
+    // Then changes.author.originalEntity still enforces the visibility check
+    await expect(book.changes.author.originalEntity).rejects.toThrow(NotFoundError);
   });
 });
 

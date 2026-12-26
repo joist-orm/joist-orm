@@ -1,7 +1,8 @@
 import { groupBy } from "joist-utils";
 import { getConstructorFromTaggedId, getMetadataForTable } from "src/configure.ts";
-import type { Entity } from "src/Entity.ts";
-import { type EntityMetadata, type Field, getBaseMeta } from "src/EntityMetadata.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
+import type { MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
+import { type EntityMetadata, type Field, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { ConditionBuilder } from "src/queries/ConditionBuilder.ts";
 import { type ConditionInput, predicateBrand } from "src/queries/conditions.ts";
 import { filterSoftDeletes, lazyExcludedSelects, stiSubtypeFilter } from "src/queries/entityQueryUtils.ts";
@@ -21,6 +22,7 @@ import { isDeferredCondition } from "src/queries/sql/Expr.ts";
 import { kq, kqDot } from "src/queries/sql/keywords.ts";
 import { ORDER_BY_DIRECTIONS } from "src/queries/sql/query.ts";
 import { type ParsedEntityFilter, mapToDb, parseEntityFilter, parseValueFilter } from "src/queries/valueFilters.ts";
+import { isDbIdReference } from "src/relations/Reference.ts";
 import { abbreviation, fail } from "src/utils.ts";
 
 // `skipCondition` lives in its own leaf module, shared by domain aliases and SQL expressions
@@ -431,13 +433,13 @@ export function parseFindQuery(meta: EntityMetadata, filter: any, opts: FindPars
           // We're left with basically a ValueFilter against the ids
           // For now only support eq/ne/in/is-null
           if (f.kind === "eq" || f.kind === "ne") {
+            const cstr = getFilterConstructor(f.value);
             const comp = field.components.find((p) => {
               const otherMeta = p.otherMetadata();
-              const cstr = getConstructorFromTaggedId(f.value as string);
-              // tagged ids from subclasses always map to the base class, so we should compare to the base class if we don't directly match
+              // Subclass entities and tagged IDs map to their base type, so match the component's `baseType` as a fallback.
               return otherMeta.cstr === cstr || otherMeta.baseType === cstr.name;
             });
-            if (!comp) fail(`Invalid tagged id passed to ${meta.type}.${key}: ${f.value}`);
+            if (!comp) fail(`Invalid tagged id passed to ${meta.type}.${key}: ${formatPolyFilterValue(f.value)}`);
             const column = field.serde.columns.find((c) => c.columnName === comp.columnName)!;
             targetCb.addValueFilter(fa, column, f);
           } else if (f.kind === "is-null") {
@@ -473,15 +475,15 @@ export function parseFindQuery(meta: EntityMetadata, filter: any, opts: FindPars
               return;
             }
             // Split up the ids by constructor
-            const idsByConstructor = groupBy(f.value, (id) => getConstructorFromTaggedId(id as string).name);
+            const idsByConstructor = groupBy(f.value, (id) => getFilterConstructor(id).name);
             // Or together `parent_book_id in (1,2,3) OR parent_author_id IN (4,5,6)`
             // ...if there is a `parent IN [b:1, b:2, a:1, null]` we'd need to pull the `null` out and do an `OR (all columns are null)`...
             const conditions = Object.entries(idsByConstructor).map(([cstrName, ids]) => {
               const column =
                 field.serde.columns.find(
-                  // tagged ids from subclasses always map to the base class, so we should compare to the base class if we don't directly match
+                  // Match the base type or a subtype component (see the `eq`/`ne` branch above).
                   (c) => c.otherMetadata().cstr.name === cstrName || c.otherMetadata().baseType === cstrName,
-                ) ?? fail(`Invalid tagged ids passed to ${meta.type}.${key}: ${ids}`);
+                ) ?? fail(`Invalid tagged ids passed to ${meta.type}.${key}: ${ids.map(formatPolyFilterValue)}`);
               return {
                 kind: "column",
                 alias: fa,
@@ -895,6 +897,20 @@ function checkDomainCondition(condition: ConditionInput | undefined): void {
   } else if ("or" in condition && condition.or) {
     for (const child of condition.or) checkDomainCondition(child);
   }
+}
+
+/** Resolves the base entity constructor for a polymorphic filter value without allocating a tagged ID. */
+function getFilterConstructor(value: unknown): MaybeAbstractEntityConstructor<any> {
+  if (isEntity(value)) return getBaseMeta(getMetadata(value)).cstr;
+  if (isDbIdReference(value)) return getBaseMeta(value.otherMeta).cstr;
+  return getConstructorFromTaggedId(value as string);
+}
+
+/** Formats a polymorphic filter value as a tagged ID for invalid-target error messages. */
+function formatPolyFilterValue(value: unknown): unknown {
+  if (isEntity(value)) return value.idTagged;
+  if (isDbIdReference(value)) return value.idTaggedMaybe;
+  return value;
 }
 
 /** Resolves every `DeferredAliasCondition` in `query` against the parse's alias bindings. */

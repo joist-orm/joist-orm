@@ -12156,7 +12156,7 @@ __metadata:
     joist-migration-utils: "workspace:*"
     joist-test-utils: "workspace:*"
     joist-utils: "workspace:*"
-    postgrejs: "npm:3.18.1"
+    postgrejs: "npm:3.18.2"
     tsconfig-paths: "npm:^4.2.0"
     typescript: "npm:7.1.2"
   peerDependencies:
@@ -12320,7 +12320,7 @@ __metadata:
     kelonio: "npm:^0.12.0"
     knex: "npm:3.3.0"
     mitata: "npm:^1.0.34"
-    postgrejs: "npm:3.18.1"
+    postgrejs: "npm:3.18.2"
     postgres: "npm:^4.3.0"
     superstruct: "npm:^2.0.2"
     tsconfig-paths: "npm:^4.2.0"
@@ -12417,7 +12417,7 @@ __metadata:
     joist-test-utils: "workspace:*"
     joist-utils: "workspace:*"
     node-pg-migrate: "npm:^9.0.1"
-    postgrejs: "npm:3.18.1"
+    postgrejs: "npm:3.18.2"
     superstruct: "npm:^2.0.2"
     temporal-polyfill: "npm:^1.0.9"
     tsconfig-paths: "npm:^4.2.0"
@@ -12913,14 +12913,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"lightning-pool@npm:^4.15.1":
-  version: 4.15.1
-  resolution: "lightning-pool@npm:4.15.1"
+"lightning-pool@npm:^4.15.3":
+  version: 4.15.3
+  resolution: "lightning-pool@npm:4.15.3"
   dependencies:
     doublylinked: "npm:^2.5.6"
     putil-promisify: "npm:^1.10.1"
     tslib: "npm:^2.9.1"
-  checksum: 10/7b40bfcb371da9629e353ae13512b357db2967a7c475de227d636b5473e39dba438b1e5c0fb852c6151b7919611a4b0eecdaf2b077ad7169089e3637414794c2
+  checksum: 10/5a92a15689fc09e5187a809205e0d61b79f3d8ab3bc4ec3b27e0fa60482a309bd7d66c1cf1dd664a02512ca79c5a2d8bef6fc450488788d5791f160bfa5e26da
   languageName: node
   linkType: hard
 
@@ -15950,19 +15950,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"postgrejs@npm:3.18.1":
-  version: 3.18.1
-  resolution: "postgrejs@npm:3.18.1"
+"postgrejs@npm:3.18.2":
+  version: 3.18.2
+  resolution: "postgrejs@npm:3.18.2"
   dependencies:
     "@jsopen/objects": "npm:^2.3.4"
     doublylinked: "npm:^2.5.6"
     flexy-buffer: "npm:^1.1.2"
-    lightning-pool: "npm:^4.15.1"
+    lightning-pool: "npm:^4.15.3"
     power-tasks: "npm:^1.14.2"
     putil-promisify: "npm:^1.10.1"
     putil-varhelpers: "npm:^1.7.0"
     tslib: "npm:^2.9.1"
-  checksum: 10/10b7a9cd123945f8d09f933a56d1412a55d977ae6445e5ed54bfd3d629998d0b00eaf963bc4ddcb77f91d3831c0536a3034502282b32682b7270f197b9b3a735
+  checksum: 10/8f67bcf281755a637d4a5dda7721e2e1ee4a36b072423017e511e316a822bd1636dfb6f1531e191e0296109d0a4ae6e930f003e9b175223e7a686fd40fc37b2b
   languageName: node
   linkType: hard
 

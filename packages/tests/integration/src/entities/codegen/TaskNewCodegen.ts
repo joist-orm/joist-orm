@@ -17,6 +17,7 @@ import {
   hasRecursiveParents,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -60,6 +61,7 @@ import {
   type TaskItem,
   type TaskItemId,
   type TaskNew,
+  taskNewMeta,
   type TaskOpts,
   type TaskOrder,
 } from "../entities";
@@ -201,7 +203,7 @@ export abstract class TaskNewCodegen extends Task implements Entity {
   declare readonly tags: Collection<TaskNew, Tag>;
 
   get id(): TaskNewId {
-    return this.idMaybe || failNoIdYet("TaskNew");
+    return this.idMaybe ?? failNoIdYet("TaskNew");
   }
 
   get idMaybe(): TaskNewId | undefined {
@@ -213,6 +215,14 @@ export abstract class TaskNewCodegen extends Task implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 256) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(taskNewMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 256) !== 0 ? this.__values.id : getColdField(this, "id", 8);
   }
 

@@ -1,8 +1,8 @@
 import * as crypto from "crypto";
 
-import { getInstanceData } from "src/BaseEntity.ts";
+import { getDbId, getInstanceData } from "src/BaseEntity.ts";
 import type { Todo } from "src/flush/Todo.ts";
-import { keyToTaggedId } from "src/keys.ts";
+import { normalizeDbId } from "src/keys.ts";
 import { kq } from "src/queries/sql/keywords.ts";
 
 export interface IdAssigner {
@@ -40,7 +40,7 @@ export class SequenceIdAssigner implements IdAssigner {
     const seqStatements: string[] = [];
     Object.values(todos).forEach((todo) => {
       // Even if we have INSERTs, the user may have already assigned ids...
-      const needsIds = todo.inserts.filter((e) => e.idMaybe === undefined);
+      const needsIds = todo.inserts.filter((e) => getDbId(e) === undefined);
       if (needsIds.length > 0) {
         // Quote camel-cased names, because Postgres lower-cases an unquoted name, even inside `nextval('...')`.
         // I.e. `nextval('Publisher_id_seq')` looks for a `publisher_id_seq` sequence.
@@ -55,9 +55,9 @@ export class SequenceIdAssigner implements IdAssigner {
       const result = await this.#runner(sql, txn);
       let i = 0;
       Object.values(todos).forEach((todo) => {
-        for (const insert of todo.inserts.filter((e) => e.idMaybe === undefined)) {
-          // Use todo.metadata so that all subtypes get their base type's tag
-          getInstanceData(insert).data["id"] = keyToTaggedId(todo.metadata, result[i++]["nextval"]);
+        for (const insert of todo.inserts.filter((e) => getDbId(e) === undefined)) {
+          // Postgres returns `nextval` as a bigint string, so normalize it into the column's `DbId`.
+          getInstanceData(insert).data["id"] = normalizeDbId(todo.metadata, result[i++]["nextval"]);
         }
       });
     }
@@ -73,8 +73,8 @@ export class RandomUuidAssigner implements IdAssigner {
   async assignNewIds(todos: Record<string, Todo>): Promise<void> {
     Object.values(todos).forEach((todo) => {
       for (const insert of todo.inserts) {
-        if (insert.idTaggedMaybe !== undefined) continue;
-        getInstanceData(insert).data["id"] = keyToTaggedId(todo.metadata, crypto.randomUUID());
+        if (getDbId(insert) !== undefined) continue;
+        getInstanceData(insert).data["id"] = crypto.randomUUID();
       }
     });
   }
@@ -105,10 +105,10 @@ export class TestUuidAssigner implements IdAssigner {
         const tag = todo.metadata.tagName.substring(0, 4).padStart(4, "0");
         this.nextId[tag] ??= 0;
         for (const insert of todo.inserts) {
-          if (insert.idTaggedMaybe !== undefined) continue;
+          if (getDbId(insert) !== undefined) continue;
           const id = String(this.nextId[tag]++);
           const uuid = `00000000-0000-0000-${tag}-${id.padStart(12, "0")}`;
-          getInstanceData(insert).data["id"] = keyToTaggedId(todo.metadata, uuid);
+          getInstanceData(insert).data["id"] = uuid;
         }
       }
     });

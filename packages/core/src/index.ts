@@ -7,6 +7,7 @@ import { type EntityMetadata, getBaseMeta, getMetadata } from "src/EntityMetadat
 import { getField, setField } from "src/fields.ts";
 import { getProperties } from "src/getProperties.ts";
 import { isDeleted } from "src/InstanceData.ts";
+import { toDbId } from "src/keys.ts";
 import type { New } from "src/loading/loadHints.ts";
 import { isAllSqlPaths } from "src/loading/loadLens.ts";
 import { FactoryInitialValue } from "src/newTestInstance.ts";
@@ -452,9 +453,10 @@ export function setOpt<T extends Entity>(
     // If setting an explicit id, go through setField, otherwise use
     // `entity[key]` to set the value directly to that we go through setters.
     if (key === "id" && entity.isNewEntity) {
+      const dbId = toDbId(meta, value);
       // Reject ID changes even before insertion: they would invalidate identity-map entries and cached ID conversions.
-      if (current !== undefined && current !== value) fail(`Cannot change assigned id of ${meta.type}`);
-      setField(entity, key, value);
+      if (current !== undefined && current !== dbId) fail(`Cannot change assigned id of ${meta.type}`);
+      setField(entity, key, dbId);
     } else {
       (entity as any)[key] = value;
     }

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 
 import { isDefined } from "src/EntityManager.ts";
-import { keyToNumber, keyToTaggedId, maybeResolveReferenceToId } from "src/keys.ts";
+import { type DbId, keyToNumber, keyToTaggedId, maybeResolveReferenceToId, normalizeDbId } from "src/keys.ts";
 import { getRuntimeConfig } from "src/runtimeConfig.ts";
 import { type Temporal, requireTemporal } from "src/serde/temporal.ts";
 import {
@@ -429,6 +429,11 @@ export class KeySerde implements ScalarCodec {
   /** Converts a physical primary or foreign key to a tagged id. */
   mapFromDb(value: unknown): string | undefined {
     return keyToTaggedId(this.meta, value as string | number);
+  }
+
+  /** Converts a physical key to its canonical raw `DbId` without allocating a tag prefix. */
+  mapFromDbRaw(value: unknown): DbId | undefined {
+    return normalizeDbId(this.meta, value);
   }
 
   mapFromJsonAgg(value: any): any {

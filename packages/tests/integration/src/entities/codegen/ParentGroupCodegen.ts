@@ -17,6 +17,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type LazyField,
   type Lens,
   type Loaded,
@@ -51,6 +52,7 @@ import {
   EntityManager,
   newParentGroup,
   type ParentGroup,
+  parentGroupMeta,
   type ParentItem,
   type ParentItemId,
 } from "../entities";
@@ -194,7 +196,7 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   readonly lazyEmbedding: LazyField<ParentGroup, number[] | undefined> = hasLazyField();
 
   get id(): ParentGroupId {
-    return this.idMaybe || failNoIdYet("ParentGroup");
+    return this.idMaybe ?? failNoIdYet("ParentGroup");
   }
 
   get idMaybe(): ParentGroupId | undefined {
@@ -206,6 +208,14 @@ export abstract class ParentGroupCodegen extends BaseEntity<EntityManager, strin
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 8) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(parentGroupMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 8) !== 0 ? this.__values.id : getColdField(this, "id", 3);
   }
 

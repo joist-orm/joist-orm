@@ -17,6 +17,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -44,6 +45,7 @@ import type { Context } from "src/context";
 import {
   type Child,
   type ChildGroup,
+  childGroupMeta,
   type ChildId,
   type ChildItem,
   type ChildItemId,
@@ -197,7 +199,7 @@ export abstract class ChildGroupCodegen extends BaseEntity<EntityManager, string
   readonly parentGroup: ManyToOneReference<ChildGroup, ParentGroup, never> = hasOne();
 
   get id(): ChildGroupId {
-    return this.idMaybe || failNoIdYet("ChildGroup");
+    return this.idMaybe ?? failNoIdYet("ChildGroup");
   }
 
   get idMaybe(): ChildGroupId | undefined {
@@ -209,6 +211,14 @@ export abstract class ChildGroupCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 4) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(childGroupMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 

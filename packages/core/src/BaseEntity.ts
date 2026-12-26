@@ -5,11 +5,10 @@ import {
   type EntityManager,
   type EntityMetadata,
   type TaggedId,
-  deTagId,
+  failNoIdYet,
   getBaseMeta,
   getMetadata,
   isTaggedId,
-  keyToNumber,
   normalizeDbId,
   toDbId,
 } from "src/index.ts";
@@ -34,15 +33,11 @@ export function getInstanceData(entity: Entity): InstanceData {
  */
 export function getDbId(entity: Entity): DbId | undefined {
   const instanceData = BaseEntity.getInstanceData(entity);
-  const { data, metadata } = instanceData;
-  // Assigned or previously read IDs live in `data.id` (still a tagged string here; the next PR
-  // switches `data.id` to store a raw `DbId`).
-  if ("id" in data) {
-    const id = data["id"];
-    return id === undefined ? undefined : toDbId(metadata, id);
-  }
+  const { data } = instanceData;
+  if ("id" in data) return data["id"] as DbId | undefined;
   if (instanceData.isNewEntity) return undefined;
-  return normalizeDbId(metadata, instanceData.getColumn("id"));
+  // Read straight from `rowData` so we neither allocate a tagged string nor add an `id` key to `__values`.
+  return normalizeDbId(instanceData.metadata, instanceData.getColumn("id"));
 }
 
 /**
@@ -103,8 +98,8 @@ export abstract class BaseEntity<
   protected __flags: number;
   /** First-read completion bits; extra words are declared by each generated root type as needed. */
   declare protected __readFields: number;
-  /** Caches the untagged id; see `EntityState.__untaggedId`. */
-  declare protected __untaggedId: string | number | undefined;
+  /** Caches the tagged id; see `EntityState.__taggedId`. */
+  declare protected __taggedId: TaggedId | undefined;
   protected readonly [instanceDataKey]: InstanceData;
 
   /** The single-arg constructor is our psuedo-public API that can only be called by the EntityManager. */
@@ -126,8 +121,8 @@ export abstract class BaseEntity<
     const metadata = (this.constructor as unknown as { metadata: EntityMetadata }).metadata;
     for (let word = 0; word < metadata.fieldReadWordCount; word++) stateOf(this)[readWordName(word)] = 0;
 
-    // Add `__untaggedId` only to the entity types that use it, so entities of other types stay smaller
-    if (metadata.idType !== "tagged-string") this.__untaggedId = undefined;
+    // Add `__taggedId` only to tagged-string entity types, so other entity types stay smaller
+    if (metadata.idType === "tagged-string") this.__taggedId = undefined;
 
     this[instanceDataKey] = new InstanceData(em, this, metadata, values, isNew);
   }
@@ -151,6 +146,9 @@ export abstract class BaseEntity<
   /** @returns the entity's id, always tagged, or undefined if it's new/unassigned. */
   abstract get idTaggedMaybe(): TaggedId | undefined;
 
+  /** The untagged database key, or `undefined` before the entity gets an ID. */
+  abstract get idDbMaybe(): DbId | undefined;
+
   /** The stable EM-local alias, independent of database identity and debug formatting. */
   get $clientId(): TaggedId | undefined {
     return this[instanceDataKey].clientId;
@@ -158,13 +156,13 @@ export abstract class BaseEntity<
 
   /** @returns the entity's id, always untagged, or a runtime error if it's unassigned. */
   get idUntagged(): string {
-    return deTagId(getMetadata(this), this.id);
+    return String(this.idDb);
   }
 
   /** The untagged database key, or a `NoIdError` if it hasn't been assigned. */
   get idDb(): DbId {
-    // Inheritance shares the root's identity, even when a subtype has its own table.
-    return getBaseMeta(this[instanceDataKey].metadata).columns.id.mapToDbValue(this.idTagged) as DbId;
+    const id = this.idDbMaybe;
+    return id !== undefined ? id : failNoIdYet(getMetadata(this).type);
   }
 
   abstract set(opts: unknown): void;
@@ -249,10 +247,9 @@ function toStringWithPrefix(meta: EntityMetadata, entity: Entity, prefix: string
   }
   // Add the `:1` but only after our flush is complete, otherwise the id is
   // internally assigned but not really flushed/committed to the db yet
-  const dbId = entity.idTaggedMaybe;
-  if (data.pendingOperation !== "insert" && dbId) {
-    // Strip the tag because we add back the entity prefix
-    result += `:${keyToNumber(meta, dbId)}`;
+  const dbId = getDbId(entity);
+  if (data.pendingOperation !== "insert" && dbId !== undefined) {
+    result += `:${dbId}`;
   }
   return result;
 }

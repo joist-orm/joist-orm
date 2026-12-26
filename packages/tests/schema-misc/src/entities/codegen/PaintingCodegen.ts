@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -47,6 +48,7 @@ import {
   EntityManager,
   newPainting,
   type Painting,
+  paintingMeta,
 } from "../entities";
 
 export type PaintingId = Flavor<string, "Painting">;
@@ -153,7 +155,7 @@ export abstract class PaintingCodegen extends BaseEntity<EntityManager, string, 
   readonly artist: ManyToOneReference<Painting, Artist, never> = hasOne();
 
   get id(): PaintingId {
-    return this.idMaybe || failNoIdYet("Painting");
+    return this.idMaybe ?? failNoIdYet("Painting");
   }
 
   get idMaybe(): PaintingId | undefined {
@@ -165,6 +167,14 @@ export abstract class PaintingCodegen extends BaseEntity<EntityManager, string, 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 4) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(paintingMeta, id)!);
+  }
+
+  get idDbMaybe(): string | undefined {
     return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 

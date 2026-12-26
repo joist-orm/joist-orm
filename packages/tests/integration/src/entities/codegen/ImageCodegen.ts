@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -49,6 +50,7 @@ import {
   type Entity,
   EntityManager,
   type Image,
+  imageMeta,
   ImageType,
   ImageTypeDetails,
   ImageTypes,
@@ -212,7 +214,7 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
   readonly publisher: ManyToOneReference<Image, Publisher, undefined> = hasOne();
 
   get id(): ImageId {
-    return this.idMaybe || failNoIdYet("Image");
+    return this.idMaybe ?? failNoIdYet("Image");
   }
 
   get idMaybe(): ImageId | undefined {
@@ -224,6 +226,14 @@ export abstract class ImageCodegen extends BaseEntity<EntityManager, string, num
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 16) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(imageMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 16) !== 0 ? this.__values.id : getColdField(this, "id", 4);
   }
 

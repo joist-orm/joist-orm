@@ -2013,7 +2013,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   async assignNewIds() {
-    let pendingEntities = this.#entitiesArray.filter((e) => e.isNewEntity && !e.isDeletedEntity && !e.idTaggedMaybe);
+    let pendingEntities = this.#entitiesArray.filter(
+      (e) => e.isNewEntity && !e.isDeletedEntity && getDbId(e) === undefined,
+    );
     await this.getLoader<Entity, Entity>("assign-new-ids", "global", async (entities) => {
       let todos = createTodos(entities);
       try {
@@ -3425,15 +3427,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const data = getInstanceData(entity);
     data.clientId = clientId;
 
-    // The block below indexes an explicit id before setOpts runs. Validate the tag and normalize `a:1`
-    // to `a1` so the duplicate check catches an author already registered under `a1`.
-    if (meta.idType === "tagged-string" && typeof fields.id === "string" && isTaggedId(fields.id)) {
-      const id = tagId(meta, fields.id);
-      if (id !== fields.id) fields = { ...fields, id };
-    }
     // Add a created entity to the identity map under its client id and its explicit id, and fail if
     // another instance already has that id. Hydration adds its own entities (see `hydrateFromRowData`).
     this.#entitiesById.setClientId(clientId, entity as any);
+    // Validate the tag and parse any explicit ID into a `DbId` before `setOpts` runs.
     const dbId = toDbId(meta, fields.id);
     if (dbId !== undefined) {
       if (this.#entitiesById.getByDbId(meta, dbId) !== undefined) {

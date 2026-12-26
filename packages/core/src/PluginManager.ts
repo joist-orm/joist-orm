@@ -1,8 +1,9 @@
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, type FindOperation, getEmInternalApi, isDefined } from "src/EntityManager.ts";
-import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 import { resetReadFields } from "src/fields.ts";
 import type { JoinRowTodo, Todo } from "src/flush/Todo.ts";
+import { type DbId, dbIdToIdOf } from "src/keys.ts";
 import type { FindSettings } from "src/queries/find/EntityFilter.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import type { ParsedExecuteQuery, ParsedReadQuery } from "src/queries/sql/ParsedQuery.ts";
@@ -238,9 +239,10 @@ export class PluginManager implements Required<PluginMethods> {
             this.onVisibilityHook();
           } else if (method === "beforeSetField") {
             this.beforeSetField = function (entity, field, newValue) {
+              const formattedValue = formatBeforeSetValue(entity, field, newValue);
               const version = this.visibilityVersion;
               for (const plugin of this.#pluginsByCallback.beforeSetField!) {
-                plugin.beforeSetField!(entity, field, newValue);
+                plugin.beforeSetField!(entity, field, formattedValue);
               }
               // Joist assigns the new value after these hooks return. If a hook calls `invalidatePermissions()`,
               // a read before assignment (i.e. in a later plugin) would re-cache approvals against the old value.
@@ -316,4 +318,13 @@ export class PluginManager implements Required<PluginMethods> {
   canReadField(entity: Entity, field: string): boolean {
     return true;
   }
+}
+
+/** Formats `primaryKey` `DbId`s as public IDs before passing them to `beforeSetField` hooks. */
+function formatBeforeSetValue(entity: Entity, fieldName: string, value: unknown): unknown {
+  if (value === undefined) return value;
+  const meta = getMetadata(entity);
+  const field = meta.allFields[fieldName];
+  if (field?.kind === "primaryKey") return dbIdToIdOf(meta, value as DbId);
+  return value;
 }

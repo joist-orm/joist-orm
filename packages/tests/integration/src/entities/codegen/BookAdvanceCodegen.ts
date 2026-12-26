@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -45,6 +46,7 @@ import {
   AdvanceStatuses,
   type Book,
   type BookAdvance,
+  bookAdvanceMeta,
   type BookId,
   type BookOrder,
   type Entity,
@@ -195,7 +197,7 @@ export abstract class BookAdvanceCodegen extends BaseEntity<EntityManager, strin
   readonly publisher: ManyToOneReference<BookAdvance, Publisher, never> = hasOne();
 
   get id(): BookAdvanceId {
-    return this.idMaybe || failNoIdYet("BookAdvance");
+    return this.idMaybe ?? failNoIdYet("BookAdvance");
   }
 
   get idMaybe(): BookAdvanceId | undefined {
@@ -207,6 +209,14 @@ export abstract class BookAdvanceCodegen extends BaseEntity<EntityManager, strin
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 4) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(bookAdvanceMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 

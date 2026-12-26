@@ -15,6 +15,7 @@ import {
   isEntity,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -31,7 +32,6 @@ import {
   setField,
   setOpts,
   type TaggedId,
-  toIdOf,
   toJSON,
   type ToJsonHint,
   updatePartial,
@@ -159,11 +159,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   readonly parent: PolymorphicReference<Comment, CommentParent, never> = hasOnePolymorphic();
 
   get id(): CommentId {
-    return this.idMaybe || failNoIdYet("Comment");
+    return this.idMaybe ?? failNoIdYet("Comment");
   }
 
   get idMaybe(): CommentId | undefined {
-    return (this.__untaggedId ??= toIdOf(commentMeta, this.idTaggedMaybe)) as CommentId | undefined;
+    return this.idDbMaybe as CommentId | undefined;
   }
 
   get idTagged(): TaggedId {
@@ -171,6 +171,11 @@ export abstract class CommentCodegen extends BaseEntity<EntityManager, string, s
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : keyToTaggedId(commentMeta, id);
+  }
+
+  get idDbMaybe(): string | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

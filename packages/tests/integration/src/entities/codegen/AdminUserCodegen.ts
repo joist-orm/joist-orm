@@ -10,6 +10,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -36,6 +37,7 @@ import {
 import type { Context } from "src/context";
 import {
   type AdminUser,
+  adminUserMeta,
   type Author,
   type Comment,
   type Entity,
@@ -133,7 +135,7 @@ export abstract class AdminUserCodegen extends User implements Entity {
   declare readonly koreanToUsers: Collection<AdminUser, User>;
 
   get id(): AdminUserId {
-    return this.idMaybe || failNoIdYet("AdminUser");
+    return this.idMaybe ?? failNoIdYet("AdminUser");
   }
 
   get idMaybe(): AdminUserId | undefined {
@@ -145,6 +147,14 @@ export abstract class AdminUserCodegen extends User implements Entity {
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 32) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(adminUserMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 32) !== 0 ? this.__values.id : getColdField(this, "id", 5);
   }
 

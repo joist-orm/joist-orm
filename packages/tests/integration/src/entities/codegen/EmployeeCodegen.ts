@@ -20,6 +20,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -47,7 +48,7 @@ import {
   type ValueGraphQLFilter,
 } from "joist-orm";
 import type { Context } from "src/context";
-import { type Employee, type Entity, EntityManager, newEmployee } from "../entities";
+import { type Employee, employeeMeta, type Entity, EntityManager, newEmployee } from "../entities";
 
 export type EmployeeId = Flavor<string, "Employee">;
 
@@ -179,7 +180,7 @@ export abstract class EmployeeCodegen extends BaseEntity<EntityManager, string, 
   readonly managerOfClosure: ReactiveManyToManyOtherSide<Employee, Employee> = hasReactiveManyToManyOtherSide(); // employee_to_managers_closure manager_id employee_id
 
   get id(): EmployeeId {
-    return this.idMaybe || failNoIdYet("Employee");
+    return this.idMaybe ?? failNoIdYet("Employee");
   }
 
   get idMaybe(): EmployeeId | undefined {
@@ -191,6 +192,14 @@ export abstract class EmployeeCodegen extends BaseEntity<EntityManager, string, 
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(employeeMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

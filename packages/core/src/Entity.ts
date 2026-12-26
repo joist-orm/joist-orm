@@ -18,6 +18,8 @@ export interface Entity {
   idTaggedMaybe: TaggedId | undefined;
   /** The untagged database key: a number for Postgres `int`, or a string for `bigint`, UUID, and text. */
   readonly idDb: IdType;
+  /** The untagged database key, or `undefined` before the entity gets an ID. */
+  readonly idDbMaybe: IdType | undefined;
   /**
    * An immutable EM-local alias, retained after database ID assignment and flush.
    *

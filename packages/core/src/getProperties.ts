@@ -150,6 +150,7 @@ const ignoredKeys = new Set([
   "idMaybe",
   "idTagged",
   "idTaggedMaybe",
+  "idDbMaybe",
   "set",
   "setPartial",
   "setDeepPartial",

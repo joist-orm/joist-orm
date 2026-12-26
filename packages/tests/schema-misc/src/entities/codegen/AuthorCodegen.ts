@@ -19,6 +19,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -44,6 +45,7 @@ import {
 import type { Context } from "src/context";
 import {
   type Author,
+  authorMeta,
   type Book,
   type BookId,
   type Entity,
@@ -164,7 +166,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   readonly tags: Collection<Author, Tag> = hasManyToMany(); // author_to_tags authorId tagId
 
   get id(): AuthorId {
-    return this.idMaybe || failNoIdYet("Author");
+    return this.idMaybe ?? failNoIdYet("Author");
   }
 
   get idMaybe(): AuthorId | undefined {
@@ -176,6 +178,14 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 8) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(authorMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 8) !== 0 ? this.__values.id : getColdField(this, "id", 3);
   }
 

@@ -16,6 +16,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -40,7 +41,7 @@ import {
   type ValueGraphQLFilter,
 } from "joist-orm";
 import type { Context } from "src/context";
-import { type Author, type Book, type BookId, type Entity, EntityManager, newAuthor } from "../entities";
+import { type Author, authorMeta, type Book, type BookId, type Entity, EntityManager, newAuthor } from "../entities";
 
 export type AuthorId = Flavor<string, "Author">;
 
@@ -260,7 +261,7 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   readonly books: Collection<Author, Book> = hasMany();
 
   get id(): AuthorId {
-    return this.idMaybe || failNoIdYet("Author");
+    return this.idMaybe ?? failNoIdYet("Author");
   }
 
   get idMaybe(): AuthorId | undefined {
@@ -272,6 +273,14 @@ export abstract class AuthorCodegen extends BaseEntity<EntityManager, string, nu
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 16) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(authorMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 16) !== 0 ? this.__values.id : getColdField(this, "id", 4);
   }
 

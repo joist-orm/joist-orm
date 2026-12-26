@@ -10,6 +10,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -33,7 +34,7 @@ import {
   type ValueGraphQLFilter,
 } from "joist-orm";
 import type { Context } from "src/context";
-import { type Entity, EntityManager, newPublisher, type Publisher } from "../entities";
+import { type Entity, EntityManager, newPublisher, type Publisher, publisherMeta } from "../entities";
 
 export type PublisherId = Flavor<string, "Publisher">;
 
@@ -115,7 +116,7 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   declare readonly __type: { 0: "Publisher" };
 
   get id(): PublisherId {
-    return this.idMaybe || failNoIdYet("Publisher");
+    return this.idMaybe ?? failNoIdYet("Publisher");
   }
 
   get idMaybe(): PublisherId | undefined {
@@ -127,6 +128,14 @@ export abstract class PublisherCodegen extends BaseEntity<EntityManager, string,
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(publisherMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 

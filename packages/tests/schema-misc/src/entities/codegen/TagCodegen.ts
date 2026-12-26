@@ -16,6 +16,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -50,6 +51,7 @@ import {
   EntityManager,
   newTag,
   type Tag,
+  tagMeta,
 } from "../entities";
 
 export type TagId = Flavor<string, "Tag">;
@@ -150,7 +152,7 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   readonly databaseOwners: Collection<Tag, DatabaseOwner> = hasManyToMany(); // database_owner_to_tags tagId databaseOwnerId
 
   get id(): TagId {
-    return this.idMaybe || failNoIdYet("Tag");
+    return this.idMaybe ?? failNoIdYet("Tag");
   }
 
   get idMaybe(): TagId | undefined {
@@ -162,6 +164,14 @@ export abstract class TagCodegen extends BaseEntity<EntityManager, string, numbe
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 1) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(tagMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 1) !== 0 ? this.__values.id : getColdField(this, "id", 0);
   }
 

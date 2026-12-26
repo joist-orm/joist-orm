@@ -15,6 +15,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -42,6 +43,7 @@ import type { Context } from "src/context";
 import {
   type Critic,
   type CriticColumn,
+  criticColumnMeta,
   type CriticId,
   type CriticOrder,
   type Entity,
@@ -160,7 +162,7 @@ export abstract class CriticColumnCodegen extends BaseEntity<EntityManager, stri
   readonly critic: ManyToOneReference<CriticColumn, Critic, never> = hasOne();
 
   get id(): CriticColumnId {
-    return this.idMaybe || failNoIdYet("CriticColumn");
+    return this.idMaybe ?? failNoIdYet("CriticColumn");
   }
 
   get idMaybe(): CriticColumnId | undefined {
@@ -172,6 +174,14 @@ export abstract class CriticColumnCodegen extends BaseEntity<EntityManager, stri
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 4) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(criticColumnMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 4) !== 0 ? this.__values.id : getColdField(this, "id", 2);
   }
 

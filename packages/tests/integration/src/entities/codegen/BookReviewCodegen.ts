@@ -21,6 +21,7 @@ import {
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -55,6 +56,7 @@ import {
   type BookId,
   type BookOrder,
   type BookReview,
+  bookReviewMeta,
   type Comment,
   type CommentId,
   type Critic,
@@ -224,7 +226,7 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   readonly bestReviewAuthors: ReactiveManyToManyOtherSide<BookReview, Author> = hasReactiveManyToManyOtherSide(); // authors_to_best_reviews book_review_id author_id
 
   get id(): BookReviewId {
-    return this.idMaybe || failNoIdYet("BookReview");
+    return this.idMaybe ?? failNoIdYet("BookReview");
   }
 
   get idMaybe(): BookReviewId | undefined {
@@ -236,6 +238,14 @@ export abstract class BookReviewCodegen extends BaseEntity<EntityManager, string
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
+    if ((this.__readFields & 8) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(bookReviewMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
     return (this.__readFields & 8) !== 0 ? this.__values.id : getColdField(this, "id", 3);
   }
 

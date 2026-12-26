@@ -24,5 +24,5 @@ function lookup<U>(relation: Preloadable): U[] | undefined {
   const { entity, fieldName } = relation;
   // New entities have no database rows to preload. An empty array means a query found no members.
   if (entity.isNewEntity) return undefined;
-  return getEmInternalApi(entity.em).getPreloadedRelation<U>(entity.idTagged, fieldName);
+  return getEmInternalApi(entity.em).getPreloadedRelation<U>(entity, fieldName);
 }

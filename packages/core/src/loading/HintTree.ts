@@ -1,13 +1,13 @@
-import type { Entity } from "src/Entity.ts";
-import type { TaggedId } from "src/EntityManager.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
+import type { DbId } from "src/keys.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { normalizeHint } from "src/normalizeHints.ts";
 
-// We support preloading in `populate` with existing entities, or `load` with just ids.
+// We support preloading in `populate` with existing entities, or `load` with `DbId`s.
 // (We could ask `populate` to convert its entities to ids, but it's convenient for it
 // to keep the HintTree populated with Entities so that newly-created entities can have
 // their collections marked as loaded.
-export type EntityOrId = Entity | TaggedId;
+export type EntityOrId = Entity | DbId;
 
 export type HintNode<E extends EntityOrId> = {
   /** These entities are the root entities of our preload, i.e. we use them to trim the tree to prevent over-fetching. */
@@ -52,7 +52,7 @@ export function buildHintTree<E extends EntityOrId>(
       addHintNode(root, [], hints as LoadHint<any>);
       return root;
     } else {
-      const entitiesKind = typeof hints[0].entities[0] === "string" ? ("ids" as const) : ("instances" as const);
+      const entitiesKind = isEntity(hints[0].entities[0]) ? ("instances" as const) : ("ids" as const);
       const root: HintNode<E> = { entitiesKind, entities: new Set(), hints: {} };
       for (const { entities, hint } of hints) addHintNode(root, entities, hint);
       return root;

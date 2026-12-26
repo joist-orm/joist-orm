@@ -72,6 +72,8 @@ export interface EntityMetadata<T extends Entity = any> {
   /** Whether this type is abstract (cannot be instantiated directly). */
   ctiAbstract?: boolean;
   tagName: string;
+  /** Zero-based array index for a root type and its subtypes. `configureMetadata` assigns it so `IdentityMap` indexes types in O(1). */
+  rootTypeIndex?: number;
   /** Target slots to reset when an entity of this type is deleted (union of its relation trigger fields' `cacheSlots`). */
   deleteCacheSlots?: readonly number[];
   /** Target slots to reset when refresh/hydration overwrites a row (union of its stored trigger fields' `cacheSlots`). */

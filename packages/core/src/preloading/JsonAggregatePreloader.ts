@@ -1,8 +1,9 @@
-import { type Entity } from "src/Entity.ts";
+import { getDbId } from "src/BaseEntity.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, type ManyToManyEnumField, getMetadata, getMetadataForField } from "src/EntityMetadata.ts";
 import type { ManyToManyLike } from "src/flush/JoinRows.ts";
-import { keyToNumber, keyToTaggedId } from "src/keys.ts";
+import { normalizeDbId } from "src/keys.ts";
 import type { EntityOrId, HintNode } from "src/loading/HintTree.ts";
 import type { LoadHint, NestedLoadHint } from "src/loading/loadHints.ts";
 import { type JoinResult, type PreloadHydrator, type PreloadPlugin } from "src/plugins/PreloadPlugin.ts";
@@ -211,8 +212,8 @@ function calcLateralJoins<I extends EntityOrId>(
           condition: `${kqDot(root.alias, "id")} = ANY(?)`,
           bindings: [
             [...subTree.entities]
-              .filter((e) => typeof e === "string" || !e.isNewEntity)
-              .map((e) => keyToNumber(root.meta, typeof e === "string" ? e : e.id)),
+              .filter((e) => !isEntity(e) || !e.isNewEntity)
+              .map((e) => (isEntity(e) ? getDbId(e)! : e)),
           ],
           pruneable: true,
         });
@@ -258,18 +259,18 @@ function calcLateralJoins<I extends EntityOrId>(
         // we're processing the arrays of comments, but for a root author like `a2` that didn't ask for our load
         // hint, then skip it to keep the relation unloaded.
         if (subTree.entitiesKind === "instances" && !subTree.entities.has(root as any)) return;
-        if (subTree.entitiesKind === "ids" && !subTree.entities.has(root.idTagged as any)) return;
+        if (subTree.entitiesKind === "ids" && !subTree.entities.has(getDbId(root) as any)) return;
 
         // We get back an array of [[1, title], [2, title], [3, title]]
         const api = getEmInternalApi(em);
         const children = arrays.map((array) => {
-          const taggedId = keyToTaggedId(otherMeta, array[m2mOffset] as any)!;
+          const dbId = normalizeDbId(otherMeta, array[m2mOffset])!;
           const row: Record<string, any> = {};
           for (let i = 0; i < columns.length; i++) {
             row[columnNames[i]] = columns[i].mapFromJsonAgg(array[m2mOffset + i]);
           }
           const entity =
-            api.getEntity(taggedId) ??
+            api.getEntityByDbId(otherMeta, dbId) ??
             (api.hydrate(otherMeta.cstr, [row], { overwriteExisting: false }) as Entity[])[0];
           // Tell the internal JoinRow booking-keeping about this m2m row
           if (field.kind === "m2m") {
@@ -291,7 +292,7 @@ function calcLateralJoins<I extends EntityOrId>(
           return entity;
         });
         // Cache the entities so `.load`s will see them
-        api.setPreloadedRelation(parent.idTagged, key, children);
+        api.setPreloadedRelation(parent, key, children);
       };
 
       results.push({ alias: otherAlias, relationAlias, join, hydrator });
@@ -334,9 +335,7 @@ function calcEnumLateralJoin<I extends EntityOrId>(
       aliases: [root.alias],
       condition: `${kqDot(root.alias, "id")} = ANY(?)`,
       bindings: [
-        [...subTree.entities]
-          .filter((e) => typeof e === "string" || !e.isNewEntity)
-          .map((e) => keyToNumber(root.meta, typeof e === "string" ? e : e.id)),
+        [...subTree.entities].filter((e) => !isEntity(e) || !e.isNewEntity).map((e) => (isEntity(e) ? getDbId(e)! : e)),
       ],
       pruneable: true,
     });
@@ -359,7 +358,7 @@ function calcEnumLateralJoin<I extends EntityOrId>(
   const hydrator: AggregateJsonHydrator = (root, parent, arrays) => {
     const { em } = root;
     if (subTree.entitiesKind === "instances" && !subTree.entities.has(root as any)) return;
-    if (subTree.entitiesKind === "ids" && !subTree.entities.has(root.idTagged as any)) return;
+    if (subTree.entitiesKind === "ids" && !subTree.entities.has(getDbId(root) as any)) return;
     const like: ManyToManyLike = {
       entity: parent,
       joinTableName: field.joinTableName,
@@ -378,7 +377,7 @@ function calcEnumLateralJoin<I extends EntityOrId>(
       joinRows.addPreloadedRow(like, field.hasJoinTableId ? (array[1] as number) : undefined, parent, enumId);
       codes.push(field.enumDetailType.findById(enumId)!.code);
     }
-    api.setPreloadedRelation(parent.idTagged, key, codes);
+    api.setPreloadedRelation(parent, key, codes);
   };
 
   return { alias: jtAlias, relationAlias, join, hydrator };

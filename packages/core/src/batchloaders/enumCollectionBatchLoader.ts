@@ -1,18 +1,20 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
+import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
-import { type ManyToManyLike, type ParsedFindQuery, keyToNumber } from "src/index.ts";
+import { type ManyToManyLike, type ParsedFindQuery } from "src/index.ts";
 import { abbreviation } from "src/utils.ts";
 
 export const enumCollectionLoadOperation = "enum-collection-load";
 
-/** Batches `EnumCollection.load` calls via BatchLoader; keys are the owning entities' tagged ids. */
-export function enumCollectionBatchLoader(em: EntityManager, collection: ManyToManyLike): BatchLoader<string> {
-  return em.getBatchLoader(enumCollectionLoadOperation, collection.joinTableName, (keys) =>
-    loadBatch(em, collection, keys),
+/** Batches `EnumCollection.load` calls via BatchLoader; keys are the owning entities. */
+export function enumCollectionBatchLoader(em: EntityManager, collection: ManyToManyLike): BatchLoader<Entity> {
+  return em.getBatchLoader(enumCollectionLoadOperation, collection.joinTableName, (entities) =>
+    loadBatch(em, collection, entities),
   );
 }
 
-async function loadBatch(em: EntityManager, collection: ManyToManyLike, keys: string[]): Promise<void> {
+async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities: Entity[]): Promise<void> {
   const { meta, columnName, otherColumnName, joinTableName, hasJoinTableId, otherEnum, fieldName } = collection;
   const joinRows = getEmInternalApi(em).joinRows(collection);
 
@@ -29,7 +31,7 @@ async function loadBatch(em: EntityManager, collection: ManyToManyLike, keys: st
           alias,
           column: columnName,
           dbType: meta.idDbType,
-          cond: { kind: "in", value: keys.map((id) => keyToNumber(meta, id)!) },
+          cond: { kind: "in", value: entities.map((e) => getDbId(e)!) },
         },
       ],
     },
@@ -44,17 +46,15 @@ async function loadBatch(em: EntityManager, collection: ManyToManyLike, keys: st
 
   const rows = await em["executeFind"](meta, enumCollectionLoadOperation, query, { limit: undefined });
   await joinRows.loadRows(
-    keys.map((id) => [columnName, id]),
+    entities.map((entity) => [columnName, entity]),
     rows,
   );
 
   const api = getEmInternalApi(em);
-  for (const id of keys) {
-    const entity = api.getEntity(id);
-    if (!entity) continue;
+  for (const entity of entities) {
     const codes = (joinRows.getOthers(columnName, entity) as number[])
       .sort((a, b) => a - b)
       .map((enumId) => otherEnum!.findById(enumId)!.code);
-    api.setPreloadedRelation(entity.idTagged!, fieldName, codes);
+    api.setPreloadedRelation(entity, fieldName, codes);
   }
 }

@@ -1,16 +1,17 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import {
+  type DbId,
   type ManyToManyField,
   type ParsedFindQuery,
-  deTagIds,
   getMetadataForField,
   isLoadedCollection,
-  keyToTaggedId,
   kq,
   kqDot,
   kqStar,
+  normalizeDbId,
 } from "src/index.ts";
 import { type RecursiveM2mCollectionImpl } from "src/relations/RecursiveCollection.ts";
 import { abbreviation } from "src/utils.ts";
@@ -30,14 +31,11 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
     const thisColumn = columnNames[0];
     const otherColumn = columnNames[1];
 
-    const seedIds = deTagIds(
-      meta,
-      entities.map((e) => e.idTagged),
-    );
+    const seedIds = entities.map((e) => getDbId(e)!);
 
     // Use a recursive CTE to walk the join table and return all join rows for the seed
-    // entities and all transitively-reachable entities. JoinRows.loadRows then calls
-    // em.loadAll internally to hydrate the actual entities on both sides.
+    // entities and all transitively-reachable entities. We then hydrate every entity on both
+    // sides via `api.loadAllByDbId` before calling `joinRows.loadRows`.
     const jt = abbreviation(joinTableName);
     const query: ParsedFindQuery = {
       selects: [kqStar(jt)],
@@ -70,39 +68,36 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
       { limit: undefined },
     );
 
-    // Collect all entity IDs from both sides of the join rows. Entities that only appear
+    // Collect every `DbId` from both sides of the join rows. Entities that only appear
     // on otherColumn (not thisColumn) are leaf nodes with no outgoing connections — since
     // the CTE transitively discovers everything reachable, we know their m2m is empty and
     // can mark it loaded here, avoiding a separate load via findUnloadedCollections.
-    const uniqueIds = new Set(entities.map((e) => e.idTagged));
+    const uniqueIds = new Set<DbId>(seedIds);
     for (const row of joinTableRows) {
-      uniqueIds.add(keyToTaggedId(meta, row[thisColumn])!);
-      uniqueIds.add(keyToTaggedId(meta, row[otherColumn])!);
+      uniqueIds.add(normalizeDbId(meta, row[thisColumn])!);
+      uniqueIds.add(normalizeDbId(meta, row[otherColumn])!);
     }
 
     const m2mCollection = (entities[0] as any)[collection.m2mFieldName];
     const joinRows = getEmInternalApi(em).joinRows(m2mCollection);
 
-    // loadRows calls em.loadAll internally to hydrate all referenced entities
-    const tuples: [string, string][] = [...uniqueIds].map((id) => [thisColumn, id]);
+    // Load all referenced entities first because `joinRows.loadRows` takes `[column, Entity]` tuples.
+    const api = getEmInternalApi(em);
+    const loadedEntities = await api.loadAllByDbId(meta.cstr, [...uniqueIds]);
+    const tuples: [string, Entity][] = loadedEntities.map((entity) => [thisColumn, entity]);
     await joinRows.loadRows(tuples, joinTableRows);
 
     // Set preloaded relations and call preload() for each entity's m2m collection
-    const api = getEmInternalApi(em);
-    for (const id of uniqueIds) {
-      const entity = api.getEntity(id);
-      if (!entity) continue;
+    for (const entity of loadedEntities) {
       const others = joinRows.getOthers(thisColumn, entity);
-      api.setPreloadedRelation(entity.idTagged!, m2mField.fieldName, others);
+      api.setPreloadedRelation(entity, m2mField.fieldName, others);
       (entity as any)[m2mField.fieldName].preload();
     }
 
     // Mark any entity whose m2m is still not loaded as having an empty collection (leaf nodes)
-    for (const id of uniqueIds) {
-      const entity = api.getEntity(id);
-      if (!entity) continue;
+    for (const entity of loadedEntities) {
       if (!isLoadedCollection((entity as any)[m2mField.fieldName])) {
-        api.setPreloadedRelation(entity.idTagged!, m2mField.fieldName, []);
+        api.setPreloadedRelation(entity, m2mField.fieldName, []);
         (entity as any)[m2mField.fieldName].preload();
       }
     }

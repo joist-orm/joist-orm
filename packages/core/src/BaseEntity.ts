@@ -1,5 +1,6 @@
-import { type IdType } from "src/Entity.ts";
+import { type IdType, isEntity } from "src/Entity.ts";
 import {
+  type DbId,
   type Entity,
   type EntityManager,
   type EntityMetadata,
@@ -7,7 +8,10 @@ import {
   deTagId,
   getBaseMeta,
   getMetadata,
+  isTaggedId,
   keyToNumber,
+  normalizeDbId,
+  toDbId,
 } from "src/index.ts";
 import { InstanceData, instanceDataKey, isDeleted, readWordName, stateOf } from "src/InstanceData.ts";
 
@@ -18,6 +22,59 @@ import { InstanceData, instanceDataKey, isDeleted, readWordName, stateOf } from 
  */
 export function getInstanceData(entity: Entity): InstanceData {
   return BaseEntity.getInstanceData(entity);
+}
+
+/**
+ * Returns the entity's `DbId`, or `undefined` if it has no ID yet, without running read hooks.
+ *
+ * This is an internal API for Joist's own infrastructure; application code should read `entity.id`
+ * (or `entity.idDbMaybe`) so field read hooks and visibility checks still run.
+ *
+ * @internal
+ */
+export function getDbId(entity: Entity): DbId | undefined {
+  const instanceData = BaseEntity.getInstanceData(entity);
+  const { data, metadata } = instanceData;
+  // Assigned or previously read IDs live in `data.id` (still a tagged string here; the next PR
+  // switches `data.id` to store a raw `DbId`).
+  if ("id" in data) {
+    const id = data["id"];
+    return id === undefined ? undefined : toDbId(metadata, id);
+  }
+  if (instanceData.isNewEntity) return undefined;
+  return normalizeDbId(metadata, instanceData.getColumn("id"));
+}
+
+/**
+ * Returns the `DbId` stored in `entity[fieldName]` (backed by `columnName` pointing to `targetMeta`),
+ * without running read hooks or populating `__values`.
+ *
+ * For polymorphic fields, returns `undefined` if the current target belongs to another root type.
+ *
+ * @internal
+ */
+export function getForeignKeyDbId(
+  entity: Entity,
+  targetMeta: EntityMetadata,
+  fieldName: string,
+  columnName: string,
+  isPoly: boolean = false,
+): DbId | undefined {
+  const instanceData = BaseEntity.getInstanceData(entity);
+  const { data } = instanceData;
+  if (fieldName in data) {
+    const stored = data[fieldName];
+    if (stored === undefined) return undefined;
+    if (isEntity(stored)) {
+      // A polymorphic reference can move from `a:1` to `b:1`, sharing the `DbId` 1 on a different root type, so ignore it.
+      if (isPoly && getBaseMeta(getMetadata(stored)) !== getBaseMeta(targetMeta)) return undefined;
+      return getDbId(stored);
+    }
+    if (isPoly && (typeof stored !== "string" || !isTaggedId(targetMeta, stored))) return undefined;
+    return toDbId(targetMeta, stored as string | number);
+  }
+  if (instanceData.isNewEntity) return undefined;
+  return normalizeDbId(targetMeta, instanceData.getColumn(columnName));
 }
 
 /**

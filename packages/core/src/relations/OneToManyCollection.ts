@@ -58,12 +58,13 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     if (getInstanceData(entity).isOrWasNew) {
       this.#state = new O2MLoadedState<T, U>(this, [], false);
     } else {
-      const { em } = entity;
-      // If any m2o.set(ourId) were made before our entity was loaded, pull in those changes
-      const pending = getEmInternalApi(em).pendingPercolate.get(entity.idTagged!)?.get(this.fieldName);
+      const { pendingPercolate } = getEmInternalApi(entity.em);
+      // Avoid allocating `entity.idTagged` on every collection construction when nothing is pending.
+      const pending =
+        pendingPercolate.size > 0 ? pendingPercolate.get(entity.idTagged!)?.get(this.fieldName) : undefined;
       if (pending) {
         this.#state = new O2MUnloadedAddedRemovedState<T, U>(this, pending.adds as U[], pending.removes as U[]);
-        getEmInternalApi(em).pendingPercolate.get(entity.idTagged!)?.delete(this.fieldName);
+        pendingPercolate.get(entity.idTagged!)?.delete(this.fieldName);
       } else {
         this.#state = new O2MUnloadedPristineState<T, U>(this);
       }
@@ -77,7 +78,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       if (this.isPreloaded) {
         this.preload();
       } else {
-        await (this.#loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(this.entity.idTagged!))
+        await (this.#loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(this.entity))
           .then(() => this.preload())
           .catch(function load(err: any) {
             throw appendStack(err as Error, new Error());

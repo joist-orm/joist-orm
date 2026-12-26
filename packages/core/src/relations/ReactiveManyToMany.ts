@@ -340,7 +340,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   preload(): void {
     if (this.entity.isNewEntity) return;
     const api = getEmInternalApi(this.entity.em);
-    const preloaded = api.getPreloadedRelation<U>(this.entity.idTagged, this.fieldName);
+    const preloaded = api.getPreloadedRelation<U>(this.entity, this.fieldName);
     if (preloaded) {
       this.#loaded = preloaded;
       this.#loadedMode = "ref";
@@ -377,9 +377,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   async #loadFromJoinTable(): Promise<U[]> {
     const { em } = this.entity;
     if (!this.entity.isNewEntity) {
-      const key = `${this.columnName}=${this.entity.id}`;
       // Use the existing m2m loader by creating a compatible collection-like object
-      await manyToManyBatchLoader(em, this).load(key);
+      await manyToManyBatchLoader(em, this).load({ columnName: this.columnName, entity: this.entity });
     }
     this.#isJoinTableLoaded = true;
     return getEmInternalApi(em).joinRows(this).getOthers(this.columnName, this.entity) as U[];

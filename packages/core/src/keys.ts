@@ -35,6 +35,9 @@ export function normalizeTaggedId(id: IdType): IdType {
   return match ? formatNumericId(id, match) : id;
 }
 
+/** A raw database key: a number for Postgres `int`, or a string for `bigint`, `uuid`, and `text`. */
+export type DbId = number | string;
+
 // I'm not entirely sure this is still necessary, but use a small subset of EntityMetadata so
 // that this file doesn't have to import the type and potentially create import cycles.
 type HasTagName = {
@@ -43,7 +46,94 @@ type HasTagName = {
   idDbType: "bigint" | "int" | "uuid" | "text";
 };
 
-/** Converts our internal/always-tagged `id` to the domain entity's `id` type (could be a number or uuid). */
+/**
+ * Normalizes a value from the database driver into a canonical `DbId`.
+ *
+ * Postgres drivers return `int` columns as numbers, except `nextval()` and some hand-built rows
+ * that return numeric strings. Coercing `int` to `number` and `bigint`/`uuid`/`text` to `string`
+ * guarantees `===` and `Map` lookups agree across hydration, sequence assignment, and writes.
+ */
+export function normalizeDbId(meta: Pick<HasTagName, "idDbType">, dbValue: string | number): DbId;
+export function normalizeDbId(meta: Pick<HasTagName, "idDbType">, dbValue: unknown): DbId | undefined;
+export function normalizeDbId(meta: Pick<HasTagName, "idDbType">, dbValue: unknown): DbId | undefined {
+  if (dbValue === undefined || dbValue === null) return undefined;
+  if (meta.idDbType === "int") {
+    return typeof dbValue === "number" ? dbValue : Number(dbValue);
+  }
+  return typeof dbValue === "string" ? dbValue : String(dbValue);
+}
+
+/**
+ * Converts a public/external ID (tagged, untagged, slug, legacy, or numeric) into a canonical `DbId`.
+ *
+ * Validates the entity tag when one is present, and treats an empty string as undefined to match `toTaggedId`.
+ */
+export function toDbId(meta: HasTagName, id: IdType): DbId;
+export function toDbId(meta: HasTagName, id: IdType | null | undefined): DbId | undefined;
+export function toDbId(meta: HasTagName, id: IdType | null | undefined): DbId | undefined {
+  if (id === undefined || id === null || id === "") return undefined;
+  if (typeof id === "number") return meta.idDbType === "int" ? id : String(id);
+  return parseStringDbId(meta, id);
+}
+
+/** Parses a string ID (tagged, untagged, slug, or legacy) into a canonical `DbId`, validating any tag prefix. */
+function parseStringDbId(meta: HasTagName, id: string): DbId {
+  if (legacyTagDelimiter !== undefined) {
+    // Legacy delimiters can vary per ID, so let `parseNumericId` match and validate the tag.
+    const match = parseNumericId(id, meta);
+    if (match) return parseDbKeySlice(meta, id, match.keyStart);
+  }
+  if (tagDelimiter === undefined) {
+    if (meta.idDbType === "int" || meta.idDbType === "bigint") {
+      const match = parseNumericId(id, meta);
+      return parseDbKeySlice(meta, id, match ? match.keyStart : 0);
+    }
+    // Non-numeric slug IDs (UUIDs and text keys, e.g. `brbr123`) strip a single leading tag prefix.
+    return parseDbKeySlice(meta, id, id.startsWith(meta.tagName) ? meta.tagName.length : 0);
+  }
+  const delimiterIndex = id.indexOf(tagDelimiter!);
+  if (delimiterIndex === -1) return parseDbKeySlice(meta, id, 0);
+  if (delimiterIndex !== meta.tagName.length || !id.startsWith(meta.tagName)) {
+    throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${id}`);
+  }
+  return parseDbKeySlice(meta, id, delimiterIndex + tagDelimiter!.length);
+}
+
+/**
+ * Parses a signed integer key from `id[start..]` without allocating a substring, or returns undefined
+ * for empty, non-digit, leading-zero, or unsafe-integer values.
+ */
+export function parseIntDbId(id: string, start: number): number | undefined {
+  const length = id.length;
+  if (start >= length) return undefined;
+  // 45 is `-`; allow negative integer keys like `a:-5`, but reject `-0` and bare `-`.
+  const negative = id.charCodeAt(start) === 45;
+  const digitStart = negative ? start + 1 : start;
+  const digits = length - digitStart;
+  // 48 is `0`. Reject empty keys and keys over 15 digits, since 16-digit values can exceed `Number.MAX_SAFE_INTEGER`.
+  // Also reject `-0` and leading zeros (a lone `0` is fine) so `b:007` won't match `b:7` in `IdentityMap`.
+  if (digits === 0 || digits > 15 || (id.charCodeAt(digitStart) === 48 && (digits > 1 || negative))) return undefined;
+
+  let value = 0;
+  for (let i = digitStart; i < length; i++) {
+    const digit = id.charCodeAt(i) - 48;
+    if (digit < 0 || digit > 9) return undefined;
+    value = value * 10 + digit;
+  }
+  return negative ? -value : value;
+}
+
+/** Converts the untagged key slice `id[keyStart..]` into a canonical `DbId`. */
+function parseDbKeySlice(meta: HasTagName, id: string, keyStart: number): DbId {
+  if (meta.idDbType === "int") {
+    const parsed = parseIntDbId(id, keyStart);
+    // Fall back to Number() for inputs like `a:001` or invalid strings so callers see the same behavior as `keyToNumber`.
+    return parsed !== undefined ? parsed : Number(keyStart === 0 ? id : id.slice(keyStart));
+  }
+  return keyStart === 0 ? id : id.slice(keyStart);
+}
+
+/** Converts a tagged `id` to the domain entity's `id` type (could be a number or uuid). */
 export function toIdOf<T extends Entity>(meta: EntityMetadata<T>, id: TaggedId | undefined): IdOf<T> | undefined {
   if (!id) return undefined;
   switch (meta.idType) {
@@ -75,39 +165,10 @@ export function keyToNumber(meta: HasTagName, value: any): number | undefined {
   } else if (typeof value === "number") {
     return value;
   } else if (typeof value === "string") {
-    if (legacyTagDelimiter !== undefined) {
-      const match = parseNumericId(value, meta);
-      if (match) return maybeNumberUnlessUuid(meta, value.slice(match.keyStart));
-    }
-    if (tagDelimiter === undefined) {
-      const id = value.startsWith(meta.tagName) ? value.slice(meta.tagName.length) : value;
-      return maybeNumberUnlessUuid(meta, id);
-    }
-    const delimiterIndex = value.indexOf(tagDelimiter);
-    if (delimiterIndex === -1) {
-      return maybeNumberUnlessUuid(meta, value);
-    }
-    const tag = value.slice(0, delimiterIndex);
-    if (tag !== meta.tagName) {
-      throw new Error(`Invalid tagged id, expected tag ${meta.tagName}, got ${value}`);
-    }
-    return maybeNumberUnlessUuid(meta, value.slice(delimiterIndex + tagDelimiter.length));
+    // UUIDs, text, and bigints are strings at the database boundary, so lie to the type system and pretend they're numbers.
+    return parseStringDbId(meta, value) as number;
   } else {
     throw new Error(`Invalid key ${value}`);
-  }
-}
-
-// UUIDs, text, and bigints are strings at the database boundary, so lie to the type system and pretend they're numbers.
-function maybeNumberUnlessUuid(meta: HasTagName, key: string): number {
-  switch (meta.idDbType) {
-    case "bigint":
-    case "uuid":
-    case "text":
-      return key as any;
-    case "int":
-      return Number(key);
-    default:
-      assertNever(meta.idDbType);
   }
 }
 
@@ -122,7 +183,7 @@ export function taggedIdPrefix(meta: Pick<HasTagName, "tagName">): string {
   return `${meta.tagName}${tagDelimiter ?? ""}`;
 }
 
-/** Fails if any keys are untagged; internal batch-loader keys must always be tagged. */
+/** Fails if any key in `keys` is untagged. */
 export function assertIdsAreTagged(keys: readonly string[]): void {
   for (const key of keys) {
     if (taggedKeyStart(key) === -1) throw new Error(`Key ${key} is missing a tag`);
@@ -294,7 +355,7 @@ export function taggedKeyStart(id: string): number {
 }
 
 /** Returns where the tag of a tagged id ends, i.e. 1 for `b:123`. Only call this if `taggedKeyStart(id)` is not -1. */
-function taggedTagEnd(id: string): number {
+export function taggedTagEnd(id: string): number {
   // With slugs or a legacy delimiter, we cannot tell which delimiter this id uses, but its tag is
   // always letters, so count those instead
   return tagDelimiter === undefined || legacyTagDelimiter !== undefined ? lettersEnd(id) : id.indexOf(tagDelimiter);

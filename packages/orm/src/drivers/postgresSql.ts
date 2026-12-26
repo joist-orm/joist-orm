@@ -16,44 +16,73 @@ import {
   partition,
 } from "joist-core";
 
-/** A SQL execution boundary, independent of either driver's connection API. */
-type QueryRunner = (sql: string, bindings: readonly unknown[]) => Promise<DriverQueryResult>;
+/** A statement that saves some of a flush's changes. */
+interface Write {
+  sql: string;
+  bindings: unknown[];
+  /** Saves data from the statement's result, i.e. the ids of new many-to-many rows. */
+  onRows?: (rows: any[]) => void;
+}
 
 /**
- * Flushes already-ID-assigned entities using PostgreSQL bulk SQL and optimistic locks.
+ * Builds the statements that save a flush's entities and join rows. New entities must already have ids.
  *
- * Deferred foreign keys allow bulk inserts without topographic ordering. The caller owns
- * ID assignment, transactions and query observation; this module only issues numbered SQL.
+ * This doesn't send anything, so that drivers can encode every value before they send the first statement (see
+ * `PostgresDriver.flush`).
  */
-export async function flushPostgres(
-  query: QueryRunner,
-  entityTodos: Record<string, Todo>,
-  joinRows: Record<string, JoinRowTodo>,
-): Promise<void> {
+export function buildWrites(entityTodos: Record<string, Todo>, joinRows: Record<string, JoinRowTodo>): Write[] {
   const ops = generateOps(entityTodos);
+  // Deferred foreign keys let us insert the entity types in any order, i.e. books before their authors.
+  //
   // Do INSERTs+UPDATEs first so that we avoid DELETE cascades invalidating oplocks
   // See https://github.com/joist-orm/joist-orm/issues/591
-  const writes = [
-    ...ops.inserts.map((op) => batchInsert(query, op)),
-    ...ops.updates.map((op) => batchUpdate(query, op)),
-    ...ops.deletes.map((op) => batchDelete(query, op)),
+  return [
+    ...ops.inserts.map((op) => batchInsert(op)),
+    ...ops.updates.map((op) => batchUpdate(op)),
+    ...ops.deletes.map((op) => batchDelete(op)),
     ...Object.entries(joinRows).flatMap(([joinTableName, todo]) => [
-      m2mBatchInsert(query, joinTableName, todo),
-      m2mBatchDelete(query, joinTableName, todo),
+      ...m2mBatchInsert(joinTableName, todo),
+      ...m2mBatchDelete(joinTableName, todo),
     ]),
   ];
-  try {
-    await Promise.all(writes);
-  } catch (err) {
-    // The other statements may still be running, so wait for them. With `transaction: false`, the driver releases the
-    // connection next, and it shouldn't go back to the pool while it's busy.
-    await Promise.allSettled(writes);
-    throw err;
+}
+
+/** Calls `send` for all of the `writes` right away, waits for them to finish, and marks the `joinRows` as saved. */
+export async function sendWrites(
+  send: (write: Write) => Promise<DriverQueryResult>,
+  writes: Write[],
+  joinRows: Record<string, JoinRowTodo>,
+): Promise<void> {
+  const sent = writes.map(async (write) => {
+    const { rows } = await send(write);
+    write.onRows?.(rows);
+  });
+  // The other statements may still be running after one fails, so wait for them all. With `transaction: false`, the
+  // driver releases the connection next, and it shouldn't go back to the pool while it's busy.
+  const results = await Promise.allSettled(sent);
+  // Throw the first failure, because it has the actual cause. After a statement fails in a transaction, Postgres
+  // rejects the later ones too, saying only that the transaction is aborted.
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) {
+    failIfMissingOplockFunction(failure.reason);
+    throw failure.reason;
+  }
+
+  for (const { newRows, deletedRows } of Object.values(joinRows)) {
+    for (const row of newRows) {
+      row.op = JoinRowOperation.Flushed;
+      row.persisted = true;
+    }
+    for (const row of deletedRows) {
+      row.id = undefined;
+      row.persisted = false;
+      row.op = JoinRowOperation.Flushed;
+    }
   }
 }
 
-/** Inserts a rectangular batch through a typed unnest CTE. */
-async function batchInsert(query: QueryRunner, op: InsertOp): Promise<unknown> {
+/** Builds an `INSERT` for a batch of new rows, with one array per column. */
+function batchInsert(op: InsertOp): Write {
   const { tableName, columns, columnValues } = op;
   const [cte, bindings] = buildUnnestCte("data", columns, columnValues);
   const sql = cleanSql(`
@@ -61,16 +90,16 @@ async function batchInsert(query: QueryRunner, op: InsertOp): Promise<unknown> {
     INSERT INTO ${kq(tableName)} (${columns.map((c) => kq(c.columnName)).join(", ")})
     SELECT * FROM data
   `);
-  const pgSql = toPgParams(sql);
-  return query(pgSql, bindings);
+  return { sql: toPgParams(sql), bindings };
 }
 
 /**
- * Updates a batch and rejects rows whose optimistic lock no longer matches.
+ * Builds an `UPDATE` that fails if another request has changed or deleted any of its rows since we loaded them.
  *
- * The returned IDs must cover the entire batch; missing rows indicate a concurrent change.
+ * I.e. if another request changed author 2, this fails with `Oplock failure for authors rows 2`. For tables without an
+ * `updatedAt` column, this only notices deleted rows.
  */
-async function batchUpdate(query: QueryRunner, op: UpdateOp): Promise<void> {
+function batchUpdate(op: UpdateOp): Write {
   const { tableName, columns, columnValues, updatedAt } = op;
 
   const [cte, bindings] = buildUnnestCte("data", columns, columnValues);
@@ -88,35 +117,30 @@ async function batchUpdate(query: QueryRunner, op: UpdateOp): Promise<void> {
         ? ` AND ${kqDot(tableName, updatedAt)} = data.__original_updated_at`
         : "";
 
+  // Check the oplocks in SQL, so that a failure aborts the transaction. The driver may have already sent the `COMMIT`,
+  // so it's too late to check them in JS.
+  //
+  // `joist_oplock_failure` raises the error (see `joist-migration-utils`). If we updated every row, `HAVING` returns no
+  // rows, so Postgres doesn't call it. `$1` has the ids that we tried to update, because `id` is the 1st column.
+  const ids = `$1::${columns[0].dbType}[]`;
   const sql = `
-    ${cte}
-    UPDATE ${kq(tableName)}
+    ${cte}, updated AS (UPDATE ${kq(tableName)}
     SET ${columns
       .filter((c) => c.columnName !== "id" && c.columnName !== "__original_updated_at")
       .map((c) => `${kq(c.columnName)} = data.${kq(c.columnName)}`)
       .join(", ")}
     FROM data
     WHERE ${kq(tableName)}.id = data.id ${maybeUpdatedAt}
-    RETURNING ${kq(tableName)}.id
+    RETURNING ${kq(tableName)}.id)
+    SELECT joist_oplock_failure('${tableName}', ${ids}, array_agg(id)) FROM updated HAVING count(*) <> cardinality(${ids})
   `;
-
-  const pgSql = toPgParams(cleanSql(sql));
-  const result = await query(pgSql, bindings);
-  const results = result.rows;
-
-  const ids = columnValues[0]; // assume id is the 1st column
-  if (results.length !== ids.length) {
-    const updated = new Set(results.map((r: any) => r.id));
-    const missing = ids.filter((id) => !updated.has(id));
-    throw new Error(`Oplock failure for ${tableName} rows ${missing.join(", ")}`);
-  }
+  return { sql: toPgParams(cleanSql(sql)), bindings };
 }
 
-/** Deletes a batch by its database identifiers. */
-async function batchDelete(query: QueryRunner, op: DeleteOp): Promise<void> {
+/** Builds a `DELETE` for a batch of ids. */
+function batchDelete(op: DeleteOp): Write {
   const { tableName, ids } = op;
-  const pgSql = toPgParams(`DELETE FROM ${kq(tableName)} WHERE id = ANY(?)`);
-  await query(pgSql, [ids]);
+  return { sql: toPgParams(`DELETE FROM ${kq(tableName)} WHERE id = ANY(?)`), bindings: [ids] };
 }
 
 /** Creates a CTE named `tableName` that bulk-injects the `columnValues` into a SQL query. */
@@ -138,15 +162,17 @@ function buildUnnestCte(tableName: string, columns: OpColumn[], columnValues: an
 }
 
 /**
- * Inserts join rows and records their persisted state, including surrogate IDs when present.
+ * Builds the `INSERT` for new join rows, or returns an empty array if there aren't any.
  *
- * Join tables without surrogate IDs use their foreign-key pair as the conflict target.
+ * If the table has an id column, `onRows` saves the new ids. If a row already exists, the `INSERT` keeps it.
  */
-async function m2mBatchInsert(query: QueryRunner, joinTableName: string, todo: JoinRowTodo) {
+function m2mBatchInsert(joinTableName: string, todo: JoinRowTodo): Write[] {
   const { m2m, newRows } = todo;
-  if (newRows.length === 0) return;
-  const col1Values = newRows.map((row) => todo.dbValue(row, m2m.columnName));
-  const col2Values = newRows.map((row) => todo.dbValue(row, m2m.otherColumnName));
+  if (newRows.length === 0) return [];
+  const bindings = [
+    newRows.map((row) => todo.dbValue(row, m2m.columnName)),
+    newRows.map((row) => todo.dbValue(row, m2m.otherColumnName)),
+  ];
   if (m2m.hasJoinTableId) {
     const sql = cleanSql(`
       WITH data AS (SELECT unnest(?::int[]) as ${kq(m2m.columnName)}, unnest(?::int[]) as ${kq(m2m.otherColumnName)})
@@ -155,13 +181,12 @@ async function m2mBatchInsert(query: QueryRunner, joinTableName: string, todo: J
       ON CONFLICT (${kq(m2m.columnName)}, ${kq(m2m.otherColumnName)}) DO UPDATE SET id = ${kq(joinTableName)}.id
       RETURNING id;
     `);
-    const pgSql = toPgParams(sql);
-    const { rows } = await query(pgSql, [col1Values, col2Values]);
-    for (let i = 0; i < rows.length; i++) {
-      newRows[i].id = rows[i].id;
-      newRows[i].op = JoinRowOperation.Flushed;
-      newRows[i].persisted = true;
+    // We rely on `RETURNING` to return a row for each of the `newRows`, in the same order. The SQL uses `DO UPDATE`,
+    // because `DO NOTHING` wouldn't return the rows that already existed.
+    function onRows(rows: any[]): void {
+      rows.forEach((row, i) => (newRows[i].id = row.id));
     }
+    return [{ sql: toPgParams(sql), bindings, onRows }];
   } else {
     // Id-less join tables have no surrogate id to return; the FK pair is the PK, so just
     // insert and let any duplicate be a no-op.
@@ -171,23 +196,18 @@ async function m2mBatchInsert(query: QueryRunner, joinTableName: string, todo: J
       SELECT * FROM data
       ON CONFLICT (${kq(m2m.columnName)}, ${kq(m2m.otherColumnName)}) DO NOTHING;
     `);
-    const pgSql = toPgParams(sql);
-    await query(pgSql, [col1Values, col2Values]);
-    for (const row of newRows) {
-      row.op = JoinRowOperation.Flushed;
-      row.persisted = true;
-    }
+    return [{ sql: toPgParams(sql), bindings }];
   }
 }
 
 /**
- * Deletes join rows by surrogate ID or by their foreign-key pair.
+ * Builds up to two `DELETE`s for join rows: one by id, and one by foreign-key pair.
  *
  * Unloaded collections may only know the pair, while loaded rows can use their surrogate IDs.
  */
-async function m2mBatchDelete(query: QueryRunner, joinTableName: string, todo: JoinRowTodo) {
+function m2mBatchDelete(joinTableName: string, todo: JoinRowTodo): Write[] {
   const { m2m, deletedRows } = todo;
-  if (deletedRows.length === 0) return;
+  const writes: Write[] = [];
   // Rows with a surrogate id are deleted by id; rows without one — id-less tables, or `remove`s
   // done against an unloaded ManyToManyCollection — are deleted by their (col1, col2) composite.
   const [haveIds, noIds] = partition(deletedRows, (r) => {
@@ -201,8 +221,8 @@ async function m2mBatchDelete(query: QueryRunner, joinTableName: string, todo: J
     return r.id !== undefined && r.id !== -1;
   });
   if (haveIds.length > 0) {
-    const pgSql = toPgParams(`DELETE FROM ${kq(joinTableName)} WHERE id = ANY(?)`);
-    await query(pgSql, [haveIds.map((r) => r.id!)]);
+    const sql = toPgParams(`DELETE FROM ${kq(joinTableName)} WHERE id = ANY(?)`);
+    writes.push({ sql, bindings: [haveIds.map((r) => r.id!)] });
   }
   if (noIds.length > 0) {
     const data = noIds
@@ -211,19 +231,15 @@ async function m2mBatchDelete(query: QueryRunner, joinTableName: string, todo: J
       .filter((row) => !todo.isNew(row, m2m.columnName) && !todo.isNew(row, m2m.otherColumnName))
       .map((row) => [todo.dbValue(row, m2m.columnName), todo.dbValue(row, m2m.otherColumnName)] as any);
     if (data.length > 0) {
-      const pgSql = toPgParams(`
+      const sql = toPgParams(`
         DELETE FROM ${kq(joinTableName)}
         WHERE (${kq(m2m.columnName)}, ${kq(m2m.otherColumnName)}) IN (
           SELECT (data->>0)::int, (data->>1)::int FROM jsonb_array_elements(?) data
         )`);
-      await query(pgSql, [JSON.stringify(data)]);
+      writes.push({ sql, bindings: [JSON.stringify(data)] });
     }
   }
-  deletedRows.forEach((row) => {
-    row.id = undefined;
-    row.persisted = false;
-    row.op = JoinRowOperation.Flushed;
-  });
+  return writes;
 }
 
 const questionMarks = /(?<!@)\?/g;
@@ -235,4 +251,17 @@ const questionMarks = /(?<!@)\?/g;
 export function toPgParams(sql: string): string {
   let i = 0;
   return sql.replace(questionMarks, () => `$${++i}`);
+}
+
+/** Tells the user how to install `joist_oplock_failure`, if `err` is Postgres saying that it doesn't exist. */
+function failIfMissingOplockFunction(err: any): void {
+  // I.e. `function joist_oplock_failure(unknown, integer[], integer[]) does not exist`
+  const undefinedFunction = "42883";
+  if (err?.code !== undefinedFunction || !err.message.includes("joist_oplock_failure")) return;
+  throw new Error(
+    "Joist can't update entities, because it can't find the `joist_oplock_failure` Postgres function. " +
+      "To install it, add a migration that calls `createOplockFailureFunction(b)` from `joist-migration-utils`, " +
+      "or see https://joist-orm.io/getting-started/schema-assumptions/#oplock-function for the SQL.",
+    { cause: err },
+  );
 }

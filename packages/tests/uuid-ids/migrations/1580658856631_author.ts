@@ -1,6 +1,9 @@
+import { createOplockFailureFunction } from "joist-migration-utils";
 import { MigrationBuilder } from "node-pg-migrate";
 
 export function up(b: MigrationBuilder): void {
+  createOplockFailureFunction(b);
+
   b.createTable("authors", {
     id: { type: "uuid", primaryKey: true },
     first_name: { type: "varchar(255)", notNull: true },

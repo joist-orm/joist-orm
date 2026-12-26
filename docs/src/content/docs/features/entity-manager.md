@@ -180,4 +180,4 @@ const a = await em.loadAllIfExists(Author, ["a:1", "a:2"]);
 
 ## Flushing Without a Transaction
 
-`em.flush({ transaction: false })` skips the `BEGIN` and `COMMIT`, which saves two round trips. Most applications shouldn't use this; it's mainly for benchmarks. If a statement fails, the others can stay saved. Deferred foreign keys and transaction hooks, i.e. `em.beforeCommit`, don't work.
+`em.flush({ transaction: false })` skips the `BEGIN` and `COMMIT`. With the `pg` driver, Joist usually sends both together with the writes, so this rarely saves a round trip. Most applications shouldn't use this; it's mainly for benchmarks. If a statement fails, the others can stay saved, because the drivers pipeline each statement with its own `Sync` message, so Postgres commits each one separately. Deferred foreign keys and transaction hooks, i.e. `em.beforeCommit`, don't work.

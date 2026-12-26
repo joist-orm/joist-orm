@@ -2,12 +2,14 @@ const {
   createEntityTable,
   createUpdatedAtFunction,
   createCreatedAtFunction,
+  createOplockFailureFunction,
   createUnnestArraysFunction,
 } = require("joist-migration-utils");
 exports.up = (b) => {
   createUpdatedAtFunction(b);
   createCreatedAtFunction(b);
   createUnnestArraysFunction(b);
+  createOplockFailureFunction(b);
 
   createEntityTable(b, "authors", {
     firstName: { type: "varchar(255)", notNull: true },

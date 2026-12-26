@@ -177,6 +177,30 @@ export function createUnnestArraysFunction(b: MigrationBuilder): void {
   b.sql(unnest_arrays);
 }
 
+/**
+ * Raises the error for an `UPDATE` that didn't update all of its rows, because another request changed them first.
+ *
+ * Joist's `UPDATE`s only call this when they fail. I.e. for `ids` of 1, 2, and 3, and `updated_ids` of 1 and 3, the error
+ * is `Oplock failure for authors rows 2`. If the `UPDATE` didn't update any rows, `updated_ids` is null.
+ */
+export const joist_oplock_failure = `
+CREATE OR REPLACE FUNCTION joist_oplock_failure(table_name TEXT, ids ANYARRAY, updated_ids ANYARRAY)
+  RETURNS VOID
+  LANGUAGE plpgsql AS
+$func$
+BEGIN
+  RAISE EXCEPTION 'Oplock failure for % rows %', table_name, (
+    SELECT string_agg(id::text, ', ') FROM unnest(ids) AS id WHERE id <> ALL(coalesce(updated_ids, '{}'))
+  ) USING ERRCODE = 'serialization_failure';
+END
+$func$;
+`;
+
+/** Creates the `joist_oplock_failure` function, which Joist needs to update entities. */
+export function createOplockFailureFunction(b: MigrationBuilder): void {
+  b.sql(joist_oplock_failure);
+}
+
 export function createCreatedAtFunction(b: MigrationBuilder): void {
   b.createFunction(
     "trigger_maybe_set_created_at",

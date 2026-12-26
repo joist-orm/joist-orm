@@ -23,6 +23,7 @@
     "@types/node": "^26.6.12",
     "joist-codegen": "workspace:*",
     "joist-core": "workspace:*",
+    "joist-migration-utils": "workspace:*",
     "joist-test-utils": "workspace:*",
     "joist-utils": "workspace:*",
     "tsx": "^4.23.16",

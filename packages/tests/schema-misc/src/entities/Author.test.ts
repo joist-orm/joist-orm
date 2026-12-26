@@ -30,7 +30,7 @@ describe("Author", () => {
     expect(queries).toMatchInlineSnapshot(`
      [
        "BEGIN;",
-       "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::character varying[]) as "lastName", unnest($3::boolean[]) as "delete", unnest($4::timestamp with time zone[]) as "updatedAt", unnest($5::timestamptz[]) as __original_updated_at) UPDATE authors SET "lastName" = data."lastName", "delete" = data."delete", "updatedAt" = data."updatedAt" FROM data WHERE authors.id = data.id AND date_trunc('milliseconds', authors."updatedAt") = data.__original_updated_at RETURNING authors.id",
+       "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::character varying[]) as "lastName", unnest($3::boolean[]) as "delete", unnest($4::timestamp with time zone[]) as "updatedAt", unnest($5::timestamptz[]) as __original_updated_at), updated AS (UPDATE authors SET "lastName" = data."lastName", "delete" = data."delete", "updatedAt" = data."updatedAt" FROM data WHERE authors.id = data.id AND date_trunc('milliseconds', authors."updatedAt") = data.__original_updated_at RETURNING authors.id) SELECT joist_oplock_failure('authors', $1::int[], array_agg(id)) FROM updated HAVING count(*) <> cardinality($1::int[])",
        "COMMIT;",
      ]
     `);

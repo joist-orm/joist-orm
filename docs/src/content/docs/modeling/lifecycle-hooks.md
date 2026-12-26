@@ -90,7 +90,38 @@ These background jobs create "intentions of work to be done", and since the job 
 
 #### EntityManager Transaction Hooks
 
-`em.beforeBegin`, `em.afterBegin`, `em.beforeCommit`, and `em.afterCommit` all accept an optional `{ forceTransaction: true }` option.
+Use `em.afterBeginSql` to run SQL at the start of each transaction, i.e. to tell an audit trigger who the current user is:
+
+```typescript
+import { sql } from "joist-orm";
+
+em.afterBeginSql(() => [sql`select set_config('app.user_id', ${userId}, true)`]);
+```
+
+The function can't be `async`. With the `pg` driver, Joist sends its SQL together with `BEGIN` and the flush's next statement, so it doesn't add a network round trip. If new entities still need ids, the next statement asks for them. Otherwise, it's the first write. The PostgreJS driver adds one round trip, because it waits for this SQL before it sends anything else.
+
+Use `set_config` instead of `SET LOCAL` for settings that have a `${value}`, because Postgres doesn't allow parameters in `SET`.
+
+If you need to `await` something at the start of the transaction, i.e. to run a query and use its result, use `em.afterBeginAsync`:
+
+```typescript
+em.afterBeginAsync(async (em, txn) => {
+  const { rows } = await txn.query("select ...");
+  await txn.query("update ...", [rows[0].id]);
+});
+```
+
+This makes every flush slower: Joist waits for `BEGIN`, and then for your hook, before it sends any writes.
+
+With the `pg` driver, Joist usually sends `COMMIT` together with the writes, too. It waits for the writes first if it has to run something in between, i.e. a `beforeCommit` hook, a commit rule, a reactive query, or the rest of your `em.transaction` function.
+
+:::note
+
+Joist 2.5 replaced `em.afterBegin` with these two methods. Renaming a hook to `afterBeginAsync` keeps its behavior, but use `afterBeginSql` if the hook only sends SQL.
+
+:::
+
+`em.beforeBegin`, `em.afterBeginSql`, `em.afterBeginAsync`, `em.beforeCommit`, and `em.afterCommit` all accept an optional `{ forceTransaction: true }` option.
 
 Use `em.beforeCommit(callback, { forceTransaction: true })` to enqueue work even when `em.flush()` has no entity changes:
 
@@ -105,7 +136,7 @@ await em.flush();
 
 With `forceTransaction: true` on any transaction hook, a write-less flush runs the normal transaction lifecycle, including all registered transaction hooks, not just the forced hook. The transaction opens only after the normal pre-transaction reactivity and validation work; an existing transaction is reused.
 
-Use `afterBegin` or `beforeCommit` and the hook's transaction for SQL writes so they commit atomically with entity changes. If either hook throws, its SQL writes roll back and the error propagates. `beforeBegin` runs before `BEGIN`, and `afterCommit` runs after `COMMIT`; an `afterCommit` error propagates but cannot roll back the committed transaction.
+To commit SQL writes atomically with entity changes, return them from `afterBeginSql`, or run them with the `txn` argument of `afterBeginAsync` or `beforeCommit`. If any of these hooks fail, Postgres rolls back their writes and the entity changes, and `em.flush` throws the error. `beforeBegin` runs before `BEGIN`, and `afterCommit` runs after `COMMIT`; an `afterCommit` error propagates but cannot roll back the committed transaction.
 
 Registrations persist across flushes, and cloning an EntityManager with `{ em }` or `em.fork()` preserves both the hooks and their `forceTransaction` behavior. A forced registration therefore requires a transaction on each flush, not just the next one. The exception is `em.flush({ transaction: false })`, which skips these hooks. This option applies to EntityManager hooks, not entity-level `config.beforeCommit` hooks.
 

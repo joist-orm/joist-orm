@@ -34,7 +34,7 @@
     "@homebound/graphql-typescript-resolver-scaffolding": "^2.51.0",
     "@homebound/graphql-typescript-scalar-type-policies": "^2.15.0",
     "@homebound/graphql-typescript-simple-resolvers": "^1.60.0",
-    "@swc/core": "1.16.30",
+    "@swc/core": "1.16.31",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
@@ -55,8 +55,8 @@
     "postgres": "^4.3.0",
     "superstruct": "^2.0.2",
     "tsconfig-paths": "^4.2.0",
-    "tsx": "^4.23.15",
-    "typescript": "7.0.2",
+    "tsx": "^4.23.16",
+    "typescript": "7.1.2",
     "zod": "^4.6.7"
   }
 }

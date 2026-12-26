@@ -262,6 +262,6 @@
     "@types/pg": "^8.23.1",
     "postgrejs": "3.18.1",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

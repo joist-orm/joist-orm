@@ -24,7 +24,7 @@
     "@graphql-codegen/add": "^8.0.0",
     "@graphql-codegen/cli": "^7.4.6",
     "@homebound/graphql-typescript-simple-resolvers": "^1.60.0",
-    "@swc/core": "1.16.30",
+    "@swc/core": "1.16.31",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
@@ -38,6 +38,6 @@
     "joist-utils": "workspace:*",
     "superstruct": "^2.0.2",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

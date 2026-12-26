@@ -1,9 +1,10 @@
 import { isClientId } from "../clientIds.ts";
 import { getConstructorFromTaggedId } from "../configure.ts";
 import { type Entity, isEntity } from "../Entity.ts";
-import type { EntityConstructor, EntityManager } from "../EntityManager.ts";
+import { type EntityConstructor, type EntityManager, getEmInternalApi } from "../EntityManager.ts";
 import { type Field, getMetadata } from "../EntityMetadata.ts";
 import { getField } from "../fields.ts";
+import { type DbId, keyToTaggedId } from "../keys.ts";
 import type { ValidationErrors } from "../rules.ts";
 import { failIfAnyRejected } from "../utils.ts";
 
@@ -35,7 +36,10 @@ export async function readSessionEntityData(entity: Entity, names: readonly stri
     const field = meta.allFields[name];
     if (!Object.hasOwn(meta.allFields, name) || !field) throw new Error(`Unknown field ${name}`);
     if (field.kind === "primitive" && field.lazy) throw new Error("Session prototype does not support lazy fields");
-    if (field.kind === "primitive" || field.kind === "enum" || field.kind === "primaryKey") {
+    if (field.kind === "primaryKey") {
+      return [name, sessionId(entity)] as const;
+    }
+    if (field.kind === "primitive" || field.kind === "enum") {
       return [name, encodeValue(getField(entity, name))] as const;
     }
     const relation = (entity as unknown as Record<string, Loadable>)[name];
@@ -75,9 +79,16 @@ export function encodeValue(value: unknown): SessionValue {
 
 /** Preserves reference identity even when tracking contains an unloaded foreign-key ID. */
 export function encodeField(em: EntityManager, field: Field, value: unknown): SessionValue {
-  if ((field.kind === "m2o" || field.kind === "poly") && value !== undefined && value !== null && !isEntity(value)) {
-    const loaded = em.getEntity(String(value));
-    return loaded ? sessionId(loaded) : String(value);
+  if (value !== undefined && value !== null && !isEntity(value)) {
+    if (field.kind === "poly") {
+      const loaded = em.getEntity(String(value));
+      return loaded ? sessionId(loaded) : String(value);
+    }
+    if (field.kind === "m2o") {
+      const otherMeta = field.otherMetadata();
+      const loaded = getEmInternalApi(em).getEntityByDbId(otherMeta, value as DbId);
+      return loaded ? sessionId(loaded) : keyToTaggedId(otherMeta, value as DbId)!;
+    }
   }
   return encodeValue(value);
 }

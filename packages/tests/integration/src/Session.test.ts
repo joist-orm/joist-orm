@@ -1468,6 +1468,25 @@ describe("Session", () => {
       await expect(session.query(() => [])).rejects.toThrow("fresh writable EntityManager");
     });
   });
+
+  it("encodes primary keys and unloaded m2o foreign keys as tagged IDs", async () => {
+    // Given two persisted authors and a book assigned to the first author
+    await insertAuthor({ first_name: "Alice" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const session = newSession();
+    // When reading the author's primary key field through Session
+    const read = await session.read({ entity: "a:1", fields: ["id"] });
+    // Then Session encodes the primary key as its tagged ID
+    expect(read.values.id).toBe("a:1");
+    // When reassigning the book's author without loading the original author and previewing changes
+    await session.apply({ op: "update", entity: "b:1", values: { author: "a:2" } });
+    const review = await session.previewChanges();
+    if (review.status !== "valid") throw new Error("Expected a valid review");
+    // Then the diff encodes both the unloaded original author and new author as tagged IDs
+    const bookChange = review.changes.find((c) => c.id === "b:1");
+    expect(bookChange?.fields.author).toEqual({ oldValue: "a:1", newValue: "a:2" });
+  });
 });
 
 /** Creates each EM with the application's normal plugins and context. */

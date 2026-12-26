@@ -1,4 +1,4 @@
-import { BaseEntity } from "src/BaseEntity.ts";
+import { BaseEntity, getDbId } from "src/BaseEntity.ts";
 import { clientIdTag } from "src/clientIds.ts";
 import { type Entity, type IdType, isEntity } from "src/Entity.ts";
 import { type EntityConstructor, type IdOf, type TaggedId } from "src/EntityManager.ts";
@@ -172,6 +172,33 @@ export function maybeResolveReferenceToId(
   value: Entity | Reference<any, any, any> | string | undefined,
 ): TaggedId | undefined {
   return typeof value === "string" ? value : value?.idTaggedMaybe;
+}
+
+/** Resolves a stored m2o value (`DbId | Entity | undefined`) to its `DbId`, or `undefined` if unset or unsaved. */
+export function maybeResolveToDbId(value: Entity | DbId | undefined): DbId | undefined {
+  if (value === undefined) return undefined;
+  return isEntity(value) ? getDbId(value) : value;
+}
+
+/**
+ * Returns whether two values from the same single-target relation identify the same target,
+ * treating `null` and `undefined` as equal.
+ *
+ * Callers must ensure both values belong to the same entity type, because `DbId`s carry no tag.
+ * Distinct entity instances never match, even if both are unsaved and have no `DbId`.
+ */
+export function sameEntityOrDbId(a: Entity | DbId | null | undefined, b: Entity | DbId | null | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a === null || b === null) {
+    return (a === undefined || a === null) && (b === undefined || b === null);
+  }
+  const aIsEntity = isEntity(a);
+  const bIsEntity = isEntity(b);
+  // `a === b` already handled the same instance; two distinct entities in one EM can't share identity.
+  if (aIsEntity && bIsEntity) return false;
+  const aId = aIsEntity ? getDbId(a) : a;
+  const bId = bIsEntity ? getDbId(b) : b;
+  return aId !== undefined && aId === bId;
 }
 
 /** Converts `value` to a number, i.e. for string ids, unless its undefined. */

@@ -1,6 +1,6 @@
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { type Entity } from "src/Entity.ts";
-import { type IdOf, appendStack, hasVisibilityHook, sameEntity } from "src/EntityManager.ts";
+import { type IdOf, appendStack, hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
 import { type EntityMetadata, type LargeOneToManyField, getMetadataForField } from "src/EntityMetadata.ts";
 import { getStoredField } from "src/fields.ts";
 import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata, normalizeTaggedId } from "src/index.ts";
@@ -57,7 +57,11 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
   }
 
   async includes(other: U): Promise<boolean> {
-    return sameEntity(this.entity, getStoredField<Entity | string | undefined>(other, this.otherFieldName));
+    return sameEntityForField(
+      this.otherMeta.allFields[this.otherFieldName],
+      getStoredField(other, this.otherFieldName),
+      this.entity,
+    );
   }
 
   add(other: U): void {

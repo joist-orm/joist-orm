@@ -1,21 +1,23 @@
+import { getDbId } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
-import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook, sameEntity } from "src/EntityManager.ts";
+import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts";
 import { getFieldByMetadata, setField } from "src/fields.ts";
 import {
   BaseEntity,
+  type DbId,
   NoIdError,
   OneToManyLargeCollection,
   OneToOneReferenceImpl,
   type Reference,
-  deTagId,
+  dbIdToIdOf,
   ensureNotDeleted,
-  ensureTagged,
   fail,
   getInstanceData,
-  maybeResolveReferenceToId,
-  toIdOf,
-  toTaggedId,
+  keyToTaggedId,
+  maybeResolveToDbId,
+  sameEntityOrDbId,
+  toDbId,
 } from "src/index.ts";
 import { isDeleted } from "src/InstanceData.ts";
 import { lazyField } from "src/newEntity.ts";
@@ -25,7 +27,6 @@ import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
 import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
-import { maybeAdd, maybeRemove } from "src/utils.ts";
 
 /** An alias for creating `ManyToOneReference`s. */
 export function hasOne<T extends Entity, U extends Entity, N extends never | undefined>(): ManyToOneReference<T, U, N> {
@@ -72,7 +73,7 @@ const unloaded = Symbol("unloaded");
 /**
  * Manages a foreign key from one entity to another, i.e. `Book.author --> Author`.
  *
- * When you assign an author, Joist stores the author's tagged ID in the book's foreign key field.
+ * When you assign an author, Joist stores the author's `DbId` in the book's foreign key field.
  * If the author has no ID yet, Joist stores the `Author` instance there instead.
  *
  * Note that if our `images.author_id` column is unique, this `ManyToOneReference` will essentially
@@ -102,12 +103,12 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
         this.#value = current;
       } else {
         await (this.#loadPromise ??= getEmInternalApi(this.entity.em)
-          .load(this.otherMeta.cstr, current)
+          .loadByDbId(this.otherMeta.cstr, current)
           .then((entity) => {
             this.#loadPromise = undefined;
             // A caller can assign another author while the original author loads.
             // Ignore the stale result so it cannot overwrite the caller's new assignment.
-            if (sameEntity(entity, this.current())) {
+            if (sameEntityOrDbId(entity, this.current())) {
               this.#value = entity;
             }
           }));
@@ -131,15 +132,16 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   /** Resolves an empty foreign key to `undefined` and keeps a missing target unloaded. */
-  private resolve(current: U | TaggedId | undefined): U | undefined | typeof unloaded {
+  private resolve(current: U | DbId | undefined): U | undefined | typeof unloaded {
     if (current === undefined) return undefined;
     // Another query may add the target to the identity map before the next read.
     return this.lookup(current) ?? unloaded;
   }
 
   /** Returns the target if it is already in memory, or `undefined` otherwise. */
-  private lookup(current: U | TaggedId | undefined): U | undefined {
-    return typeof current === "string" ? getEmInternalApi(this.entity.em).getEntity<U>(current) : current;
+  private lookup(current: U | DbId | undefined): U | undefined {
+    if (current === undefined) return undefined;
+    return isEntity(current) ? current : getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, current);
   }
 
   get isPreloaded(): boolean {
@@ -187,18 +189,17 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   /** Returns the id of the current value. */
   get id(): IdOf<U> {
-    return this.idMaybe || failNoId(this.entity, this.fieldName, this.current());
+    return this.idMaybe ?? failNoId(this.entity, this.fieldName, this.current());
   }
 
   /** Sets the m2o to `id`, and allows accepting `undefined` (`N`) if this is a nullable relation. */
   set id(id: IdOf<U> | N) {
     ensureNotDeleted(this.entity, "pending");
-    const newId = toTaggedId(this.otherMeta, id);
+    const newId = toDbId(this.otherMeta, id);
 
     const current = this.current();
-    const previousId = maybeResolveReferenceToId(current);
+    const previousId = maybeResolveToDbId(current);
     const previous = this.lookup(current);
-    // Store even numeric IDs as tagged strings so lookup can distinguish them from new entities.
     const changed = setField(this.entity, this.fieldName, newId);
     if (!changed) {
       return;
@@ -213,7 +214,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   get idIfSet(): IdOf<U> | N | undefined {
-    return this.idMaybe || failIfNewEntity(this.entity, this.fieldName, this.current());
+    return this.idMaybe ?? failIfNewEntity(this.entity, this.fieldName, this.current());
   }
 
   get idUntagged(): string {
@@ -226,14 +227,20 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   get idMaybe(): IdOf<U> | N | undefined {
     ensureNotDeleted(this.entity, "pending");
-    return toIdOf(this.otherMeta, this.idTaggedMaybe);
+    return dbIdToIdOf(this.otherMeta, maybeResolveToDbId(this.current())) as IdOf<U> | N | undefined;
+  }
+
+  /** Returns the target's `DbId`, or `undefined` if the reference is unset or points to a new entity. */
+  get idDbMaybe(): DbId | undefined {
+    return maybeResolveToDbId(this.current());
   }
 
   /** Returns the tagged id of the current value, or undefined if unset or a new entity. */
   get idTaggedMaybe(): TaggedId | undefined {
     // Populate may inspect a reference after Joist has flushed its owner's deletion.
     // Calling idMaybe would throw before populate could read the foreign key.
-    return maybeResolveReferenceToId(this.current());
+    const dbId = maybeResolveToDbId(this.current());
+    return dbId === undefined ? undefined : keyToTaggedId(this.otherMeta, dbId);
   }
 
   get fieldName(): string {
@@ -245,28 +252,39 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   private get idUntaggedMaybe(): string | undefined {
-    return deTagId(this.otherMeta, this.idMaybe);
+    ensureNotDeleted(this.entity, "pending");
+    const dbId = maybeResolveToDbId(this.current());
+    return dbId === undefined ? undefined : String(dbId);
   }
 
   #setImpl(_other: U | IdOf<U> | N): void {
     ensureNotDeleted(this.entity, "pending");
 
-    // If the project is not using tagged ids, we still want it tagged internally
-    const other = ensureTagged<U>(this.otherMeta, _other);
-    const otherIsEntity = isEntity(other);
-    if (otherIsEntity && other.em !== this.entity.em) {
+    const otherIsEntity = isEntity(_other);
+    const other = otherIsEntity ? _other : toDbId(this.otherMeta, _other);
+    if (otherIsEntity && _other.em !== this.entity.em) {
       fail(`Cannot set ${this.entity}.${this.fieldName} to an entity from another EntityManager`);
     }
+    this.#setResolved(other, otherIsEntity);
+  }
+
+  /** Assigns an unloaded `DbId` directly (i.e. in `em.clone`) without parsing it as a public ID. */
+  setFromDbId(dbId: DbId): void {
+    ensureNotDeleted(this.entity, "pending");
+    this.#setResolved(dbId, false);
+  }
+
+  #setResolved(other: U | DbId | undefined, otherIsEntity: boolean): void {
     this.#hasBeenSet = true;
-    if (sameEntity(other, this.current({ withDeleted: true }))) {
+    if (sameEntityOrDbId(other, this.current({ withDeleted: true }))) {
       return;
     }
 
     const current = this.current();
-    const previousId = maybeResolveReferenceToId(current);
+    const previousId = maybeResolveToDbId(current);
     const previous = this.lookup(current);
-    // Prefer to keep the id in our data hash, but if this is a new entity w/o an id, use the entity itself
-    setField(this.entity, this.fieldName, otherIsEntity ? (other.idTaggedMaybe ?? other) : other);
+    // Store the target's `DbId` in `data`, or the entity itself if it is new and has no ID yet.
+    setField(this.entity, this.fieldName, otherIsEntity ? (getDbId(other as U) ?? other) : other);
 
     // An entity or undefined resolves immediately. For an ID, resolve checks the identity map.
     this.#value = this.resolve(other);
@@ -311,7 +329,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   // Called on `book.author.set(...)` with our previous value, to percolate a `author.books.remove`. */
-  #percolateRemove(prevId: string | undefined, prevEntity: U | undefined) {
+  #percolateRemove(prevId: DbId | undefined, prevEntity: U | undefined) {
     if (prevEntity) {
       const prevRelation = this.getOtherRelation(prevEntity);
       if (prevRelation instanceof OneToManyCollection) {
@@ -321,21 +339,14 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
       } else {
         prevRelation.set(undefined as any, { percolating: true });
       }
-    } else if (prevId) {
+    } else if (prevId !== undefined) {
       // prevEntity is not loaded in memory, but cache it in case our other side is later loaded
-      const { em } = this.entity;
-      let map = getEmInternalApi(em).pendingPercolate.get(prevId);
-      if (!map) {
-        map = new Map();
-        getEmInternalApi(em).pendingPercolate.set(prevId, map);
-      }
-      let pending = map.get(this.otherFieldName);
-      if (!pending) {
-        pending = { adds: [], removes: [] };
-        map.set(this.otherFieldName, pending);
-      }
-      maybeAdd(pending.removes, this.entity);
-      maybeRemove(pending.adds, this.entity);
+      getEmInternalApi(this.entity.em).pendingPercolate.remove(
+        this.otherMeta,
+        prevId,
+        this.otherFieldName,
+        this.entity,
+      );
     }
   }
 
@@ -358,26 +369,14 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
         // of blowing up here, let this finish b/c it will probably turn into
         // a validation error.
       }
-    } else if (typeof id === "string") {
+    } else if (!isEntity(id)) {
       // Record the pending addition so the inverse collection includes this entity when it loads.
-      const { em } = this.entity;
-      let map = getEmInternalApi(em).pendingPercolate.get(id);
-      if (!map) {
-        map = new Map();
-        getEmInternalApi(em).pendingPercolate.set(id, map);
-      }
-      let pending = map.get(this.otherFieldName);
-      if (!pending) {
-        pending = { adds: [], removes: [] };
-        map.set(this.otherFieldName, pending);
-      }
-      maybeAdd(pending.adds, this.entity);
-      maybeRemove(pending.removes, this.entity);
+      getEmInternalApi(this.entity.em).pendingPercolate.add(this.otherMeta, id, this.otherFieldName, this.entity);
     }
   }
 
   // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
-  current(opts?: { withDeleted?: boolean }): U | TaggedId | N {
+  current(opts?: { withDeleted?: boolean }): U | DbId | N {
     const current = getFieldByMetadata(this.entity, this.#field);
     if (current !== undefined && isEntity(current)) {
       return this.filterDeleted(current as U, opts);
@@ -449,8 +448,8 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
  * Assumes being called like `return idMaybe ?? failNoId()`, i.e. if we're called we
  * know the id is not available.
  */
-export function failNoId(entity: Entity, fieldName: string, current: string | Entity | undefined): never {
-  if (!current) fail(`Reference ${entity}.${fieldName} is unset`);
+export function failNoId(entity: Entity, fieldName: string, current: DbId | Entity | undefined): never {
+  if (current === undefined) fail(`Reference ${entity}.${fieldName} is unset`);
   // Throw NoIdError, which lets ReactionsManager will handle reactive fields gracefully
   if (current instanceof BaseEntity)
     throw new NoIdError(`Reference ${entity}.${fieldName} is assigned to a new entity`);
@@ -463,7 +462,7 @@ export function failNoId(entity: Entity, fieldName: string, current: string | En
  * Assumes being called like `return idMaybe ?? failIfNewEntity()`, i.e. if we're called we
  * know the id is not available.
  */
-export function failIfNewEntity(entity: Entity, fieldName: string, current: string | Entity | undefined): undefined {
+export function failIfNewEntity(entity: Entity, fieldName: string, current: DbId | Entity | undefined): undefined {
   if (current instanceof BaseEntity) {
     throw new NoIdError(`Reference ${entity}.${fieldName} is assigned to a new entity`);
   }

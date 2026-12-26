@@ -7,7 +7,9 @@ import {
   type DbId,
   type Field,
   type ManyToManyCollection,
+  type ManyToOneField,
   type OneToManyCollection,
+  type PolymorphicField,
   type RelationsOf,
   assertNever,
   dbIdToIdOf,
@@ -15,6 +17,7 @@ import {
   getMetadata,
   isEntity,
   isId,
+  keyToTaggedId,
 } from "src/index.ts";
 import { type EnumCollectionImpl } from "src/relations/EnumCollection.ts";
 import { notLoadedValue } from "src/relations/LazyField.ts";
@@ -105,17 +108,26 @@ class ManyToOneFieldStatusImpl<T extends Entity>
    */
   get originalValue() {
     const originalValue = super.originalValue;
-    return isEntity(originalValue) ? (originalValue.id as IdOf<T>) : originalValue;
+    if (originalValue === undefined) return undefined;
+    if (isEntity(originalValue)) return originalValue.id as IdOf<T>;
+    const field = getMetadata(this.entity).allFields[this.fieldName] as ManyToOneField | PolymorphicField;
+    // Poly fields store tagged IDs directly; m2o fields store raw `DbId`s.
+    if (field.kind === "poly") return originalValue;
+    return dbIdToIdOf(field.otherMetadata(), originalValue as DbId) as IdOf<T>;
   }
 
   /** Returns the original entity instance, which may not be loaded into memory yet, or undefined. */
   get originalEntity(): Promise<T | undefined> {
-    const originalValue = this.originalValue;
-    if (isId(originalValue)) {
-      return this.entity.em.load(originalValue) as Promise<T>;
-    } else {
-      return Promise.resolve(undefined);
+    const raw = super.originalValue;
+    if (raw === undefined) return Promise.resolve(undefined);
+    if (isEntity(raw)) return Promise.resolve(raw as unknown as T);
+    const field = getMetadata(this.entity).allFields[this.fieldName] as ManyToOneField | PolymorphicField;
+    if (field.kind === "poly") {
+      return isId(raw) ? (this.entity.em.load(raw) as Promise<T>) : Promise.resolve(undefined);
     }
+    const otherMeta = field.otherMetadata();
+    // Always tag so untagged `text` PKs containing `:` (e.g. `other:review-1`) round-trip through `em.load`.
+    return this.entity.em.load(otherMeta.cstr, keyToTaggedId(otherMeta, raw as DbId)!) as Promise<T>;
   }
 }
 
@@ -310,23 +322,15 @@ class OneToManyFieldStatusImpl<T extends Entity, U extends Entity> implements On
   // the o2m (calling `add(other)` or `remove(other)` or `other.otherField = me`), all
   // require having the "other entity" in memory.
   get #added(): U[] {
-    return [
-      ...this.#o2m.added(),
-      ...(this.#entity.isNewEntity
-        ? []
-        : ((getEmInternalApi(this.#entity.em).pendingPercolate.get(this.#entity.idTagged)?.get(this.#o2m.fieldName)
-            ?.adds as U[]) ?? [])),
-    ];
+    if (this.#entity.isNewEntity) return [...this.#o2m.added()];
+    const pending = getEmInternalApi(this.#entity.em).pendingPercolate.get(this.#entity, this.#o2m.fieldName);
+    return [...this.#o2m.added(), ...((pending?.adds as U[]) ?? [])];
   }
 
   get #removed(): U[] {
-    return [
-      ...this.#o2m.removed(),
-      ...(this.#entity.isNewEntity
-        ? []
-        : ((getEmInternalApi(this.#entity.em).pendingPercolate.get(this.#entity.idTagged)?.get(this.#o2m.fieldName)
-            ?.removes as U[]) ?? [])),
-    ];
+    if (this.#entity.isNewEntity) return [...this.#o2m.removed()];
+    const pending = getEmInternalApi(this.#entity.em).pendingPercolate.get(this.#entity, this.#o2m.fieldName);
+    return [...this.#o2m.removed(), ...((pending?.removes as U[]) ?? [])];
   }
 }
 

@@ -4,10 +4,12 @@ import { type Entity, isEntity } from "src/Entity.ts";
 import { type MaybeAbstractEntityConstructor, getEmInternalApi, isId } from "src/EntityManager.ts";
 import {
   type EntityMetadata,
+  type Field,
   type ManyToManyField,
   type ManyToOneField,
   type OneToManyField,
   type OneToOneField,
+  type PolymorphicField,
   type PolymorphicFieldComponent,
   getBaseAndSelfMetas,
   getBaseMeta,
@@ -522,13 +524,13 @@ export async function followReverseHint(
       // If we're going from Book.author back to Author to re-validate the Author.books collection,
       // see if Book.author has changed, so we can re-validate both the old author's books and the
       // new author's books.
-      const fieldKind = getMetadata(c).allFields[fieldName]?.kind;
-      const isReference = fieldKind === "m2o" || fieldKind === "poly";
+      const field = getMetadata(c).allFields[fieldName];
+      const fieldKind = field?.kind;
       const isManyToMany = fieldKind === "m2m";
       // See jsdoc comment about why this is only necessary for references...
-      if (isReference) {
+      if (field && (field.kind === "m2o" || field.kind === "poly")) {
         for (const value of getInstanceData(c).getReferenceHistory(fieldName)) {
-          promises.push(maybeApplyTypeFilter(loadReferenceHistoryValue(c, value), viaType));
+          promises.push(maybeApplyTypeFilter(loadReferenceHistoryValue(c, field, value), viaType));
         }
       }
       if (isManyToMany) {
@@ -540,10 +542,11 @@ export async function followReverseHint(
       // Walk up the old parents
       if (relation instanceof RecursiveParentsCollectionImpl) {
         const { m2oFieldName } = relation;
+        const m2oField = getMetadata(c).allFields[m2oFieldName] as ManyToOneField;
         for (const value of getInstanceData(c).getReferenceHistory(m2oFieldName)) {
           promises.push(
             // First load the old parent itself
-            loadReferenceHistoryValue(c, value).then((oldParent) => {
+            loadReferenceHistoryValue(c, m2oField, value).then((oldParent) => {
               if (!oldParent) return undefined;
               // And then resolve its fieldName=parentsRecursive
               const oldParentRecursiveParents = (oldParent as any)[fieldName];
@@ -678,10 +681,17 @@ function maybeApplyTypeFilter(loadPromise: Promise<Entity | Entity[] | undefined
 }
 
 /** Loads a remembered reference value so reverse-hint walking can revisit it. */
-function loadReferenceHistoryValue(entity: Entity, value: any): Promise<Entity | undefined> {
+function loadReferenceHistoryValue(
+  entity: Entity,
+  field: ManyToOneField | PolymorphicField,
+  value: any,
+): Promise<Entity | undefined> {
   if (isEntity(value)) return Promise.resolve(value);
-  if (isId(value)) return entity.em.load(value) as Promise<Entity>;
-  return Promise.resolve(undefined);
+  if (value === undefined) return Promise.resolve(undefined);
+  // Polymorphic references keep tagged IDs in history so the single slot carries the target entity type.
+  if (field.kind === "poly")
+    return isId(value) ? (entity.em.load(value) as Promise<Entity>) : Promise.resolve(undefined);
+  return getEmInternalApi(entity.em).loadByDbId(field.otherMetadata().cstr, value);
 }
 
 /** Returns true if `entity` is exactly `typeName` or a subtype of `typeName`.

@@ -1,8 +1,8 @@
 import type DataLoader from "dataloader";
+import { getForeignKeyDbId } from "src/BaseEntity.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
-import { getStoredField } from "src/fields.ts";
-import { keyToNumber, maybeResolveReferenceToId, toTaggedId } from "src/keys.ts";
+import { keyToNumber, toDbId } from "src/keys.ts";
 import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
 import type { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
 import type { OneToManyLargeCollection } from "src/relations/OneToManyLargeCollection.ts";
@@ -70,14 +70,16 @@ export function oneToManyFindDataLoader<T extends Entity, U extends Entity>(
     api.hydrate(collection.otherMeta.cstr, rows);
 
     // Decode `id=b:1,author_id=a:1`
+    const isPoly = collection.otherMeta.allFields[collection.otherFieldName].kind === "poly";
     return keys.map((k) => {
       const [otherKey, parentKey] = k.split(",");
       const [, otherId] = otherKey.split("=");
-      const [, parentId] = parentKey.split("=");
-      const other = api.getEntity<U>(otherId);
+      const [otherColumnName, parentId] = parentKey.split("=");
+      const other = api.getEntityByDbId<U>(collection.otherMeta, toDbId(collection.otherMeta, otherId)!);
       // We have may fetched `other` for a different parent in our batch
-      const ownerId = other && maybeResolveReferenceToId(getStoredField(other, collection.otherFieldName));
-      const isMine = ownerId === toTaggedId(collection.meta, parentId);
+      const ownerDbId =
+        other && getForeignKeyDbId(other, collection.meta, collection.otherFieldName, otherColumnName, isPoly);
+      const isMine = ownerDbId !== undefined && ownerDbId === toDbId(collection.meta, parentId);
       return isMine ? other : undefined;
     });
   });

@@ -1,7 +1,9 @@
 import { createRequire } from "node:module";
 
+import { getDbId } from "src/BaseEntity.ts";
+import { isEntity } from "src/Entity.ts";
 import { isDefined } from "src/EntityManager.ts";
-import { type DbId, keyToNumber, keyToTaggedId, maybeResolveReferenceToId, normalizeDbId } from "src/keys.ts";
+import { type DbId, keyToNumber, maybeResolveReferenceToId, normalizeDbId } from "src/keys.ts";
 import { getRuntimeConfig } from "src/runtimeConfig.ts";
 import { type Temporal, requireTemporal } from "src/serde/temporal.ts";
 import {
@@ -378,7 +380,7 @@ export class DecimalToNumberSerde implements ScalarCodec {
   }
 }
 
-/** Maps physical integer keys to logical string IDs "because GraphQL". */
+/** Maps primary and foreign keys between Postgres column values and canonical `DbId`s. */
 export class KeySerde implements ScalarCodec {
   isArray = false;
 
@@ -404,14 +406,11 @@ export class KeySerde implements ScalarCodec {
       : undefined;
   }
 
-  /** Resolves references and tagged, untagged, or numeric ids using the column's tag and storage type. */
+  /** Encodes an internal PK/FK value (`DbId | Entity | undefined`) for INSERT/UPDATE bindings without parsing tags. */
   mapToDbValue(value: unknown): unknown {
-    return keyToNumber(
-      this.meta,
-      typeof value === "number"
-        ? value
-        : maybeResolveReferenceToId(value as Parameters<typeof maybeResolveReferenceToId>[0]),
-    );
+    if (value === undefined || value === null) return undefined;
+    if (isEntity(value)) return getDbId(value);
+    return value;
   }
 
   mapToRow(value: any): any {
@@ -420,19 +419,14 @@ export class KeySerde implements ScalarCodec {
   }
 
   mapToDb(value: any) {
-    // Numeric IDs are already database values; tagged string IDs still need to be resolved and untagged.
+    // Numeric IDs are already database values; entities supply their `DbId` directly.
     if (value === null || typeof value === "number") return value;
-    // We go through `maybeResolveReferenceToId` because filters like `in: [a1, a2]` pass entities directly.
+    if (isEntity(value)) return getDbId(value);
     return keyToNumber(this.meta, maybeResolveReferenceToId(value));
   }
 
-  /** Converts a physical primary or foreign key to a tagged id. */
-  mapFromDb(value: unknown): string | undefined {
-    return keyToTaggedId(this.meta, value as string | number);
-  }
-
-  /** Converts a physical key to its canonical raw `DbId` without allocating a tag prefix. */
-  mapFromDbRaw(value: unknown): DbId | undefined {
+  /** Converts a physical primary or foreign key to its canonical `DbId`. */
+  mapFromDb(value: unknown): DbId | undefined {
     return normalizeDbId(this.meta, value);
   }
 

@@ -1,7 +1,7 @@
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
-import { hasVisibilityHook } from "src/EntityManager.ts";
+import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
 import { getStoredField, isSoftDeleted } from "src/fields.ts";
 import {
   type Collection,
@@ -15,9 +15,7 @@ import {
   getInstanceData,
   getMetadata,
   getMetadataForField,
-  maybeResolveReferenceToId,
   normalizeTaggedId,
-  sameEntity,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
@@ -58,13 +56,9 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     if (getInstanceData(entity).isOrWasNew) {
       this.#state = new O2MLoadedState<T, U>(this, [], false);
     } else {
-      const { pendingPercolate } = getEmInternalApi(entity.em);
-      // Avoid allocating `entity.idTagged` on every collection construction when nothing is pending.
-      const pending =
-        pendingPercolate.size > 0 ? pendingPercolate.get(entity.idTagged!)?.get(this.fieldName) : undefined;
+      const pending = getEmInternalApi(entity.em).pendingPercolate.take(entity, this.fieldName);
       if (pending) {
         this.#state = new O2MUnloadedAddedRemovedState<T, U>(this, pending.adds as U[], pending.removes as U[]);
-        pendingPercolate.get(entity.idTagged!)?.delete(this.fieldName);
       } else {
         this.#state = new O2MUnloadedPristineState<T, U>(this);
       }
@@ -106,7 +100,11 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   async includes(other: U): Promise<boolean> {
-    return sameEntity(this.entity, getStoredField<Entity | string | undefined>(other, this.otherFieldName));
+    return sameEntityForField(
+      this.otherMeta.allFields[this.otherFieldName],
+      getStoredField(other, this.otherFieldName),
+      this.entity,
+    );
   }
 
   get isLoaded(): boolean {
@@ -223,9 +221,10 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     // if we are going to delete this relation as well, then we don't need to clean it up
     if (this.isCascadeDelete) return;
     const current = await this.load({ withDeleted: true });
+    const otherField = this.otherMeta.allFields[this.otherFieldName];
     current.forEach((other) => {
       const m2o = this.getOtherRelation(other);
-      if (maybeResolveReferenceToId(m2o.current({ withDeleted: true })) === this.entity.idMaybe) {
+      if (sameEntityForField(otherField, m2o.current({ withDeleted: true }), this.entity)) {
         m2o.set(undefined);
       }
     });
@@ -645,9 +644,10 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
     // If we're an existing entity, we can scan for any in-memory entities that were previously
     // pointing to us, but now should not
     if (!o2m.entity.isNewEntity) {
+      const otherField = o2m.otherMeta.allFields[o2m.otherFieldName];
       for (const other of getEmInternalApi(o2m.entity.em).getEntities(o2m.otherMeta.cstr) as readonly U[]) {
         if (this.#pendingValues.has(other)) continue;
-        if (sameEntity((other as any)[o2m.otherFieldName].current(), o2m.entity)) {
+        if (sameEntityForField(otherField, (other as any)[o2m.otherFieldName].current(), o2m.entity)) {
           o2m.percolateRemove(other);
         }
       }

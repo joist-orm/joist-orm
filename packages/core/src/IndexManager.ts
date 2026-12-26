@@ -1,10 +1,17 @@
 import { getDbId } from "src/BaseEntity.ts";
 import { fastWhereFilterHash } from "src/dataloaders/fastWhereFilterHash.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
-import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
+import {
+  type EntityMetadata,
+  type Field,
+  type ManyToOneField,
+  type PrimaryKeyField,
+  getMetadata,
+} from "src/EntityMetadata.ts";
 import { normalizeFieldId } from "src/fields.ts";
-import { toDbId } from "src/keys.ts";
-import { type ManyToOneReference, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
+import { type DbId, toDbId } from "src/keys.ts";
+import { type ManyToOneReferenceImpl, type PolymorphicReference, isLoadedReference } from "src/relations/index.ts";
+import { fail } from "src/utils.ts";
 
 type FieldValue = any;
 type EntityTag = string;
@@ -70,15 +77,16 @@ export class IndexManager {
       }
       // A CTI subtype's columns omit inherited fields. Use the field's serde so searches compare
       // inherited arrays by value, i.e. AdminUser.passwordHistory.
-      const index = (fieldIndexes[field.readIndex] ??= new FieldIndex(field.serde?.columns[0]?.isArray ?? false));
+      const index = (fieldIndexes[field.readIndex] ??= new FieldIndex(
+        field.serde?.columns[0]?.isArray ?? false,
+        field.kind === "poly",
+      ));
       if (index.indexedOffset !== entities.length) index.addNewEntities(entities, field);
       // filterEntities passes the caller's where clause directly to the index, bypassing entityMatches.
-      // Normalize primaryKey values to raw DB IDs (matching `__values["id"]`), and other IDs for legacy delimiters.
+      // Normalize primaryKey and m2o values with the same rules as `entityMatches`, and poly IDs for legacy delimiters.
       const lookupValue =
-        field.kind === "primaryKey"
-          ? value === undefined || value === null
-            ? undefined
-            : toDbId(meta, value as string | number)
+        field.kind === "primaryKey" || field.kind === "m2o"
+          ? toFilterDbKey(field, meta, value)
           : normalizeFieldId(field, value);
       const fieldCandidates = index.get(lookupValue);
       if (!candidates) {
@@ -105,11 +113,12 @@ function getFieldValue(entity: Entity, field: Field): any {
     case "enum":
     case "primitive":
       return (entity as any)[fn];
-    case "m2o":
-    case "poly":
-      const relation = (entity as any)[fn] as
-        | ManyToOneReference<Entity, any, any>
-        | PolymorphicReference<Entity, any, any>;
+    case "m2o": {
+      const relation = (entity as any)[fn] as ManyToOneReferenceImpl<Entity, any, any>;
+      return relation.isLoaded ? relation.get : relation.idDbMaybe;
+    }
+    case "poly": {
+      const relation = (entity as any)[fn] as PolymorphicReference<Entity, any, any>;
       if (isLoadedReference(relation)) {
         return relation.get;
       } else if (relation.isSet) {
@@ -117,6 +126,7 @@ function getFieldValue(entity: Entity, field: Field): any {
       } else {
         return undefined;
       }
+    }
     default:
       return undefined;
   }
@@ -136,7 +146,10 @@ class FieldIndex {
   // Keep serialized arrays separate so their keys cannot collide with scalar string values.
   readonly #arrayToEntities = new Map<string, Set<Entity>>();
 
-  constructor(private readonly isArray: boolean) {}
+  constructor(
+    private readonly isArray: boolean,
+    private readonly useTaggedId: boolean,
+  ) {}
 
   /** Adds new entities to this field's index when a query first needs them. */
   addNewEntities(entities: Entity[], field: Field): void {
@@ -156,16 +169,18 @@ class FieldIndex {
 
   /** @return entities that have `value` as their current value for this field. */
   get(value: any): Set<Entity> | undefined {
-    if (isEntity(value) && value.idTaggedMaybe) {
-      // If `value` is a persisted entity like `a:1`, and entities could have indexed their `author_id=a:1` field
-      // values as the unloaded "just an a:1 string id" value, before `a:1` was loaded into memory.
-      const matchId = this.#valueToEntities.get(value.idTaggedMaybe);
-      // But other entities could also have indexes `a:1` as an instance, so go ahead and check both
-      const matchInstance = this.#valueToEntities.get(value);
-      if (matchId && matchInstance) {
-        return new Set([...matchId, ...matchInstance]);
+    if (isEntity(value)) {
+      const idKey = this.#entityIdKey(value);
+      if (idKey !== undefined) {
+        // `FieldIndex` may index unloaded FKs under `value`'s ID and loaded FKs under `value` itself.
+        // Check both maps and merge the results when both have entries.
+        const matchId = this.#valueToEntities.get(idKey);
+        const matchInstance = this.#valueToEntities.get(value);
+        if (matchId && matchInstance) {
+          return new Set([...matchId, ...matchInstance]);
+        }
+        return matchId ?? matchInstance;
       }
-      return matchId ?? matchInstance;
     }
     // Treat null and undefined as equivalent for unset relations
     if (value === null) value = undefined;
@@ -176,15 +191,17 @@ class FieldIndex {
 
   add(value: any, entity: Entity): void {
     // If this is an entity, store both the entity itself & its ID
-    if (isEntity(value) && value.idTaggedMaybe) {
-      this.doAdd(value.idTaggedMaybe, entity);
+    if (isEntity(value)) {
+      const idKey = this.#entityIdKey(value);
+      if (idKey !== undefined) this.doAdd(idKey, entity);
     }
     this.doAdd(value, entity);
   }
 
   remove(value: any, entity: Entity): void {
-    if (isEntity(value) && value.idTaggedMaybe) {
-      this.doRemove(value.idTaggedMaybe, entity);
+    if (isEntity(value)) {
+      const idKey = this.#entityIdKey(value);
+      if (idKey !== undefined) this.doRemove(idKey, entity);
     }
     this.doRemove(value, entity);
   }
@@ -215,6 +232,11 @@ class FieldIndex {
   private maybeArrayKey(value: unknown): string | undefined {
     return this.isArray && Array.isArray(value) ? fastWhereFilterHash(value) : undefined;
   }
+
+  /** Returns `entity`'s tagged ID for polymorphic fields, or its `DbId` for `primaryKey` and `m2o` fields. */
+  #entityIdKey(entity: Entity): string | number | undefined {
+    return this.useTaggedId ? entity.idTaggedMaybe : getDbId(entity);
+  }
 }
 
 function intersectSets<T>(set1: Set<T>, set2: Set<T>): Set<T> {
@@ -226,4 +248,27 @@ function intersectSets<T>(set1: Set<T>, set2: Set<T>): Set<T> {
     }
   }
   return result;
+}
+
+/**
+ * Converts a `primaryKey` or `m2o` filter value into an index key: `DbId`, `Entity`, or `undefined`.
+ *
+ * Keeps `Entity` values intact so unsaved entities without a `DbId` still match in memory.
+ */
+export function toFilterDbKey(
+  field: PrimaryKeyField | ManyToOneField,
+  entityMeta: EntityMetadata,
+  value: unknown,
+): DbId | Entity | undefined {
+  if (value === undefined || value === null) return undefined;
+  const meta = field.kind === "m2o" ? field.otherMetadata() : entityMeta;
+  if (isEntity(value)) {
+    // Match `entityMatches` behavior, where primary key filters accept IDs and cannot match on entities.
+    if (field.kind === "primaryKey" || getMetadata(value).rootTypeIndex !== meta.rootTypeIndex) {
+      fail(`Invalid ${field.fieldName} value ${value}, expected ${meta.type}`);
+    }
+    return value;
+  }
+  if (typeof value === "string" || typeof value === "number") return toDbId(meta, value);
+  fail(`Invalid ${field.fieldName} value ${value}, expected ${meta.type}`);
 }

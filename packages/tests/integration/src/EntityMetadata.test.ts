@@ -218,10 +218,11 @@ describe("EntityMetadata", () => {
     expect(meta.columns.parentAuthorId.idMetadata!()).toBe(getMetadata(Author));
     expect(meta.columns.parentBookId.idMetadata!()).toBe(getMetadata(Book));
     expect(meta.columns.parentAuthorId.outputType).toEqual(getMetadata(Author).columns.id.outputType);
-    // When converting the Book component between domain and database IDs
-    // Then its codec converts between tagged Book IDs and scalar integers
-    expect(meta.columns.parentBookId.mapToDbValue("b:1")).toBe(1);
-    expect(meta.columns.parentBookId.mapFromDb(1)).toBe("b:1");
+    // When converting the Book component between tagged Book IDs and DbIds
+    // Then mapToDb parses tagged Book IDs and mapToDbValue/mapFromDb keep raw scalar integers
+    expect(meta.columns.parentBookId.mapToDb("b:1")).toBe(1);
+    expect(meta.columns.parentBookId.mapToDbValue(1)).toBe(1);
+    expect(meta.columns.parentBookId.mapFromDb(1)).toBe(1);
     // When inspecting the generated Book component type
     // Then it exposes a nullable Book ID without direct SQL write capabilities
     expectTypeOf<ColumnsOf<Comment>["parentBookId"]["type"]>().toEqualTypeOf<IdOf<Book>>();

@@ -1,21 +1,23 @@
+import { getDbId } from "src/BaseEntity.ts";
 import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { type Entity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
 import {
+  type DbId,
   type EntityMetadata,
   type ManyToOneField,
   type TaggedId,
-  deTagId,
+  dbIdToIdOf,
   ensureNotDeleted,
   fail,
   getEmInternalApi,
   getMetadata,
   isEntity,
   isLoaded,
-  maybeResolveReferenceToId,
-  sameEntity,
-  toIdOf,
+  keyToTaggedId,
+  maybeResolveToDbId,
+  sameEntityOrDbId,
 } from "src/index.ts";
 import { stateOf } from "src/InstanceData.ts";
 import { lazyField } from "src/newEntity.ts";
@@ -177,8 +179,8 @@ export class ReactiveReferenceImpl<
       this.markLoaded(current as U | N);
       return Promise.resolve(current as U | N);
     }
-    return (this.#loadPromise ??= this.entity.em
-      .load(this.otherMeta.cstr, current)
+    return (this.#loadPromise ??= getEmInternalApi(this.entity.em)
+      .loadByDbId(this.otherMeta.cstr, current)
       .then((loaded) => {
         this.markLoaded(loaded);
         return loaded;
@@ -321,11 +323,11 @@ export class ReactiveReferenceImpl<
   // Internal method used by OneToManyCollection
   setImpl(entity: U | N): void {
     ensureNotDeleted(this.entity, "pending");
-    if (sameEntity(entity, this.current({ withDeleted: true }))) {
+    if (sameEntityOrDbId(entity, this.current({ withDeleted: true }))) {
       return;
     }
-    // Prefer to keep the id in our data hash, but if this is a new entity w/o an id, use the entity itself
-    setField(this.entity, this.fieldName, isEntity(entity) ? (entity.idTaggedMaybe ?? entity) : entity);
+    // Store the target's `DbId` in `data`, or the entity itself if it is new and has no ID yet.
+    setField(this.entity, this.fieldName, isEntity(entity) ? (getDbId(entity) ?? entity) : entity);
   }
 
   get isPreloaded(): boolean {
@@ -352,14 +354,20 @@ export class ReactiveReferenceImpl<
     this.#isCached = true;
   }
 
+  /** Returns the target's `DbId`, or `undefined` if the reference is unset or points to a new entity. */
+  get idDbMaybe(): DbId | undefined {
+    return maybeResolveToDbId(this.current());
+  }
+
   /** Returns the tagged id of the current value. */
   get idTaggedMaybe(): TaggedId | N {
     ensureNotDeleted(this.entity, "pending");
-    return maybeResolveReferenceToId(this.current()) as TaggedId | N;
+    const dbId = maybeResolveToDbId(this.current());
+    return (dbId === undefined ? undefined : keyToTaggedId(this.otherMeta, dbId)) as TaggedId | N;
   }
 
   get id(): IdOf<U> {
-    return this.idMaybe || failNoId(this.entity, this.fieldName, this.current());
+    return this.idMaybe ?? failNoId(this.entity, this.fieldName, this.current());
   }
 
   get idUntagged(): string {
@@ -367,7 +375,7 @@ export class ReactiveReferenceImpl<
   }
 
   get idIfSet(): IdOf<U> | N | undefined {
-    return this.idMaybe || failIfNewEntity(this.entity, this.fieldName, this.current());
+    return this.idMaybe ?? failIfNewEntity(this.entity, this.fieldName, this.current());
   }
 
   get idUntaggedIfSet(): string | undefined {
@@ -384,11 +392,13 @@ export class ReactiveReferenceImpl<
   /** Returns the id of the current value. */
   private get idMaybe(): IdOf<U> | undefined {
     ensureNotDeleted(this.entity, "pending");
-    return toIdOf(this.otherMeta, this.idTaggedMaybe);
+    return dbIdToIdOf(this.otherMeta, maybeResolveToDbId(this.current()));
   }
 
   private get idUntaggedMaybe(): string | undefined {
-    return deTagId(this.otherMeta, this.idMaybe);
+    ensureNotDeleted(this.entity, "pending");
+    const dbId = maybeResolveToDbId(this.current());
+    return dbId === undefined ? undefined : String(dbId);
   }
 
   setFromOpts(_: U | IdOf<U> | N): void {
@@ -398,7 +408,7 @@ export class ReactiveReferenceImpl<
   maybeCascadeDelete(): void {
     if (this.isCascadeDelete) {
       const current = this.current({ withDeleted: true });
-      if (current !== undefined && typeof current !== "string") {
+      if (isEntity(current)) {
         this.entity.em.delete(current as U);
       }
     }
@@ -416,7 +426,7 @@ export class ReactiveReferenceImpl<
   }
 
   // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
-  current(opts?: { withDeleted?: boolean }): U | string | N {
+  current(opts?: { withDeleted?: boolean }): U | DbId | N {
     const current = getFieldByMetadata(this.entity, this.#field);
     if (current !== undefined && isEntity(current)) {
       return this.filterDeleted(current as U, opts?.withDeleted === true);
@@ -474,9 +484,9 @@ export class ReactiveReferenceImpl<
         return loaded;
       }
     }
-    const { idTaggedMaybe } = this;
-    return idTaggedMaybe !== undefined
-      ? (getEmInternalApi(this.entity.em).getEntity<U>(idTaggedMaybe) as U | N)
+    const dbId = maybeResolveToDbId(this.current());
+    return dbId !== undefined
+      ? (getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, dbId) as U | N)
       : (undefined as N);
   }
 

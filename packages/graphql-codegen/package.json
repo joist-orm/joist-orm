@@ -53,12 +53,12 @@
     "ts-poet": "^6.12.1"
   },
   "devDependencies": {
-    "@swc/core": "1.16.30",
+    "@swc/core": "1.16.31",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
     "jest": "30.4.2",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

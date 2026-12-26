@@ -45,7 +45,16 @@ export interface Driver<TX = unknown> {
     settings: { limit?: number; offset?: number },
   ): Promise<RowData>;
 
-  transaction<T>(em: EntityManager, fn: (txn: TX) => Promise<T>): Promise<T>;
+  /**
+   * Runs `fn` in a transaction, reusing `em.txn` if it's already open.
+   *
+   * To save a round trip, drivers can call `fn` before Postgres has replied to `BEGIN` and the `afterBeginSql`
+   * statements. They then pass `begun`, which resolves once all of those have worked. `fn` can await it before running
+   * code that needs an open transaction. If `begun` fails, `transaction` throws its error, even if `fn` didn't wait.
+   *
+   * `begun` is undefined if the driver already waited, or if it reused `em.txn`.
+   */
+  transaction<T>(em: EntityManager, fn: (txn: TX, begun?: Promise<unknown>) => Promise<T>): Promise<T>;
 
   assignNewIds(em: EntityManager, todos: Record<string, Todo>): Promise<void>;
 
@@ -53,8 +62,19 @@ export interface Driver<TX = unknown> {
    * Writes the changed entities and many-to-many rows to the database.
    *
    * If `em.txn` is unset, the caller passed `transaction: false`, so write without a transaction.
+   *
+   * If `commit` is true, these are the transaction's last writes. To save a round trip, drivers can send `COMMIT` right
+   * behind them, and then unset `em.txn` so that `transaction` doesn't commit again. Otherwise `transaction` commits.
+   *
+   * Drivers should only do this if a failed write also stops the `COMMIT`. I.e. `PostgresDriver` checks oplocks in SQL,
+   * so that an oplock failure aborts the transaction.
    */
-  flush(em: EntityManager, todos: Record<string, Todo>, joinRows: Record<string, JoinRowTodo>): Promise<void>;
+  flush(
+    em: EntityManager,
+    todos: Record<string, Todo>,
+    joinRows: Record<string, JoinRowTodo>,
+    commit?: boolean,
+  ): Promise<void>;
 
   /** Allows the driver to opt `EntityManager`s into plugins it has enabled/supported by default. */
   defaultPlugins: { preloadPlugin?: PreloadPlugin };

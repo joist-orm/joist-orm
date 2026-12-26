@@ -47,7 +47,7 @@ describe("Employee", () => {
       'WITH RECURSIVE e_cte AS (SELECT b.id, b.manager_id FROM employees b WHERE b.manager_id = ANY($1) UNION SELECT r.id, r.manager_id FROM employees r JOIN e_cte ON r.manager_id = e_cte.id) SELECT "e".* FROM employees AS e JOIN e_cte AS e_cte ON e.id = e_cte.id ORDER BY e.id ASC LIMIT $2',
       'SELECT "etmc".* FROM employee_to_managers_closure AS etmc WHERE etmc.employee_id = ANY($1) ORDER BY etmc.id ASC',
       "BEGIN;",
-      "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::timestamp with time zone[]) as updated_at, unnest($3::int[]) as manager_id, unnest($4::timestamptz[]) as __original_updated_at) UPDATE employees SET updated_at = data.updated_at, manager_id = data.manager_id FROM data WHERE employees.id = data.id AND date_trunc('milliseconds', employees.updated_at) = data.__original_updated_at RETURNING employees.id",
+      "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::timestamp with time zone[]) as updated_at, unnest($3::int[]) as manager_id, unnest($4::timestamptz[]) as __original_updated_at), updated AS (UPDATE employees SET updated_at = data.updated_at, manager_id = data.manager_id FROM data WHERE employees.id = data.id AND date_trunc('milliseconds', employees.updated_at) = data.__original_updated_at RETURNING employees.id) SELECT joist_oplock_failure('employees', $1::int[], array_agg(id)) FROM updated HAVING count(*) <> cardinality($1::int[])",
       "WITH data AS (SELECT unnest($1::int[]) as employee_id, unnest($2::int[]) as manager_id) INSERT INTO employee_to_managers_closure (employee_id, manager_id) SELECT * FROM data ON CONFLICT (employee_id, manager_id) DO UPDATE SET id = employee_to_managers_closure.id RETURNING id;",
       "COMMIT;",
     ]);
@@ -95,7 +95,7 @@ describe("Employee", () => {
       'WITH RECURSIVE e_cte AS (SELECT b.id, b.manager_id FROM employees b WHERE b.manager_id = ANY($1) UNION SELECT r.id, r.manager_id FROM employees r JOIN e_cte ON r.manager_id = e_cte.id) SELECT "e".* FROM employees AS e JOIN e_cte AS e_cte ON e.id = e_cte.id ORDER BY e.id ASC LIMIT $2',
       'SELECT "etmc".* FROM employee_to_managers_closure AS etmc WHERE etmc.employee_id = ANY($1) ORDER BY etmc.id ASC',
       "BEGIN;",
-      "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::timestamp with time zone[]) as updated_at, unnest($3::int[]) as manager_id, unnest($4::timestamptz[]) as __original_updated_at) UPDATE employees SET updated_at = data.updated_at, manager_id = data.manager_id FROM data WHERE employees.id = data.id AND date_trunc('milliseconds', employees.updated_at) = data.__original_updated_at RETURNING employees.id",
+      "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::timestamp with time zone[]) as updated_at, unnest($3::int[]) as manager_id, unnest($4::timestamptz[]) as __original_updated_at), updated AS (UPDATE employees SET updated_at = data.updated_at, manager_id = data.manager_id FROM data WHERE employees.id = data.id AND date_trunc('milliseconds', employees.updated_at) = data.__original_updated_at RETURNING employees.id) SELECT joist_oplock_failure('employees', $1::int[], array_agg(id)) FROM updated HAVING count(*) <> cardinality($1::int[])",
       "WITH data AS (SELECT unnest($1::int[]) as employee_id, unnest($2::int[]) as manager_id) INSERT INTO employee_to_managers_closure (employee_id, manager_id) SELECT * FROM data ON CONFLICT (employee_id, manager_id) DO UPDATE SET id = employee_to_managers_closure.id RETURNING id;",
       "COMMIT;",
     ]);

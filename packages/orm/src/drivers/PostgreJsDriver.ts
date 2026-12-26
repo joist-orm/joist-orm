@@ -10,7 +10,8 @@ import {
   SequenceIdAssigner,
   type Todo,
   buildRawQuery,
-  driverAfterBegin,
+  driverAfterBeginAsync,
+  driverAfterBeginSql,
   driverAfterCommit,
   driverBeforeBegin,
   driverBeforeCommit,
@@ -28,7 +29,7 @@ import type {
   QueryResult,
 } from "postgrejs";
 
-import { flushPostgres, toPgParams } from "./postgresSql.ts";
+import { buildWrites, sendWrites, toPgParams } from "./postgresSql.ts";
 import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgreJsDriverOpts {
@@ -94,7 +95,11 @@ export class PostgreJsDriver implements Driver<Connection> {
     const client = txn ?? (await this.pool.acquire());
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
-      await flushPostgres((sql, bindings) => this.query(client, sql, bindings), entityTodos, joinRows);
+      // Leave the `COMMIT` to `transaction`. PostgreJS encodes values as it sends each statement, so we can't tell
+      // ahead of time that it can send them all. If it skipped one, an early `COMMIT` (see `PostgresDriver.flush`)
+      // would save the others.
+      const writes = buildWrites(entityTodos, joinRows);
+      await sendWrites((write) => this.query(client, write.sql, write.bindings), writes, joinRows);
     } finally {
       if (!txn) await client.close();
     }
@@ -134,23 +139,35 @@ export class PostgreJsDriver implements Driver<Connection> {
    *
    * The callback and all ORM queries share this Connection; close returns it to its pool.
    */
-  async transaction<T>(em: EntityManager, fn: (txn: Connection) => Promise<T>): Promise<T> {
+  async transaction<T>(em: EntityManager, fn: (txn: Connection, begun?: Promise<unknown>) => Promise<T>): Promise<T> {
     if (em.txn) return fn(em.txn as Connection);
     const client = await this.pool.acquire();
     let result: T;
     try {
       await driverBeforeBegin(em, client);
+      // Call these before we send `BEGIN`, in case one throws (see `PostgresDriver.transaction`)
+      const statements = driverAfterBeginSql(em);
       this.onQuery?.("BEGIN;");
-      await executeNativeQuery(client, "BEGIN", []);
+      // Don't wait for the replies (see `PostgresDriver.transaction`)
+      const begun = Promise.all([
+        executeNativeQuery(client, "BEGIN", []),
+        ...statements.map(({ sql, bindings }) => this.query(client, toPgParams(sql), bindings)),
+      ]);
+      // Don't let Node exit if this fails before we await it
+      begun.catch(() => {});
       em.txn = client;
       try {
-        await driverAfterBegin(em, client);
-        result = await fn(client);
+        await driverAfterBeginAsync(em, client, begun);
+        result = await fn(client, begun);
+        // Throw if an `afterBeginSql` statement failed, instead of committing (see `PostgresDriver.transaction`)
+        await begun;
         await driverBeforeCommit(em, client);
         this.onQuery?.("COMMIT;");
         await executeNativeQuery(client, "COMMIT", []);
       } catch (error) {
         await executeNativeQuery(client, "ROLLBACK", []);
+        // Prefer the first error, because it has the actual cause (see `PostgresDriver.transaction`)
+        await begun;
         throw error;
       } finally {
         em.txn = undefined;

@@ -121,6 +121,7 @@ import { resetFactoryCreated } from "src/newTestInstance.ts";
 import { PluginManager } from "src/PluginManager.ts";
 import { type PreloadPlugin } from "src/plugins/PreloadPlugin.ts";
 import { isSelectAllFilter } from "src/queries/find/scopes.ts";
+import { AliasAssigner } from "src/queries/sql/AliasAssigner.ts";
 import {
   type CheckMutation,
   type ExecuteResult,
@@ -130,8 +131,10 @@ import {
   isMutation,
   parseStatement,
 } from "src/queries/sql/execute.ts";
+import { type ExprLike, asNode } from "src/queries/sql/Expr.ts";
 import {
   type CheckSetQuery,
+  Ctx,
   type EntityQuery,
   type QueryArg,
   type QueryJoinInput,
@@ -145,7 +148,7 @@ import {
   type SetQueryRow,
   parseRootQuery,
 } from "src/queries/sql/query.ts";
-import { renderQuery, renderStatement } from "src/queries/sql/renderSql.ts";
+import { type SqlFragment, renderQuery, renderSql, renderStatement } from "src/queries/sql/renderSql.ts";
 import { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
 import { followReverseHint } from "src/reactivity/reactiveHints.ts";
 import { type AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
@@ -246,7 +249,7 @@ export function isId(value: any): value is IdOf<unknown> {
   return value && typeof value === "string";
 }
 
-export type EntityManagerHook = "beforeBegin" | "afterBegin" | "beforeCommit" | "afterCommit";
+export type EntityManagerHook = "beforeBegin" | "afterBeginAsync" | "beforeCommit" | "afterCommit";
 
 /** Options for EntityManager transaction hooks. */
 export interface EntityManagerHookOptions {
@@ -260,6 +263,12 @@ export interface EntityManagerHookOptions {
 }
 
 type HookFn<TX> = (em: EntityManager, txn: TX) => MaybePromise<any>;
+
+/** Returns the SQL statements to run when a transaction begins, i.e. ``[sql`select set_config(...)`]``. */
+type AfterBeginSqlFn = (em: EntityManager) => ExprLike<unknown>[];
+
+/** Every hook, by name. `afterBeginSql` isn't an `EntityManagerHook`, because its functions return SQL. */
+type Hooks = Record<EntityManagerHook, HookFn<any>[]> & { afterBeginSql: AfterBeginSqlFn[] };
 
 export type LoaderCache = Record<string, DataLoader<any, any>>;
 
@@ -294,7 +303,7 @@ export interface FlushOptions {
    */
   dryRun?: boolean | "validate";
   /**
-   * Pass false to skip the `BEGIN` and `COMMIT`, which saves two round trips. Omit or pass true to use a transaction.
+   * Pass false to skip the `BEGIN` and `COMMIT`. Omit or pass true to use a transaction.
    *
    * This is mainly for benchmarks. With `transaction: false`:
    *
@@ -399,9 +408,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   readonly #rm = new ReactionsManager(this);
   /** Ensures our `em.flush` method is not interrupted. */
   readonly #fl = new FlushLock();
-  readonly #hooks: Record<EntityManagerHook, HookFn<any>[]> = {
+  readonly #hooks: Hooks = {
     beforeBegin: [],
-    afterBegin: [],
+    afterBeginSql: [],
+    afterBeginAsync: [],
     beforeCommit: [],
     afterCommit: [],
   };
@@ -438,7 +448,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (opts.em) {
       this.#hooks = {
         beforeBegin: [...opts.em.#hooks.beforeBegin],
-        afterBegin: [...opts.em.#hooks.afterBegin],
+        afterBeginSql: [...opts.em.#hooks.afterBeginSql],
+        afterBeginAsync: [...opts.em.#hooks.afterBeginAsync],
         beforeCommit: [...opts.em.#hooks.beforeCommit],
         afterCommit: [...opts.em.#hooks.afterCommit],
       };
@@ -1950,7 +1961,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * cannot be enforced with database-level constraints.
    */
   public async transaction<T>(fn: (txn: TX) => Promise<T>): Promise<T> {
-    return this.driver.transaction(this, async (txn) => {
+    return this.driver.transaction(this, async (txn, begun) => {
+      // `fn` is the caller's code, and may do work that we can't roll back, i.e. send an email. If `BEGIN` or an
+      // `afterBeginSql` statement failed, throw before we call it.
+      await begun;
       const result = await fn(txn);
       // The lambda may have done some interstitial flushes (that would not
       // have committed the transaction), but go ahead and do a final one
@@ -2358,15 +2372,40 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         const checkedReads = new Set<EntityW>();
         // If we're already in a transaction, the driver reuses it, even if the caller passed `transaction: false`
         const useTransaction = transaction || !!this.txn;
+        // If the caller opened the transaction, i.e. with `em.transaction`, they may do more work before they commit it
+        const ownsTransaction = transaction && !this.txn;
+        /** Returns whether we need to run anything between the current writes and `COMMIT`. */
+        const hasWorkBeforeCommit = (): boolean =>
+          // Dry runs and in-memory writes roll back, so they must never commit. The other checks find code that has to
+          // see the writes before `COMMIT`, or that can still fail the flush, i.e. a commit rule.
+          !!dryRun ||
+          this.mode === "in-memory-writes" ||
+          this.#readSet.size > 0 ||
+          this.#rm.hasPendingReactiveQueries() ||
+          this.#rm.hasPendingCommitTransitions() ||
+          this.#hooks.beforeCommit.length > 0 ||
+          pluginManager.hasHook("afterWrite") ||
+          Object.keys(commitRuleTodos).length > 0 ||
+          Object.keys(commitRuleJoinRowTodos).length > 0 ||
+          [...new Set(Array.from(allFlushedEntities, (e) => getMetadata(e)))].some((meta) =>
+            metaHasHook(meta, "beforeCommit"),
+          );
         const writeTodos = async () => {
           do {
             if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
             if (Object.keys(entityTodos).length > 0 || Object.keys(joinRowTodos).length > 0) {
               // If `em.txn` is unset, drivers write without a transaction, so make sure the caller asked for that
               if (useTransaction && !this.txn) fail("Expected EntityManager.txn to be set");
-              await this.driver.flush(this, entityTodos, joinRowTodos);
-              // Accumulate the commit-rule-relevant subset before the RQF loop clobbers/resets these
+              // Collect the entities and join rows with commit rules before we call `flush`, because
+              // `hasWorkBeforeCommit` checks whether we collected any. If we collected them later, we'd commit before
+              // their rules run. The RQF loop also resets these todos.
               collectCommitRuleTodos(entityTodos, joinRowTodos);
+              // If we don't need to run anything else before `COMMIT`, let the driver send it with these writes
+              const commit = ownsTransaction && !hasWorkBeforeCommit();
+              await this.driver.flush(this, entityTodos, joinRowTodos, commit);
+              // The driver may have already committed, so don't run anything else that expects an open transaction.
+              // `hasWorkBeforeCommit` just checked that there isn't anything else to run.
+              if (commit) return;
             }
             // Now that we've flushed, we can let plugins know what we've done.
             pluginManager.afterWrite(entityTodos, joinRowTodos);
@@ -2932,9 +2971,29 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
 
-  /** Registers a hook to run after the transaction begins. */
-  public afterBegin(fn: HookFn<TX>, opts: EntityManagerHookOptions = {}) {
-    this.#hooks.afterBegin.push(fn);
+  /**
+   * Registers SQL to run after the transaction begins, i.e. to tell an audit trigger who the current user is.
+   *
+   * ```ts
+   * em.afterBeginSql(() => [sql`select set_config('app.user_id', ${userId}, true)`]);
+   * ```
+   *
+   * This is faster than `afterBeginAsync`, because `em.flush` doesn't wait for the SQL to finish before it sends its
+   * next statement. `fn` can't be `async`, so if it needs to `await` something, use `afterBeginAsync` instead.
+   */
+  public afterBeginSql(fn: AfterBeginSqlFn, opts: EntityManagerHookOptions = {}) {
+    this.#hooks.afterBeginSql.push(fn);
+    this.#forceTransaction ||= opts.forceTransaction ?? false;
+  }
+
+  /**
+   * Registers a hook to run after the transaction begins, i.e. to run a query and use its result.
+   *
+   * This makes each `em.flush` slower, because it waits for `BEGIN`, and then for `fn`, before it sends any writes. If
+   * `fn` only sends SQL, use `afterBeginSql` instead.
+   */
+  public afterBeginAsync(fn: HookFn<TX>, opts: EntityManagerHookOptions = {}) {
+    this.#hooks.afterBeginAsync.push(fn);
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
 
@@ -3812,7 +3871,7 @@ export interface EntityManagerInternalApi {
   /** Preloads `entity[fieldName]`. The collection keeps the `children` array, so don't change it afterwards. */
   setPreloadedRelation<U>(entity: Entity, fieldName: string, children: U[]): void;
 
-  hooks: Record<EntityManagerHook, HookFn<any>[]>;
+  hooks: Hooks;
   rm: ReactionsManager;
   indexManager: IndexManager;
   preloader: PreloadPlugin | undefined;
@@ -4090,8 +4149,24 @@ export function driverBeforeBegin<TXN>(em: EntityManager<any, any, TXN>, txn: TX
   return Promise.all(getEmInternalApi(em).hooks.beforeBegin.map((fn) => fn(em, txn)));
 }
 
-export function driverAfterBegin<TXN>(em: EntityManager<any, any, TXN>, txn: TXN): Promise<unknown> {
-  return Promise.all(getEmInternalApi(em).hooks.afterBegin.map((fn) => fn(em, txn)));
+/** Returns the SQL from the `afterBeginSql` hooks, for drivers to send right behind `BEGIN`. */
+export function driverAfterBeginSql(em: EntityManager<any, any, any>): SqlFragment[] {
+  const statements = getEmInternalApi(em).hooks.afterBeginSql.flatMap((fn) => fn(em));
+  // Each statement stands alone, so give it a new `Ctx` with no aliases from another query
+  return statements.map((expr) => renderSql(asNode(expr).parseSql(new Ctx(new AliasAssigner(), undefined))));
+}
+
+/** Runs the `afterBeginAsync` hooks, after `BEGIN` and the `afterBeginSql` statements have worked. */
+export async function driverAfterBeginAsync<TXN>(
+  em: EntityManager<any, any, TXN>,
+  txn: TXN,
+  begun?: Promise<unknown>,
+): Promise<void> {
+  const { afterBeginAsync } = getEmInternalApi(em).hooks;
+  // Without any hooks, don't wait for `begun`, so that `em.flush` can send its writes right away
+  if (afterBeginAsync.length === 0) return;
+  await begun;
+  await Promise.all(afterBeginAsync.map((fn) => fn(em, txn)));
 }
 
 export function driverBeforeCommit<TXN>(em: EntityManager<any, any, TXN>, txn: TXN): Promise<unknown> {

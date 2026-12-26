@@ -1,9 +1,9 @@
-import { EntityManager, newPgConnectionConfig } from "joist-orm";
+import { newPgConnectionConfig, sql } from "joist-orm";
 import { PostgresDriver } from "joist-orm/pg";
 import pg from "pg";
-import { Author, Tag } from "src/entities";
-import { insertTag, select } from "src/entities/inserts";
-import { newEntityManager } from "src/testEm";
+import { Author, Child, EntityManager, Tag, User, newAuthorStat } from "src/entities";
+import { insertAuthor, insertChild, insertComment, insertTag, insertUser, select } from "src/entities/inserts";
+import { knex, newEntityManager } from "src/testEm";
 
 describe("PostgresDriver.transaction", () => {
   let pool: pg.Pool;
@@ -67,6 +67,114 @@ describe("PostgresDriver.transaction", () => {
     expect(tags).toMatchObject([{ name: "t1" }]);
     expect(await otherFind).toMatchObject([{ name: "t1" }]);
   });
+
+  it("sends the whole transaction without waiting for replies when a flush has no new entities", async () => {
+    // Given a child that we've renamed
+    await insertChild({ name: "c1" });
+    const em = newSingleConnectionEm();
+    const child = await em.load(Child, "child:1");
+    child.name = "c2";
+    // And SQL to run when the transaction begins
+    em.afterBeginSql(() => [sql`select set_config('joist.test', ${"1"}, true)`]);
+    // When we flush
+    const log = await logStatements(() => em.flush());
+    // Then we sent every statement before the first reply
+    expect(log).toEqual([
+      "send BEGIN",
+      "send set_config",
+      "send UPDATE",
+      "send COMMIT",
+      "reply BEGIN",
+      "reply set_config",
+      "reply UPDATE",
+      "reply COMMIT",
+    ]);
+  });
+
+  it("only waits for the new ids before it sends an insert", async () => {
+    // Given a new child
+    const em = newSingleConnectionEm();
+    em.create(Child, { name: "c1" });
+    // When we flush
+    const log = await logStatements(() => em.flush());
+    // Then we sent the INSERT as soon as we had the child's id
+    expect(log).toEqual([
+      "send BEGIN",
+      "send nextval",
+      "reply BEGIN",
+      "reply nextval",
+      "send INSERT",
+      "send COMMIT",
+      "reply INSERT",
+      "reply COMMIT",
+    ]);
+  });
+
+  it("saves nothing when onQuery throws for one of the writes", async () => {
+    // Given a driver whose `onQuery` throws for one table's INSERT
+    function onQuery(query: string): void {
+      if (query.includes("INSERT INTO author_stats")) throw new Error("onQuery failed");
+    }
+    const em = newSingleConnectionEm(new PostgresDriver(pool, { onQuery }));
+    // And a new entity in that table, and another in a different table
+    em.create(Child, { name: "c1" });
+    newAuthorStat(em);
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("onQuery failed");
+    // Then the other entity isn't saved
+    expect(await select("children")).toEqual([]);
+  });
+
+  it("sends every many-to-many delete before the COMMIT", async () => {
+    // Given two users that like the same comment
+    await insertAuthor({ first_name: "a1" });
+    await insertUser({ name: "u1" });
+    await insertUser({ name: "u2" });
+    await insertComment({ text: "c1", parent_author_id: 1 });
+    await knex("users_to_comments").insert([
+      { liked_by_user_id: 1, comment_id: 1 },
+      { liked_by_user_id: 2, comment_id: 1 },
+    ]);
+    const em = newSingleConnectionEm();
+    const [u1, u2] = await em.loadAll(User, ["u:1", "u:2"]);
+    const [c1] = await u1.likedComments.load();
+    // And the first user unlikes it. We've loaded their likes, so we delete the row by its id.
+    u1.likedComments.remove(c1);
+    // And the second user unlikes it. We haven't loaded their likes, so we delete the row by its user and comment.
+    u2.likedComments.remove(c1);
+    // When we flush
+    const log = await logStatements(() => em.flush());
+    // Then we sent both deletes before the COMMIT
+    expect(log.filter((line) => /^send (DELETE|COMMIT)$/.test(line))).toEqual([
+      "send DELETE",
+      "send DELETE",
+      "send COMMIT",
+    ]);
+  });
+
+  /** Runs `fn`, and returns a log of its statements and Postgres's replies, i.e. `["send BEGIN", "reply BEGIN"]`. */
+  async function logStatements(fn: () => Promise<unknown>): Promise<string[]> {
+    const log: string[] = [];
+    const client = await pool.connect();
+    const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+    const spy = jest.spyOn(client, "query").mockImplementation((async (...args: unknown[]) => {
+      // Prepared statements pass an object, i.e. `{ name, text, values }`
+      const text = typeof args[0] === "string" ? args[0] : (args[0] as { text: string }).text;
+      const name = /BEGIN|set_config|nextval|INSERT|UPDATE|DELETE|COMMIT/.exec(text)?.[0] ?? text;
+      log.push(`send ${name}`);
+      const result = await query(...args);
+      log.push(`reply ${name}`);
+      return result;
+    }) as any);
+    // Release the client before we call `fn`. The pool only has one connection, so `fn` gets this same spied-on client.
+    client.release();
+    try {
+      await fn();
+    } finally {
+      spy.mockRestore();
+    }
+    return log;
+  }
 
   /** Creates an `EntityManager` that shares the single-connection `pool`. */
   function newSingleConnectionEm(driver: PostgresDriver = new PostgresDriver(pool)): EntityManager {

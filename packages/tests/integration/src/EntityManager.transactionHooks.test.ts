@@ -1,6 +1,6 @@
-import { Plugin, table } from "joist-orm";
-import { EntityManager, Tag, newAuthor } from "src/entities";
-import { select } from "src/entities/inserts";
+import { Plugin, sql, table } from "joist-orm";
+import { Author, EntityManager, Tag, newAuthor } from "src/entities";
+import { insertAuthor, select } from "src/entities/inserts";
 import { newEntityManager, queries } from "src/testEm";
 
 describe("EntityManager.transactionHooks", () => {
@@ -9,11 +9,11 @@ describe("EntityManager.transactionHooks", () => {
     const em = newEntityManager();
     const lifecycle: string[] = [];
     em.beforeBegin(() => lifecycle.push("beforeBegin"));
-    em.afterBegin(() => lifecycle.push("afterBegin"));
+    em.afterBeginAsync(() => lifecycle.push("afterBeginAsync"));
     em.beforeCommit(() => lifecycle.push("beforeCommit"));
     em.afterCommit(() => lifecycle.push("afterCommit"));
     // And explicitly unforced hooks of each kind
-    for (const hook of ["beforeBegin", "afterBegin", "beforeCommit", "afterCommit"] as const) {
+    for (const hook of ["beforeBegin", "afterBeginAsync", "beforeCommit", "afterCommit"] as const) {
       em[hook](() => lifecycle.push(`explicitly unforced ${hook}`), { forceTransaction: false });
     }
 
@@ -31,7 +31,7 @@ describe("EntityManager.transactionHooks", () => {
     const lifecycle: string[] = [];
     const hookTransactions: unknown[] = [];
     em.beforeBegin(() => lifecycle.push("beforeBegin"));
-    em.afterBegin(() => lifecycle.push("afterBegin"));
+    em.afterBeginAsync(() => lifecycle.push("afterBeginAsync"));
     em.beforeCommit(
       async (hookEm, txn) => {
         lifecycle.push("beforeCommit");
@@ -48,7 +48,13 @@ describe("EntityManager.transactionHooks", () => {
     const flushed = await em.flush();
 
     // Then the full transaction lifecycle committed the hook's SQL without flushing any entities
-    expect(lifecycle).toEqual(["beforeBegin", "afterBegin", "beforeCommit", "ordinary beforeCommit", "afterCommit"]);
+    expect(lifecycle).toEqual([
+      "beforeBegin",
+      "afterBeginAsync",
+      "beforeCommit",
+      "ordinary beforeCommit",
+      "afterCommit",
+    ]);
     expect(hookTransactions[0]).toBeDefined();
     expect(flushed).toEqual([]);
     expect(await select("tags")).toMatchObject([{ name: "queued job" }]);
@@ -201,7 +207,7 @@ describe("EntityManager.transactionHooks", () => {
     expect(hookManagers).toEqual([fork]);
   });
 
-  it.each(["beforeBegin", "afterBegin", "beforeCommit", "afterCommit"] as const)(
+  it.each(["beforeBegin", "afterBeginAsync", "beforeCommit", "afterCommit"] as const)(
     "preserves the full write-less transaction lifecycle when %s forces a transaction on a fork",
     async (hook) => {
       // Given an EntityManager whose selected hook requires a transaction
@@ -210,7 +216,7 @@ describe("EntityManager.transactionHooks", () => {
       em[hook](() => {}, { forceTransaction: true });
       // And ordinary hooks that observe the full transaction lifecycle
       em.beforeBegin(() => lifecycle.push("beforeBegin"));
-      em.afterBegin(() => lifecycle.push("afterBegin"));
+      em.afterBeginAsync(() => lifecycle.push("afterBeginAsync"));
       em.beforeCommit(() => lifecycle.push("beforeCommit"));
       em.afterCommit(() => lifecycle.push("afterCommit"));
       // And a fork that inherits the selected hook's opt-in
@@ -220,8 +226,75 @@ describe("EntityManager.transactionHooks", () => {
       await fork.flush();
 
       // Then the full transaction lifecycle ran once
-      expect(lifecycle).toEqual(["beforeBegin", "afterBegin", "beforeCommit", "afterCommit"]);
+      expect(lifecycle).toEqual(["beforeBegin", "afterBeginAsync", "beforeCommit", "afterCommit"]);
       expect(queries).toEqual(["BEGIN;", "COMMIT;"]);
     },
   );
+
+  it("runs afterBeginSql before the flush's writes", async () => {
+    // Given an author whose SSN is unique
+    await insertAuthor({ first_name: "a1", ssn: "123" });
+    // And a new author with the same SSN, so we have to delete the first author before we insert this one
+    const em = newEntityManager();
+    newAuthor(em, { firstName: "a2", ssn: "123" });
+    // And SQL that deletes the first author when the transaction begins
+    const ssn = "123";
+    em.afterBeginSql(() => [sql`delete from authors where ssn = ${ssn}`]);
+    // When we flush
+    await em.flush();
+    // Then only the new author is left
+    expect(await select("authors")).toMatchObject([{ first_name: "a2", ssn: "123" }]);
+  });
+
+  it("finishes an afterBeginAsync hook before the flush's writes", async () => {
+    // Given an author whose SSN is unique
+    await insertAuthor({ first_name: "a1", ssn: "123" });
+    // And a new author with the same SSN, so we have to delete the first author before we insert this one
+    const em = newEntityManager();
+    newAuthor(em, { firstName: "a2", ssn: "123" });
+    // And a hook that queries for the first author before it deletes them
+    em.afterBeginAsync(async (hookEm) => {
+      const a = table(Author);
+      const [{ id }] = await hookEm.query({ from: a, select: { id: a.id }, where: a.ssn.eq("123") });
+      await hookEm.execute({ delete: a, where: a.id.eq(id) });
+    });
+    // When we flush
+    await em.flush();
+    // Then only the new author is left
+    expect(await select("authors")).toMatchObject([{ first_name: "a2", ssn: "123" }]);
+  });
+
+  it("runs afterBeginSql before the em.transaction callback", async () => {
+    // Given SQL that inserts a tag when the transaction begins
+    const em = newEntityManager();
+    em.afterBeginSql(() => [sql`insert into tags (name, created_at, updated_at) values ('t1', now(), now())`]);
+    // When we find tags in a transaction
+    const tags = await em.transaction(() => em.find(Tag, {}));
+    // Then we found the new tag
+    expect(tags).toMatchObject([{ name: "t1" }]);
+  });
+
+  it("saves nothing and throws the original error when afterBeginSql fails", async () => {
+    // Given a new tag
+    const em = newEntityManager();
+    em.create(Tag, { name: "t1" });
+    // And SQL that fails when the transaction begins
+    em.afterBeginSql(() => [sql`select 1 / 0`]);
+    // When we flush, then we get the SQL's own error
+    await expect(em.flush()).rejects.toThrow("division by zero");
+    // And the tag isn't saved
+    expect(await select("tags")).toEqual([]);
+  });
+
+  it("runs a forced afterBeginSql on a fork's write-less flush", async () => {
+    // Given an EntityManager with SQL that needs a transaction even without entity changes
+    const em = newEntityManager();
+    em.afterBeginSql(() => [sql`insert into tags (name, created_at, updated_at) values ('t1', now(), now())`], {
+      forceTransaction: true,
+    });
+    // When we flush a fork without entity changes
+    await em.fork().flush();
+    // Then the SQL was committed
+    expect(await select("tags")).toMatchObject([{ name: "t1" }]);
+  });
 });

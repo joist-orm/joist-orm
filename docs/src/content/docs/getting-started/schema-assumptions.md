@@ -114,6 +114,38 @@ For example, if you want to strictly require `created_at` and `updated_at` on al
 
 :::
 
+## Oplock Function
+
+Joist needs a `joist_oplock_failure` function in your database. When an `UPDATE` finds that another request has already changed one of its rows, it calls this function to raise the [`Oplock failure`](/advanced/optimistic-locking) error, which rolls back the transaction.
+
+If you're using node-pg-migrate, add a migration that calls `createOplockFailureFunction`:
+
+```typescript
+import { createOplockFailureFunction } from "joist-migration-utils";
+import { MigrationBuilder } from "node-pg-migrate";
+
+export function up(b: MigrationBuilder): void {
+  createOplockFailureFunction(b);
+}
+```
+
+With any other migration library, run this SQL:
+
+```sql
+CREATE OR REPLACE FUNCTION joist_oplock_failure(table_name TEXT, ids ANYARRAY, updated_ids ANYARRAY)
+  RETURNS VOID
+  LANGUAGE plpgsql AS
+$func$
+BEGIN
+  RAISE EXCEPTION 'Oplock failure for % rows %', table_name, (
+    SELECT string_agg(id::text, ', ') FROM unnest(ids) AS id WHERE id <> ALL(coalesce(updated_ids, '{}'))
+  ) USING ERRCODE = 'serialization_failure';
+END
+$func$;
+```
+
+Without this function, any `em.flush` that updates an entity fails, and the error tells you how to install it.
+
 ## Enum Tables
 
 Joist models enums (i.e. `EmployeeStatus`) as their own database tables with a row-per-enum value.

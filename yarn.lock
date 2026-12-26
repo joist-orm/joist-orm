@@ -7253,10 +7253,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ansis@npm:^4.5.0":
-  version: 4.5.0
-  resolution: "ansis@npm:4.5.0"
-  checksum: 10/d2b35da9873847a728648650b80d69d37d17d6bed3bb38ed185b916b9927bd7c53b00ce8fc012925487a170fc3bba65d4d9bd79961b4c709caa755521076efb6
+"ansis@npm:^4.6.0":
+  version: 4.6.0
+  resolution: "ansis@npm:4.6.0"
+  checksum: 10/af861d0290130b3827d3f878562c616ce4ff23134fe74acaea627c852c5eb0db620c82ae0a415b5bcc5bb2c21f381393b94043c31104099243ef911667104a38
   languageName: node
   linkType: hard
 
@@ -7424,9 +7424,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"astro@npm:^7.5.1":
-  version: 7.5.1
-  resolution: "astro@npm:7.5.1"
+"astro@npm:^7.5.2":
+  version: 7.5.2
+  resolution: "astro@npm:7.5.2"
   dependencies:
     "@astrojs/compiler-rs": "npm:^0.6.0"
     "@astrojs/internal-helpers": "npm:^0.14.0"
@@ -7464,7 +7464,7 @@ __metadata:
     package-manager-detector: "npm:^1.10.0"
     piccolore: "npm:^0.1.3"
     picomatch: "npm:^4.0.7"
-    rolldown: "npm:~1.4.0"
+    rolldown: "npm:~1.5.0"
     sharp: "npm:^0.35.4"
     shiki: "npm:^4.6.1"
     smol-toml: "npm:^1.9.1"
@@ -7474,7 +7474,7 @@ __metadata:
     tinyglobby: "npm:^0.2.17"
     tinyps: "npm:^0.5.2"
     ultrahtml: "npm:^1.7.0"
-    unifont: "npm:^1.0.3"
+    unifont: "npm:^1.1.0"
     unstorage: "npm:^1.17.6"
     verkit: "npm:^0.5.0"
     vite: "npm:^8.4.2"
@@ -7491,7 +7491,7 @@ __metadata:
       optional: true
   bin:
     astro: ./bin/astro.mjs
-  checksum: 10/fdaf9ad0cd280d196a855b72d8055b44cdb62b024b0e3eb55b84e4178a7a2c02e68c090b514790b36f712b551ade39427c5910df25cb37898f2a021b259cc86e
+  checksum: 10/c4e88fca759ae47a4236c47b92e89cbb85782c40678bc6e228992c97324e0b476235e79589d46f8428a1c9c6d43edc661a0e33ce6e2e46940f6580315b1eee65
   languageName: node
   linkType: hard
 
@@ -7765,13 +7765,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"bun-types@npm:^1.4.5":
-  version: 1.4.5
-  resolution: "bun-types@npm:1.4.5"
+"bun-types@npm:^1.5.0":
+  version: 1.5.0
+  resolution: "bun-types@npm:1.5.0"
   dependencies:
     "@types/node": "npm:*"
     undici-types: "npm:*"
-  checksum: 10/f0a1621e58de289153ebefde7272263c1fe435d8a3f7a59f1be09cb6c40410e3f2edb156930e30f8b06657ec63305bedde67f366830179e2c8bf26f315d26738
+  checksum: 10/237a3b798218a3814ef79dc209ca79f8dc37581a208e4700ef548db3ee5d1cf24be6eea7c2d99d1d60fad5bec30047f407fd3bdba8383d595af661f50784977f
   languageName: node
   linkType: hard
 
@@ -11901,7 +11901,7 @@ __metadata:
     jscodeshift: "npm:^17.4.1"
     jsonc-parser: "npm:^3.3.1"
     pluralize: "npm:^8.0.0"
-    prettier: "npm:^3.10.2"
+    prettier: "npm:^3.10.3"
     ts-poet: "npm:^6.12.1"
     tsconfig-paths: "npm:^4.2.0"
     tsx: "npm:^4.23.15"
@@ -11924,7 +11924,7 @@ __metadata:
     "@swc/jest": "npm:^0.2.39"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^26.6.12"
-    ansis: "npm:^4.5.0"
+    ansis: "npm:^4.6.0"
     dataloader: "npm:^2.2.3"
     jest: "npm:30.4.2"
     temporal-polyfill: "npm:^1.0.9"
@@ -11946,7 +11946,7 @@ __metadata:
     "@tailwindcss/vite": "npm:^4.3.5"
     "@types/react": "npm:^19.3.3"
     "@types/react-dom": "npm:^19.3.0"
-    astro: "npm:^7.5.1"
+    astro: "npm:^7.5.2"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
     sharp: "npm:^0.35.6"
@@ -11961,7 +11961,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "joist-driver-bun-pg@workspace:packages/drivers/bun-pg"
   dependencies:
-    bun-types: "npm:^1.4.5"
+    bun-types: "npm:^1.5.0"
     tsconfig-paths: "npm:^4.2.0"
     typescript: "npm:7.0.2"
   peerDependencies:
@@ -11983,7 +11983,7 @@ __metadata:
     graphql: "npm:^17.1.0"
     jest: "npm:30.4.2"
     pluralize: "npm:^8.0.0"
-    prettier: "npm:^3.10.2"
+    prettier: "npm:^3.10.3"
     ts-poet: "npm:^6.12.1"
     tsconfig-paths: "npm:^4.2.0"
     typescript: "npm:7.0.2"
@@ -12114,7 +12114,7 @@ __metadata:
   resolution: "joist-tests-bun-sql-pg@workspace:packages/tests/bun-sql-pg"
   dependencies:
     "@types/node": "npm:^26.6.12"
-    bun-types: "npm:^1.4.5"
+    bun-types: "npm:^1.5.0"
     jest: "npm:30.4.2"
     joist-codegen: "workspace:*"
     joist-core: "workspace:*"
@@ -12131,7 +12131,7 @@ __metadata:
   resolution: "joist-tests-bun@workspace:packages/tests/bun"
   dependencies:
     "@types/node": "npm:^26.6.12"
-    bun-types: "npm:^1.4.5"
+    bun-types: "npm:^1.5.0"
     joist-codegen: "workspace:*"
     joist-core: "workspace:*"
     joist-orm: "workspace:*"
@@ -15922,12 +15922,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"prettier@npm:^3.10.2":
-  version: 3.10.2
-  resolution: "prettier@npm:3.10.2"
+"prettier@npm:^3.10.3":
+  version: 3.10.3
+  resolution: "prettier@npm:3.10.3"
   bin:
     prettier: bin/prettier.cjs
-  checksum: 10/c8fcdb1d94dcbd1c1b5a3b78b4a40ddc7b449b67859210e1b4ee4892bb50d328842f6b917ae63592bb98fb1e53a067ab27eeb77ef740e807546c00508b312111
+  checksum: 10/45b173b97062db81e82d58d46ee6d88c6053d6607973aa22fa86e33e9ec6fcc52fa52bb2314053c9665766df3e58b264945ec095e8325df3e1f26b7a40ff8947
   languageName: node
   linkType: hard
 
@@ -17747,7 +17747,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"std-env@npm:^4.2.0, std-env@npm:^4.3.0":
+"std-env@npm:^4.3.0":
   version: 4.3.0
   resolution: "std-env@npm:4.3.0"
   checksum: 10/1a44e665e05aafab70880b253d7c3ee96611e375dec317e8af2392305e68809decd399a78fd2480c687705e29836137dac49f4df19ce0470d50dd48aabd54d26
@@ -18938,15 +18938,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"unifont@npm:^1.0.3":
-  version: 1.0.3
-  resolution: "unifont@npm:1.0.3"
+"unifont@npm:^1.1.0":
+  version: 1.1.0
+  resolution: "unifont@npm:1.1.0"
   dependencies:
     css-tree: "npm:^3.1.0"
     fnv1a-64: "npm:^0.1.2"
-    std-env: "npm:^4.2.0"
     undici: "npm:^8.0.0"
-  checksum: 10/51d83d6769230aa12661511923d4d20aa7b743516e0f0dda973bb6682204c9623c9c27e0ae67fc1b0a7afa5679f707b48b34bb4173ba8ad45ceacb7849530f05
+  checksum: 10/d55caea9147ab7e336ff26dfebc284bc4a182a2eea3eb3967ceb860bd325fa01b960adb8f968c8727aca6b8e481dc4592a2b7eecbd6c415c971e56ca998310a8
   languageName: node
   linkType: hard
 

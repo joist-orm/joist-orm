@@ -254,12 +254,17 @@ function mappingOptions(lazy = false): QueryOptions {
       rollbackOnError: false,
       unknownTypesAsString: true,
       temporalTypes: temporal ? [1082, 1083, 1114, 1184] : false,
-      fetchAsString: temporal ? [] : [1083],
+      // PostgreJS decodes `int8` (OID 20) as a number or bigint by default. Both lazy and eager
+      // queries fetch OID 20 as a string to satisfy the `Driver` `DbId` contract (see `Driver.executeFind`).
+      fetchAsString: temporal ? [20] : [20, 1083],
     };
-    // Accept Temporal parameters on both paths, but return strings for raw queries to preserve
-    // Joist's node-pg-compatible result types. Parsing through Date would lose microseconds;
-    // returning Temporal objects would change the values callers receive when switching drivers.
-    eagerMappingOptions = { ...lazyMappingOptions, fetchAsString: temporal ? [1082, 1083, 1114, 1184] : [1083] };
+    // Both lazy and eager queries accept Temporal parameters, while eager queries fetch date/time columns
+    // as strings to match node-pg. If PostgreJS parsed them into `Date`, it would lose microseconds.
+    // If it returned Temporal objects, callers switching from node-pg would get different types.
+    eagerMappingOptions = {
+      ...lazyMappingOptions,
+      fetchAsString: temporal ? [20, 1082, 1083, 1114, 1184] : [20, 1083],
+    };
   }
   return lazy ? lazyMappingOptions : eagerMappingOptions;
 }

@@ -3,7 +3,7 @@ import type { DriverQueryResult } from "src/drivers/Driver.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
 import type { EntityMetadata } from "src/EntityMetadata.ts";
-import { normalizeDbId, toDbId } from "src/keys.ts";
+import { toDbId } from "src/keys.ts";
 import type { SqlCondition } from "src/queries/conditions.ts";
 import { AliasAssigner } from "src/queries/sql/AliasAssigner.ts";
 import {
@@ -715,7 +715,7 @@ function writableField(target: MutationTarget, key: string, operation: "insert" 
 
 /**
  * Classifies SQL expressions and SQL NULL before invoking the column's entity-independent write codec.
- * Normalizes public PK/FK ids to internal tagged ids using the target entity's idType.
+ * Converts public PK/FK IDs to canonical `DbId`s using the target entity's `idType`.
  *
  * A custom table's columns never carry `idMetadata`, so they take the literal path below unchanged.
  */
@@ -736,10 +736,13 @@ function assignmentToSql(target: MutationTarget, column: Column, value: unknown,
     } else if (typeof value !== (other.idType === "number" ? "number" : "string")) {
       fail(`Expected a persisted ${other.type} or its ID; nested creation is not supported`);
     } else {
-      // Untagged text IDs may contain delimiters or start with the entity tag, so normalize them without detagging.
+      // We skip `toDbId` for untagged string IDs because a `text` ID can contain delimiters or start with the
+      // entity's tag. Only `int` columns need `Number(value)`; `bigint`, `uuid`, and `text` strings are already `DbId`s.
       value =
         other.idType === "untagged-string"
-          ? normalizeDbId(other, value as string)
+          ? other.idDbType === "int"
+            ? Number(value)
+            : (value as string)
           : toDbId(other, value as string | number);
     }
   }

@@ -1,7 +1,7 @@
 import type DataLoader from "dataloader";
 import type { Entity } from "src/Entity.ts";
 import type { EntityManager } from "src/EntityManager.ts";
-import { type DbId, normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import type { ManyToManyCollection } from "src/relations/ManyToManyCollection.ts";
 import type { ManyToManyLargeCollection } from "src/relations/ManyToManyLargeCollection.ts";
@@ -83,15 +83,13 @@ async function load<T extends Entity, U extends Entity>(
 
   const column1 = collection.columnName;
   const column2 = collection.otherColumnName;
-  const meta1 = collection.meta;
-  const meta2 = collection.otherMeta;
 
   // Canonicalize the column order so lookups from either side of the join table match one key.
   const found = new Set<string>();
   for (const dbRow of rows) {
-    const id1 = normalizeDbId(meta1, dbRow[column1]);
-    const id2 = normalizeDbId(meta2, dbRow[column2]);
-    if (id1 !== undefined && id2 !== undefined) {
+    const id1 = dbRow[column1] as DbId | null | undefined;
+    const id2 = dbRow[column2] as DbId | null | undefined;
+    if (id1 !== undefined && id1 !== null && id2 !== undefined && id2 !== null) {
       found.add(m2mPairKey(column1, id1, column2, id2));
     }
   }

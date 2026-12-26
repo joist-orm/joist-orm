@@ -3,7 +3,7 @@ import { type Entity, isEntity } from "src/Entity.ts";
 import type { EntityManager } from "src/EntityManager.ts";
 import { getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { getField } from "src/fields.ts";
-import { type DbId, normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { normalizeHint } from "src/normalizeHints.ts";
 import { kq } from "src/queries/sql/keywords.ts";
@@ -89,7 +89,7 @@ async function checkTableReadDrift(em: EntityManager, entities: Entity[], checke
   );
 
   const drifts: ReadDrift[] = [];
-  const versions = new Map<DbId, unknown>(rows.map((row) => [normalizeDbId(meta, row.id)!, row.version]));
+  const versions = new Map<DbId, unknown>(rows.map((row) => [row.id as DbId, row.version]));
   for (const entity of entities) {
     const expectedVersion = getField(entity, fieldName, true);
     const expected = String(versionColumn.mapToDbValue(expectedVersion));

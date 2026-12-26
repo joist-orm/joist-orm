@@ -11,7 +11,6 @@ import {
   kq,
   kqDot,
   kqStar,
-  normalizeDbId,
 } from "src/index.ts";
 import { type RecursiveM2mCollectionImpl } from "src/relations/RecursiveCollection.ts";
 import { abbreviation } from "src/utils.ts";
@@ -74,8 +73,8 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
     // can mark it loaded here, avoiding a separate load via findUnloadedCollections.
     const uniqueIds = new Set<DbId>(seedIds);
     for (const row of joinTableRows) {
-      uniqueIds.add(normalizeDbId(meta, row[thisColumn])!);
-      uniqueIds.add(normalizeDbId(meta, row[otherColumn])!);
+      uniqueIds.add(row[thisColumn] as DbId);
+      uniqueIds.add(row[otherColumn] as DbId);
     }
 
     const m2mCollection = (entities[0] as any)[collection.m2mFieldName];

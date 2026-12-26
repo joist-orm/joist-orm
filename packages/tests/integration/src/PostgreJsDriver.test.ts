@@ -1,6 +1,6 @@
 import { EntityManager, newPgConnectionConfig } from "joist-orm";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
-import { BindParam, Pool } from "postgrejs";
+import { BindParam, Numeric, Pool } from "postgrejs";
 import { Author, Tag } from "src/entities";
 import { insertAuthor } from "src/entities/inserts";
 import { knex, newEntityManager } from "src/testEm";
@@ -115,17 +115,43 @@ describe("PostgreJsDriver", () => {
     expect(result.rows).toEqual([{ value: "0080ff" }]);
   });
 
-  it("preserves native numeric values in raw query results", async () => {
-    // Given small and large integers, integer arrays, and exact decimals returned by PostgreJS
+  it("returns int8 values as strings and preserves native numeric values", async () => {
+    // Given scalar int8 values, an int8 array, and exact decimals returned by PostgreJS
     const sql = `select 42::int8 as small, 9007199254740993::int8 as large,
       array[42, 9007199254740993]::int8[] as integers,
       12.340::numeric as decimal, 12345678901234567890.123456789::numeric as precise`;
-    const native = await pool.query(sql, { rowDecoder: "object" });
     const driver = new PostgreJsDriver(pool);
     const em = new EntityManager({}, { driver });
-    // When the same query goes through Joist's driver boundary
+    // When the query goes through Joist's driver boundary
     const result = await driver.executeQuery(em, sql, []);
-    // Then the driver preserves PostgreJS's values instead of converting them to pg-style strings
-    expect(result.rows).toEqual(native.rows);
+    // Then int8 values match Joist's string DbId contract while numeric columns keep PostgreJS's values
+    expect(result.rows).toEqual([
+      {
+        small: "42",
+        large: "9007199254740993",
+        integers: ["42", "9007199254740993"],
+        decimal: 12.34,
+        precise: new Numeric("12345678901234567890.123456789"),
+      },
+    ]);
+  });
+
+  it("returns int4 values as numbers and int8 values as strings in ORM find queries", async () => {
+    // Given an author row and a parsed find query selecting an int4 id and an int8 expression
+    await insertAuthor({ first_name: "a1" });
+    const driver = new PostgreJsDriver(pool);
+    const em = new EntityManager({}, { driver });
+    const query = {
+      selects: ["a.id", "42::int8 as big_id"],
+      tables: [{ alias: "a", table: "authors", join: "primary" as const }],
+      orderBys: [],
+    };
+    // When we run the query through both the eager and lazy find methods
+    const [eagerRow] = await driver.executeFind(em, query, {});
+    const lazyRows = await driver.executeFindRowData(em, query, {});
+    // Then both methods return the int4 value as a number and the int8 value as a string
+    expect(eagerRow).toEqual({ id: 1, big_id: "42" });
+    expect(lazyRows.get(0, "id")).toBe(1);
+    expect(lazyRows.get(0, "big_id")).toBe("42");
   });
 });

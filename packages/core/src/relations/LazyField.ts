@@ -4,7 +4,7 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
 import { getField, resolveOriginalValue, setField } from "src/fields.ts";
-import { normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import { lazyField } from "src/newEntity.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { kqDot } from "src/queries/sql/keywords.ts";
@@ -177,7 +177,7 @@ function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldNam
     const rowData = new PojoRowData(rows);
     const api = getEmInternalApi(em);
     for (let i = 0; i < rows.length; i++) {
-      const entity = api.getEntityByDbId(meta, normalizeDbId(meta, rows[i].id)!);
+      const entity = api.getEntityByDbId(meta, rows[i].id as DbId);
       if (!entity) continue;
       const instanceData = getInstanceData(entity);
       const value = field.serde.fromRow(rowData, i);

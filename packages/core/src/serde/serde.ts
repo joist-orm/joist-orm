@@ -4,7 +4,7 @@ import { getDbId } from "src/BaseEntity.ts";
 import { isEntity } from "src/Entity.ts";
 import { isDefined } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
-import { type DbId, keyToNumber, maybeResolveReferenceToId, normalizeDbId } from "src/keys.ts";
+import { type DbId, keyToNumber, maybeResolveReferenceToId } from "src/keys.ts";
 import { isDbIdReference } from "src/relations/Reference.ts";
 import { getRuntimeConfig } from "src/runtimeConfig.ts";
 import { type Temporal, requireTemporal } from "src/serde/temporal.ts";
@@ -438,13 +438,20 @@ export class KeySerde implements ScalarCodec {
     return keyToNumber(this.meta, maybeResolveReferenceToId(value));
   }
 
-  /** Converts a physical primary or foreign key to its canonical `DbId`. */
+  /**
+   * Maps SQL `null` to `undefined` for a primary or foreign key column.
+   *
+   * Drivers already return non-null keys as canonical `DbId`s (see `Driver.executeFind`).
+   */
   mapFromDb(value: unknown): DbId | undefined {
-    return normalizeDbId(this.meta, value);
+    return value === null ? undefined : (value as DbId | undefined);
   }
 
   mapFromJsonAgg(value: any): any {
-    return value === null ? value : value;
+    if (value === null || value === undefined) return value;
+    // Postgres `json_agg` emits `bigint` keys as JSON numbers, not strings. We convert non-`int`
+    // keys to strings to match canonical `DbId`s (`uuid` and `text` are already strings).
+    return this.meta.idDbType === "int" ? value : String(value);
   }
 }
 

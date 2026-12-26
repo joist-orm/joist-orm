@@ -9,7 +9,6 @@ import {
   getBaseMeta,
   getMetadata,
   isTaggedId,
-  normalizeDbId,
   toDbId,
 } from "src/index.ts";
 import { InstanceData, instanceDataKey, isDeleted, readWordName, stateOf } from "src/InstanceData.ts";
@@ -37,7 +36,7 @@ export function getDbId(entity: Entity): DbId | undefined {
   if ("id" in data) return data["id"] as DbId | undefined;
   if (instanceData.isNewEntity) return undefined;
   // Read straight from `rowData` so we neither allocate a tagged string nor add an `id` key to `__values`.
-  return normalizeDbId(instanceData.metadata, instanceData.getColumn("id"));
+  return instanceData.getColumn("id");
 }
 
 /**
@@ -73,7 +72,7 @@ export function getForeignKeyDbId(
     return stored as DbId;
   }
   if (instanceData.isNewEntity) return undefined;
-  return normalizeDbId(targetMeta, instanceData.getColumn(columnName));
+  return instanceData.getColumn(columnName) ?? undefined;
 }
 
 /**

@@ -259,7 +259,7 @@ function failIfMissingOplockFunction(err: any): void {
   const undefinedFunction = "42883";
   if (err?.code !== undefinedFunction || !err.message.includes("joist_oplock_failure")) return;
   throw new Error(
-    "Joist can't update entities, because this database doesn't have the `joist_oplock_failure` function. " +
+    "Joist can't update entities, because it can't find the `joist_oplock_failure` Postgres function. " +
       "To install it, add a migration that calls `createOplockFailureFunction(b)` from `joist-migration-utils`, " +
       "or see https://joist-orm.io/getting-started/schema-assumptions/#oplock-function for the SQL.",
     { cause: err },

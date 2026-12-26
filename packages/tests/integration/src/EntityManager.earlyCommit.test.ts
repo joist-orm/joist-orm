@@ -74,6 +74,20 @@ describe("EntityManager.earlyCommit", () => {
     expect(await select("children")).toEqual([]);
   });
 
+  it("saves nothing when the COMMIT finds a broken foreign key", async () => {
+    // Given a new child
+    const em = newEntityManager();
+    em.create(Child, { name: "c1" });
+    // And SQL that inserts a book for an author that doesn't exist, which Postgres only checks when we commit
+    em.afterBeginSql(() => [
+      sql`insert into books (title, author_id, "order", notes, created_at, updated_at) values ('b1', 999, 1, 'n', now(), now())`,
+    ]);
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("violates foreign key constraint");
+    // Then the child isn't saved
+    expect(await select("children")).toEqual([]);
+  });
+
   it("saves nothing when a plugin's afterWrite fails", async () => {
     // Given a new child
     const em = newEntityManager();

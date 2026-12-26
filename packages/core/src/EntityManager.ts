@@ -307,7 +307,7 @@ export interface FlushOptions {
    *
    * This is mainly for benchmarks. With `transaction: false`:
    *
-   * - If a statement fails, the others can stay saved.
+   * - If a statement fails, the others can stay saved, because Postgres commits each statement separately.
    * - Postgres checks foreign keys after each statement, instead of at the `COMMIT`. Create parents before their children,
    *   because we insert entity types in the order they were created. New entities that reference each other always fail.
    * - Transaction hooks, i.e. `em.beforeCommit`, don't run, even with `forceTransaction: true`.
@@ -2390,7 +2390,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           [...new Set(Array.from(allFlushedEntities, (e) => getMetadata(e)))].some((meta) =>
             metaHasHook(meta, "beforeCommit"),
           );
-        const writeTodos = async () => {
+        const writeTodos = async (_txn?: unknown, begun?: Promise<unknown>) => {
           do {
             if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
             if (Object.keys(entityTodos).length > 0 || Object.keys(joinRowTodos).length > 0) {
@@ -2407,6 +2407,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               // `hasWorkBeforeCommit` just checked that there isn't anything else to run.
               if (commit) return;
             }
+            // The code below may do work that we can't roll back, i.e. send an email. If `BEGIN` or an `afterBeginSql`
+            // statement failed, throw before we call it. After any writes, this doesn't wait for another reply.
+            await begun;
             // Now that we've flushed, we can let plugins know what we've done.
             pluginManager.afterWrite(entityTodos, joinRowTodos);
             // And we can look for ReactiveQueries that need to be recalculated
@@ -2978,8 +2981,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * em.afterBeginSql(() => [sql`select set_config('app.user_id', ${userId}, true)`]);
    * ```
    *
-   * This is faster than `afterBeginAsync`, because `em.flush` doesn't wait for the SQL to finish before it sends its
-   * next statement. `fn` can't be `async`, so if it needs to `await` something, use `afterBeginAsync` instead.
+   * This is faster than `afterBeginAsync`, because with `pg`, `em.flush` doesn't wait for the SQL to finish before it
+   * sends its next statement. `fn` can't be `async`, so if it needs to `await` something, use `afterBeginAsync` instead.
    */
   public afterBeginSql(fn: AfterBeginSqlFn, opts: EntityManagerHookOptions = {}) {
     this.#hooks.afterBeginSql.push(fn);

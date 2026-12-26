@@ -146,20 +146,30 @@ export class PostgreJsDriver implements Driver<Connection> {
     try {
       await driverBeforeBegin(em, client);
       // Call these before we send `BEGIN`, in case one throws (see `PostgresDriver.transaction`)
-      const statements = driverAfterBeginSql(em);
+      const hooks = driverAfterBeginSql(em);
       this.onQuery?.("BEGIN;");
+      const statements = hooks.map((hook) => {
+        const sql = toPgParams(hook.sql);
+        this.onQuery?.(sql);
+        return { sql, bindings: hook.bindings };
+      });
       // Don't wait for the replies (see `PostgresDriver.transaction`)
       const begun = Promise.all([
         executeNativeQuery(client, "BEGIN", []),
-        ...statements.map(({ sql, bindings }) => this.query(client, toPgParams(sql), bindings)),
+        // By default, PostgreJS prepares new SQL before the statements ahead of it have run. Turn that off, in case one
+        // needs an earlier one, i.e. `CREATE TEMP TABLE` and then an `INSERT` into it.
+        ...statements.map(({ sql, bindings }) => executeNativeQuery(client, sql, bindings, false)),
       ]);
       // Don't let Node exit if this fails before we await it
       begun.catch(() => {});
       em.txn = client;
       try {
+        // For the same reason, wait for the `afterBeginSql` statements before we send anything else. I.e. if they set the
+        // `search_path`, PostgreJS can't prepare our writes until it's set.
+        if (statements.length > 0) await begun;
         await driverAfterBeginAsync(em, client, begun);
         result = await fn(client, begun);
-        // Throw if an `afterBeginSql` statement failed, instead of committing (see `PostgresDriver.transaction`)
+        // `fn` may not have waited for this. If `BEGIN` failed, throw its error instead of committing.
         await begun;
         await driverBeforeCommit(em, client);
         this.onQuery?.("COMMIT;");
@@ -291,11 +301,13 @@ async function executeNativeQuery(
   client: Pool | Connection,
   sql: string,
   params: readonly unknown[],
+  prepare?: boolean,
 ): Promise<DriverQueryResult> {
   return client
     .query(sql, {
       ...mappingOptions(),
       params: params as unknown[],
+      prepare,
     })
     .then(toDriverResult);
 }

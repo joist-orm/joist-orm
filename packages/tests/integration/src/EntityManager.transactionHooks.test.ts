@@ -1,7 +1,7 @@
 import { Plugin, sql, table } from "joist-orm";
 import { Author, EntityManager, Tag, newAuthor } from "src/entities";
-import { insertAuthor, select } from "src/entities/inserts";
-import { newEntityManager, queries } from "src/testEm";
+import { insertAuthor, insertTag, select } from "src/entities/inserts";
+import { knex, newEntityManager, queries, testDriver } from "src/testEm";
 
 describe("EntityManager.transactionHooks", () => {
   it("skips transactions and ordinary hooks on a write-less flush", async () => {
@@ -284,6 +284,80 @@ describe("EntityManager.transactionHooks", () => {
     await expect(em.flush()).rejects.toThrow("division by zero");
     // And the tag isn't saved
     expect(await select("tags")).toEqual([]);
+  });
+
+  it("doesn't run afterWrite plugins when afterBeginSql fails on a write-less flush", async () => {
+    // Given a plugin that has a side effect after each write
+    const em = newEntityManager();
+    let afterWrites = 0;
+    class CountAfterWrites extends Plugin {
+      afterWrite(): void {
+        afterWrites++;
+      }
+    }
+    em.addPlugin(new CountAfterWrites());
+    // And SQL that fails when the transaction begins, even without entity changes
+    em.afterBeginSql(() => [sql`select 1 / 0`], { forceTransaction: true });
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("division by zero");
+    // Then the plugin didn't run
+    expect(afterWrites).toBe(0);
+  });
+
+  it("runs afterBeginSql statements that depend on earlier ones", async () => {
+    // Given SQL that creates a table, and then inserts into it
+    const em = newEntityManager();
+    em.afterBeginSql(() => [
+      sql`create temp table hook_rows (name text) on commit drop`,
+      sql`insert into hook_rows values ('t1')`,
+      sql`insert into tags (name, created_at, updated_at) select name, now(), now() from hook_rows`,
+    ]);
+    em.create(Tag, { name: "t2" });
+    // When we flush
+    await em.flush();
+    // Then both the SQL's tag and the new tag are saved
+    expect(await select("tags")).toMatchObject([{ name: "t1" }, { name: "t2" }]);
+  });
+
+  it("updates a table that is only on the search_path that afterBeginSql sets", async () => {
+    // Given a tag that we've renamed
+    await insertTag({ name: "t1" });
+    const em = newEntityManager();
+    const tag = await em.load(Tag, "t:1");
+    tag.name = "t1 renamed";
+    // And the table is in a tenant's schema, which only our SQL adds to the search_path
+    await knex.raw("create schema tenant; alter table tags set schema tenant");
+    em.afterBeginSql(() => [sql`select set_config('search_path', 'tenant, public', true)`]);
+    // When we flush
+    try {
+      await em.flush();
+    } finally {
+      await knex.raw("alter table tenant.tags set schema public; drop schema tenant");
+    }
+    // Then the tag is renamed
+    expect(await select("tags")).toMatchObject([{ name: "t1 renamed" }]);
+  });
+
+  it("saves nothing when onQuery throws for an afterBeginSql statement", async () => {
+    // Given SQL that inserts a tag, and then runs another statement
+    const em = newEntityManager();
+    em.afterBeginSql(
+      () => [sql`insert into tags (name, created_at, updated_at) values ('t1', now(), now())`, sql`select 'second'`],
+      { forceTransaction: true },
+    );
+    // And `onQuery` throws for the second statement
+    const onQuery = jest.spyOn(testDriver.driver as any, "onQuery").mockImplementation((query) => {
+      if (query === "select 'second'") throw new Error("onQuery failed");
+    });
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("onQuery failed");
+    onQuery.mockRestore();
+    // And another flush uses the same connection
+    const em2 = newEntityManager();
+    em2.create(Tag, { name: "t2" });
+    await em2.flush();
+    // Then only the second flush's tag is saved
+    expect(await select("tags")).toMatchObject([{ name: "t2" }]);
   });
 
   it("runs a forced afterBeginSql on a fork's write-less flush", async () => {

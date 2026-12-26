@@ -144,7 +144,9 @@ END
 $func$;
 ```
 
-Without this function, any `em.flush` that updates an entity fails, and the error tells you how to install it.
+Without this function, any `em.flush` that updates an entity fails, and the error tells you how to install it. If you're upgrading an existing app, run this migration before you deploy the new version of Joist. Older versions ignore the function.
+
+If you set your own `search_path`, i.e. for each tenant, include the schema that has this function.
 
 ## Enum Tables
 

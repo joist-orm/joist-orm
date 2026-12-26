@@ -93,10 +93,14 @@ These background jobs create "intentions of work to be done", and since the job 
 Use `em.afterBeginSql` to run SQL at the start of each transaction, i.e. to tell an audit trigger who the current user is:
 
 ```typescript
+import { sql } from "joist-orm";
+
 em.afterBeginSql(() => [sql`select set_config('app.user_id', ${userId}, true)`]);
 ```
 
-The function can't be `async`. Joist sends its SQL together with `BEGIN` and the flush's next statement, so it doesn't add a network round trip. If new entities still need ids, the next statement asks for them. Otherwise, it's the first write.
+The function can't be `async`. With the `pg` driver, Joist sends its SQL together with `BEGIN` and the flush's next statement, so it doesn't add a network round trip. If new entities still need ids, the next statement asks for them. Otherwise, it's the first write. The PostgreJS driver adds one round trip, because it waits for this SQL before it sends anything else.
+
+Use `set_config` instead of `SET LOCAL` for settings that have a `${value}`, because Postgres doesn't allow parameters in `SET`.
 
 If you need to `await` something at the start of the transaction, i.e. to run a query and use its result, use `em.afterBeginAsync`:
 

@@ -4156,8 +4156,9 @@ function runSimpleRule(entity: Entity, rule: SimpleRule): MaybePromise<Validatio
   return metrics.finish(totals, started, value);
 }
 
+/** Runs the `beforeBegin` hooks. Drivers call this before they send `BEGIN`. */
 export function driverBeforeBegin<TXN>(em: EntityManager<any, any, TXN>, txn: TXN): Promise<unknown> {
-  return Promise.all(getEmInternalApi(em).hooks.beforeBegin.map((fn) => fn(em, txn)));
+  return runTransactionHooks(em, txn, getEmInternalApi(em).hooks.beforeBegin);
 }
 
 /** Returns the SQL from the `afterBeginSql` hooks, for drivers to send right behind `BEGIN`. */
@@ -4177,15 +4178,36 @@ export async function driverAfterBeginAsync<TXN>(
   // Without any hooks, don't wait for `begun`, so that `em.flush` can send its writes right away
   if (afterBeginAsync.length === 0) return;
   await begun;
-  await Promise.all(afterBeginAsync.map((fn) => fn(em, txn)));
+  await runTransactionHooks(em, txn, afterBeginAsync);
 }
 
+/** Runs the `beforeCommit` hooks. Drivers call this before they send `COMMIT`. */
 export function driverBeforeCommit<TXN>(em: EntityManager<any, any, TXN>, txn: TXN): Promise<unknown> {
-  return Promise.all(getEmInternalApi(em).hooks.beforeCommit.map((fn) => fn(em, txn)));
+  return runTransactionHooks(em, txn, getEmInternalApi(em).hooks.beforeCommit);
 }
 
+/** Runs the `afterCommit` hooks. Drivers call this once the transaction has committed. */
 export function driverAfterCommit<TXN>(em: EntityManager<any, any, TXN>, txn: TXN): Promise<unknown> {
-  return Promise.all(getEmInternalApi(em).hooks.afterCommit.map((fn) => fn(em, txn)));
+  return runTransactionHooks(em, txn, getEmInternalApi(em).hooks.afterCommit);
+}
+
+/** Runs the hooks at the same time. If any fail, throws the error that happened first, once they have all finished. */
+async function runTransactionHooks<TXN>(
+  em: EntityManager<any, any, TXN>,
+  txn: TXN,
+  hooks: HookFn<TXN>[],
+): Promise<void> {
+  // Keep this lambda `async`, so that if a hook throws synchronously, we still wait for the hooks that already started
+  const running = hooks.map(async (fn) => fn(em, txn));
+  try {
+    // Throw the error that happened first, because it has the actual cause. After one hook's SQL fails, Postgres rejects
+    // the other hooks' SQL too, saying only that the transaction is aborted.
+    await Promise.all(running);
+  } finally {
+    // Wait for the other hooks before we throw. After that, the driver rolls back any open transaction and releases the
+    // connection, so a hook that was still running could save its writes outside of the transaction.
+    await Promise.allSettled(running);
+  }
 }
 
 async function runHookOnTodos(

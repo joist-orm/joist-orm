@@ -191,6 +191,27 @@ describe("PostgresDriver.transaction", () => {
     expect(await select("children")).toMatchObject([{ name: "c1" }]);
   });
 
+  it("throws the original error, and closes the connection, when the ROLLBACK fails", async () => {
+    // Given a pool whose connection can't roll back
+    const pool = new pg.Pool({ ...newPgConnectionConfig(), max: 1 });
+    const client = await pool.connect();
+    const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+    jest.spyOn(client, "query").mockImplementation((async (...args: unknown[]) => {
+      if (args[0] === "ROLLBACK") throw new Error("rollback failed");
+      return query(...args);
+    }) as any);
+    client.release();
+    // When a transaction fails
+    const result = new PostgresDriver(pool).transaction(newEntityManager(), async () => {
+      throw new Error("callback failed");
+    });
+    // Then we get the error that caused it
+    await expect(result).rejects.toThrow("callback failed");
+    // And the pool doesn't reuse the connection, because its transaction is still open
+    expect(pool.totalCount).toBe(0);
+    await pool.end();
+  });
+
   it("sends every many-to-many delete before the COMMIT", async () => {
     // Given two users that like the same comment
     await insertAuthor({ first_name: "a1" });

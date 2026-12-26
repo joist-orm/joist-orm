@@ -149,6 +149,30 @@ describe("PostgreJsDriver.transaction", () => {
     expect(await select("publisher_groups")).toMatchObject([{ id: 1, name: "pg1" }]);
   });
 
+  it("throws the original error, and still ends the transaction, when the first ROLLBACK fails", async () => {
+    // Given a connection whose first ROLLBACK fails. The driver's ROLLBACK uses `queryCached`, and the one from
+    // `client.close` uses `execute`, so that one still works.
+    const client = await pool.acquire();
+    const { _intlCon } = client as any;
+    const queryCached = _intlCon.queryCached.bind(_intlCon);
+    const spy = jest.spyOn(_intlCon, "queryCached").mockImplementation(async (...args: any[]) => {
+      if (args[0] === "ROLLBACK") throw new Error("rollback failed");
+      return queryCached(...args);
+    });
+    await client.close();
+    // When a transaction fails
+    const result = new PostgreJsDriver(pool).transaction(newEntityManager(), async () => {
+      throw new Error("callback failed");
+    });
+    // Then we get the error that caused it
+    await expect(result).rejects.toThrow("callback failed");
+    spy.mockRestore();
+    // And the transaction is over, because PostgreJS rolled it back when the driver closed the connection
+    const next = await pool.acquire();
+    expect(next.inTransaction).toBe(false);
+    await next.close();
+  });
+
   it("saves all or none of a flush's writes without a transaction", async () => {
     // Given a child that we've renamed
     await insertChild({ name: "c1" });

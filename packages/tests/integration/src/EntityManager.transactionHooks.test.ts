@@ -360,6 +360,78 @@ describe("EntityManager.transactionHooks", () => {
     expect(await select("tags")).toMatchObject([{ name: "t2" }]);
   });
 
+  it("fails the flush when a beforeCommit hook catches a SQL error", async () => {
+    // Given a new tag
+    const em = newEntityManager();
+    em.create(Tag, { name: "t1" });
+    // And a hook that catches its own SQL error. Postgres still rolls back the transaction.
+    em.beforeCommit((em) => em.driver.executeQuery(em, "select 1 / 0", []).catch(() => {}));
+    let afterCommits = 0;
+    em.afterCommit(() => afterCommits++);
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("Postgres rolled back the transaction");
+    // Then the tag isn't saved, and the afterCommit hook didn't run
+    expect(afterCommits).toBe(0);
+    expect(await select("tags")).toEqual([]);
+  });
+
+  it("fails a flush that has nothing to write when an afterBeginAsync hook catches a SQL error", async () => {
+    // Given an author and a new tag
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    const tag = em.create(Tag, { name: "t1" });
+    // And we've added the tag, and then removed and deleted it, so there's nothing left to save
+    author.tags.add(tag);
+    author.tags.remove(tag);
+    em.delete(tag);
+    // And a hook that catches its own SQL error. Postgres still rolls back the transaction.
+    em.afterBeginAsync((em) => em.driver.executeQuery(em, "select 1 / 0", []).catch(() => {}));
+    let afterCommits = 0;
+    em.afterCommit(() => afterCommits++);
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("Postgres rolled back the transaction");
+    // Then the afterCommit hook didn't run
+    expect(afterCommits).toBe(0);
+  });
+
+  it("throws the hook error that happened first", async () => {
+    // Given a hook that runs SQL after a delay
+    const em = newEntityManager();
+    em.create(Tag, { name: "t1" });
+    em.beforeCommit(async (em) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await em.driver.executeQuery(em, "select 1", []);
+    });
+    // And a later hook whose SQL fails right away, so Postgres rejects the first hook's SQL too
+    em.beforeCommit((em) => em.driver.executeQuery(em, "select 1 / 0", []));
+    // When we flush, then we get the error that has the actual cause
+    await expect(em.flush()).rejects.toThrow("division by zero");
+  });
+
+  it("rolls back the SQL from every afterBeginAsync hook when one of them fails", async () => {
+    // Given a hook that inserts a tag after a delay
+    const em = newEntityManager();
+    let finished: Promise<unknown> | undefined;
+    async function insertLater(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await em.driver.executeQuery(
+        em,
+        "insert into tags (name, created_at, updated_at) values ('t1', now(), now())",
+        [],
+      );
+    }
+    em.afterBeginAsync(() => (finished = insertLater()), { forceTransaction: true });
+    // And another hook that fails right away
+    em.afterBeginAsync(() => Promise.reject(new Error("hook failed")));
+    // When we flush
+    await expect(em.flush()).rejects.toThrow("hook failed");
+    // And the slow hook has finished, so that we'd see its tag if Postgres saved it
+    await finished;
+    // Then the slow hook's tag isn't saved
+    expect(await select("tags")).toEqual([]);
+  });
+
   it("runs a forced afterBeginSql on a fork's write-less flush", async () => {
     // Given an EntityManager with SQL that needs a transaction even without entity changes
     const em = newEntityManager();

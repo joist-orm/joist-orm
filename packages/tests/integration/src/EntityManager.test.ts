@@ -718,24 +718,14 @@ describe("EntityManager", () => {
     expect(found).toBe(a1);
   });
 
-  it("finds a hydrated author by its tagged id when the driver returns the id as a string", async () => {
-    // Given an author row whose id is a string of digits, as drivers return a bigint
+  it("rejects hydrating a row whose id does not match the column's DbId type", async () => {
+    // Given an EntityManager hydrating an int-PK Author from a row with a string id
     const em = newEntityManager();
-    const [a1] = em.hydrate(Author, [{ id: "5", first_name: "a1" }]);
-    // When we look the author up by its tagged id
-    const found = em.getEntity("a:5");
-    // Then we get the hydrated author
-    expect(found).toBe(a1);
-  });
-
-  it("reuses a hydrated author when a later row has the same id as a string", async () => {
-    // Given an author hydrated from a row with a numeric id
-    const em = newEntityManager();
-    const [a1] = em.hydrate(Author, [{ id: 5, first_name: "a1" }]);
-    // When another query returns the same id as a string
-    const [a1b] = em.hydrate(Author, [{ id: "5", first_name: "a1" }]);
-    // Then we get the same author instead of a second instance
-    expect(a1b).toBe(a1);
+    // When we hydrate the row with the wrong JS id type
+    // Then hydrate fails loudly instead of corrupting the identity map
+    expect(() => em.hydrate(Author, [{ id: "5", first_name: "a1" }])).toThrow(
+      "Expected number id for Author, got string",
+    );
   });
 
   it("can hydrate into an existing instance", async () => {

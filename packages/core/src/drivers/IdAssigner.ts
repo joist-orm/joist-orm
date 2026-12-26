@@ -3,7 +3,6 @@ import * as crypto from "crypto";
 import { getDbId, getInstanceData } from "src/BaseEntity.ts";
 import type { Entity } from "src/Entity.ts";
 import type { Todo } from "src/flush/Todo.ts";
-import { normalizeDbId } from "src/keys.ts";
 import { kq } from "src/queries/sql/keywords.ts";
 
 export interface IdAssigner {
@@ -72,9 +71,12 @@ export class SequenceIdAssigner implements IdAssigner {
       const result = await this.#runner(sql, txn);
       let i = 0;
       for (const { todo, inserts } of pending) {
+        const isInt = todo.metadata.idDbType === "int";
         for (const insert of inserts) {
-          // Postgres returns `nextval` as a bigint string, so normalize it into the column's `DbId`.
-          getInstanceData(insert).data["id"] = normalizeDbId(todo.metadata, result[i++]["nextval"]);
+          // Postgres returns `nextval` as `int8` even for `int4` sequences, and drivers can return `int8` as a
+          // string, number, or bigint. We convert each value to the column's canonical `DbId` (see `Driver.executeFind`).
+          const nextVal = result[i++]["nextval"];
+          getInstanceData(insert).data["id"] = isInt ? Number(nextVal) : String(nextVal);
         }
       }
     }

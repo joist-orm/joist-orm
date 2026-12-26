@@ -3,7 +3,7 @@ import { type Entity, isEntity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, type ManyToManyEnumField, getMetadata, getMetadataForField } from "src/EntityMetadata.ts";
 import type { ManyToManyLike } from "src/flush/JoinRows.ts";
-import { normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import type { EntityOrId, HintNode } from "src/loading/HintTree.ts";
 import type { LoadHint, NestedLoadHint } from "src/loading/loadHints.ts";
 import { type JoinResult, type PreloadHydrator, type PreloadPlugin } from "src/plugins/PreloadPlugin.ts";
@@ -264,14 +264,16 @@ function calcLateralJoins<I extends EntityOrId>(
         // We get back an array of [[1, title], [2, title], [3, title]]
         const api = getEmInternalApi(em);
         const children = arrays.map((array) => {
-          const dbId = normalizeDbId(otherMeta, array[m2mOffset])!;
-          const row: Record<string, any> = {};
-          for (let i = 0; i < columns.length; i++) {
-            row[columnNames[i]] = columns[i].mapFromJsonAgg(array[m2mOffset + i]);
+          // `columns[0]` is always the `id` column. We map it first to skip building `row` for loaded entities.
+          const dbId = columns[0].mapFromJsonAgg(array[m2mOffset]) as DbId;
+          let entity = api.getEntityByDbId(otherMeta, dbId);
+          if (!entity) {
+            const row: Record<string, any> = { [columnNames[0]]: dbId };
+            for (let i = 1; i < columns.length; i++) {
+              row[columnNames[i]] = columns[i].mapFromJsonAgg(array[m2mOffset + i]);
+            }
+            entity = (api.hydrate(otherMeta.cstr, [row], { overwriteExisting: false }) as Entity[])[0];
           }
-          const entity =
-            api.getEntityByDbId(otherMeta, dbId) ??
-            (api.hydrate(otherMeta.cstr, [row], { overwriteExisting: false }) as Entity[])[0];
           // Tell the internal JoinRow booking-keeping about this m2m row
           if (field.kind === "m2m") {
             // TODO This `addExisting` needs to be pulled up, out of the `arrays.map`, so we can do a `loadRows`-ish

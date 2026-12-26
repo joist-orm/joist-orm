@@ -10,7 +10,7 @@ import {
 } from "src/EntityMetadata.ts";
 import type { EnumMetadata } from "src/EnumMetadata.ts";
 import type { JoinRowTodo } from "src/flush/Todo.ts";
-import { type DbId, normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import type { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
 import { remove } from "src/utils.ts";
 
@@ -208,8 +208,8 @@ export class JoinRows {
     const twoIds = otherEnum ? undefined : new Array<DbId>(dbRows.length);
     for (let i = 0; i < dbRows.length; i++) {
       const dbRow = dbRows[i];
-      oneIds[i] = normalizeDbId(meta1, dbRow[column1])!;
-      if (twoIds) twoIds[i] = normalizeDbId(meta2!, dbRow[column2])!;
+      oneIds[i] = dbRow[column1] as DbId;
+      if (twoIds) twoIds[i] = dbRow[column2] as DbId;
     }
 
     // Make sure we have entities in memory for all the joined-to tables. The enum side has no

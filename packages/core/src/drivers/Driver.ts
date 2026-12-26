@@ -10,7 +10,14 @@ import { type RowData } from "src/RowData.ts";
  * @typeParam TX - the connection library-specific `Transaction` type, i.e. `Knex.Transaction`
  */
 export interface Driver<TX = unknown> {
-  /** Executes a low-level `ParsedFindQuery` against the database and returns the rows. */
+  /**
+   * Executes a low-level `ParsedFindQuery` against the database and returns the rows.
+   *
+   * Drivers must return canonical `DbId` values for primary and foreign key columns across `executeFind`,
+   * `executeFindRowData`, and `executeQuery`: `number` for `int` (`int4`), and `string` for `bigint` (`int8`),
+   * `uuid`, and `text`. Joist stores and compares these IDs directly without normalizing them. If a driver returns
+   * the wrong JS type, Joist fails to find the loaded entity in its identity map.
+   */
   executeFind(
     em: EntityManager,
     parsed: ParsedFindQuery,

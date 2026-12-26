@@ -2,7 +2,7 @@ import { getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
-import { type DbId, normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import { buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
@@ -85,7 +85,7 @@ export function loadBatchLoader(
         // If we're missing any requested rows, mark any requested-but-not-found entities as deleted
         if (rowData.rowCount !== keys.length) {
           const foundIds = new Set<DbId>();
-          for (let i = 0; i < rowData.rowCount; i++) foundIds.add(normalizeDbId(meta, rowData.get(i, "id"))!);
+          for (let i = 0; i < rowData.rowCount; i++) foundIds.add(rowData.get(i, "id") as DbId);
           for (const dbId of keys) {
             if (!foundIds.has(dbId)) {
               const existingEntity = api.getEntityByDbId(meta, dbId);

@@ -8,13 +8,13 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
 import {
   AliasAssigner,
+  type DbId,
   type EntityManager,
   type ParsedFindQuery,
   addTablePerClassJoinsAndClassTag,
   getEmInternalApi,
   indexBy,
   kqDot,
-  normalizeDbId,
 } from "src/index.ts";
 import { type HintNode, buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
@@ -91,7 +91,7 @@ export function populateBatchLoader(
           if (hydrator) {
             const rows = await em["executeFind"](meta, populateOperation, query, {});
             const entitiesById = indexBy(entities, (e) => getDbId(e)!);
-            const entitiesInOrder = rows.map((row) => entitiesById.get(normalizeDbId(meta, row["id"])!));
+            const entitiesInOrder = rows.map((row) => entitiesById.get(row["id"] as DbId));
             hydrator(rows, entitiesInOrder);
           }
         }

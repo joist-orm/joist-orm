@@ -93,7 +93,6 @@ import {
   isTaggedId,
   loadLens,
   mergeFindOptions,
-  normalizeDbId,
   normalizeTaggedId,
   optimizeCollectionJoins,
   sameEntityOrDbId,
@@ -2735,19 +2734,18 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const entities = new Array(count);
     // Look up each row's entity in the root type's map by `DbId` (see `IdentityMap.ofType`).
     const loaded = this.#identityMap.ofType(maybeBaseMeta);
-    const isInt = maybeBaseMeta.idDbType === "int";
+    const expectedIdType = maybeBaseMeta.idDbType === "int" ? "number" : "string";
     let refreshedMetas: Set<EntityMetadata> | undefined;
     for (let i = 0; i < count; i++) {
       const rawId = rowData.get(i, "id");
-      if (rawId === undefined || rawId === null) fail("No id column was available");
-      // Inline `normalizeDbId` with the hoisted `isInt` check to avoid per-row call overhead.
-      const dbId: DbId = isInt
-        ? typeof rawId === "number"
-          ? rawId
-          : Number(rawId)
-        : typeof rawId === "string"
-          ? rawId
-          : String(rawId);
+      if (typeof rawId !== expectedIdType) {
+        fail(
+          rawId === undefined || rawId === null
+            ? "No id column was available"
+            : `Expected ${expectedIdType} id for ${maybeBaseMeta.type}, got ${typeof rawId}`,
+        );
+      }
+      const dbId = rawId as DbId;
       // See if this is already in our UoW
       let entity = loaded.get(dbId) as unknown as T;
       if (!entity) {

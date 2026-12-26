@@ -47,23 +47,6 @@ type HasTagName = {
 };
 
 /**
- * Normalizes a value from the database driver into a canonical `DbId`.
- *
- * Postgres drivers return `int` columns as numbers, except `nextval()` and some hand-built rows
- * that return numeric strings. Coercing `int` to `number` and `bigint`/`uuid`/`text` to `string`
- * guarantees `===` and `Map` lookups agree across hydration, sequence assignment, and writes.
- */
-export function normalizeDbId(meta: Pick<HasTagName, "idDbType">, dbValue: string | number): DbId;
-export function normalizeDbId(meta: Pick<HasTagName, "idDbType">, dbValue: unknown): DbId | undefined;
-export function normalizeDbId(meta: Pick<HasTagName, "idDbType">, dbValue: unknown): DbId | undefined {
-  if (dbValue === undefined || dbValue === null) return undefined;
-  if (meta.idDbType === "int") {
-    return typeof dbValue === "number" ? dbValue : Number(dbValue);
-  }
-  return typeof dbValue === "string" ? dbValue : String(dbValue);
-}
-
-/**
  * Converts a public/external ID (tagged, untagged, slug, legacy, or numeric) into a canonical `DbId`.
  *
  * Validates the entity tag when one is present, and treats an empty string as undefined to match `toTaggedId`.

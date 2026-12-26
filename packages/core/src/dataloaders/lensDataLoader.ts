@@ -9,7 +9,7 @@ import {
   getBaseMeta,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { type DbId, normalizeDbId } from "src/keys.ts";
+import { type DbId } from "src/keys.ts";
 import { mapPathsToTarget } from "src/loading/loadLens.ts";
 import {
   type ParsedFindQuery,
@@ -193,7 +193,7 @@ export function lensDataLoader<T extends Entity>(
 
     // Group the target entities (i.e. BookReview) by the source id we reached them from.
     const entitiesBySourceId = new Map<DbId, T[]>(
-      [...groupBy(rows, (row) => normalizeDbId(source, row["__source_id"])!).entries()].map(([sourceId, rows]) => {
+      [...groupBy(rows, (row) => row["__source_id"] as DbId).entries()].map(([sourceId, rows]) => {
         // We may technically re-hydrate the same entity twice if it was reached
         // via multiple sources, but that should be fine/get deduped by hydrate.
         return [sourceId, em.hydrate(target.cstr, rows)];

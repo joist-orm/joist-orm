@@ -71,7 +71,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   extends AbstractRelationImpl<T, E[]>
   implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike, ReactiveCacheable
 {
-  cacheSlot?: number;
+  cacheTargetId?: number;
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
   #get: E[] | undefined;

@@ -85,7 +85,7 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
       }),
   ];
 
-  // CacheSlots assigns slots to these factories before newEntity installs them as prototype getters.
+  // CacheTargets assigns target ids to these factories before newEntity installs them as prototype getters.
   lazyFields[key] = relationFields;
   transientFields[key] = transientFieldsValue;
 

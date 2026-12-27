@@ -44,7 +44,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements Collection<T, U>, ReactiveCacheable
 {
-  cacheSlot?: number;
+  cacheTargetId?: number;
   readonly #field: ManyToManyField;
   #loadPromise: any;
   #state: M2MState<T, U>;

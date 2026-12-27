@@ -74,10 +74,10 @@ export interface EntityMetadata<T extends Entity = any> {
   tagName: string;
   /** Zero-based array index for a root type and its subtypes. `configureMetadata` assigns it so `IdentityMap` indexes types in O(1). */
   rootTypeIndex?: number;
-  /** Target slots to reset when an entity of this type is deleted (union of its relation trigger fields' `cacheSlots`). */
-  deleteCacheSlots?: readonly number[];
-  /** Target slots to reset when refresh/hydration overwrites a row (union of its stored trigger fields' `cacheSlots`). */
-  overwriteCacheSlots?: readonly number[];
+  /** Cache target ids to reset when an entity of this type is deleted (union of its relation trigger fields' `downstreamCacheTargetIds`). */
+  deleteCacheTargetIds?: readonly number[];
+  /** Cache target ids to reset when refresh/hydration overwrites a row (union of its stored trigger fields' `downstreamCacheTargetIds`). */
+  overwriteCacheTargetIds?: readonly number[];
   fields: Record<string, Field>;
   /** Physical storage descriptors, without CTI base columns; STI metadata shares its base table. */
   columns: ColumnDescriptors;
@@ -164,10 +164,10 @@ export type Field = (
   readIndex?: number;
   /** Instance-level work: at flush, ReactionsManager follows each path from the entity that changed. */
   downstream?: readonly Reactable[];
-  /** Type-level trigger list: target slots for `CacheManager` to reset when this field changes (includes read-only deps). */
-  cacheSlots?: readonly number[];
-  /** Type-level trigger list: target slots to reset when this relation is force-reloaded or imported (includes the other side). */
-  relationCacheSlots?: readonly number[];
+  /** Type-level trigger list: cache target ids for `CacheManager` to reset when this field changes (includes read-only deps). */
+  downstreamCacheTargetIds?: readonly number[];
+  /** Type-level trigger list: cache target ids to reset when this relation is force-reloaded or imported (includes the other side). */
+  relationCacheTargetIds?: readonly number[];
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;
 };

@@ -281,6 +281,48 @@ describe("em.populate", () => {
     expectTypeOf<Expected>().toEqualTypeOf<["publsher is not a valid load hint"]>();
   });
 
+  it("suggests a cast in the compile error for a computed key", () => {
+    // Given a hint like `{ [key]: {} }`, whose computed key TypeScript turns into a `string`
+    type Hint = { [key: string]: {} };
+    // When TypeScript checks the computed key
+    type Expected = ValidLoadHint<Author, Hint>[string];
+    // Then the expected type, which TypeScript prints in its error, suggests the cast
+    expectTypeOf<Expected>().toEqualTypeOf<
+      ["cast hints with a computed key, i.e. { [key]: {} } as Record<typeof key, {}>"]
+    >();
+  });
+
+  it("accepts a computed key when a cast names the possible keys", async () => {
+    // Given an author with a book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // And a function that populates either of two collections
+    async function countOf(key: "books" | "comments"): Promise<number> {
+      const loaded = await em.populate(a, { [key]: {} } as Record<typeof key, {}>);
+      return loaded[key].get.length;
+    }
+    // When we call it with one of the keys
+    const count = await countOf("books");
+    // Then it loaded that collection
+    expect(count).toBe(1);
+  });
+
+  it("rejects a misspelled computed key when a cast names the possible keys", async () => {
+    // Given an author
+    await insertAuthor({ first_name: "a1" });
+    const em = newEntityManager();
+    const a = await em.load(Author, "a:1");
+    // And a key that may be misspelled
+    const key = "boks" as "books" | "boks";
+    // When we populate the key
+    // @ts-expect-error `boks` isn't a loadable key
+    const p = em.populate(a, { [key]: {} } as Record<typeof key, {}>);
+    // Then `em.populate` also rejects the key at runtime
+    await expect(p).rejects.toThrow("Invalid load hint 'boks' on Author:1");
+  });
+
   it("accepts a value that may be an entity or a list", async () => {
     // Given an author with a book
     await insertAuthor({ first_name: "a1" });

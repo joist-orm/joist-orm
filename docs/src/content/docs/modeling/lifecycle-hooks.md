@@ -99,7 +99,7 @@ import { sql } from "joist-orm";
 em.afterBeginSql(() => [sql`select set_config('app.user_id', ${String(userId)}, true)`]);
 ```
 
-The function can't be `async`. Joist sends its SQL together with `BEGIN` and the flush's next statement, so it doesn't add a network round trip. If new entities still need ids, the next statement asks for them. Otherwise, it's the first write. With the PostgreJS driver, this does add one if a `${value}` isn't a string, number, boolean, or null.
+The function can't be `async`, because Joist sends its SQL together with `BEGIN` and the flush's next statement, so it doesn't add a network round trip.
 
 Use `set_config` instead of `SET LOCAL` for settings that have a `${value}`, because Postgres doesn't allow parameters in `SET`.
 
@@ -112,9 +112,7 @@ em.afterBeginAsync(async (em, txn) => {
 });
 ```
 
-This makes every flush slower: Joist waits for `BEGIN`, and then for your hook, before it sends any writes.
-
-Joist usually sends `COMMIT` together with the writes, too. It waits for the writes first if it has to run something in between, i.e. a `beforeCommit` hook, a commit rule, a reactive query, or the rest of your `em.transaction` function.
+Using `afterBeginAsync` (instead of `afterBeginSql`) will make your flush slightly slower, because Joist ensures your hook fully completes before sending other writes, meaning we have to wait for the round trip to complete, and can't use the optimization of sending `BEGIN` and all writes as a single pipeline batch.
 
 :::note
 

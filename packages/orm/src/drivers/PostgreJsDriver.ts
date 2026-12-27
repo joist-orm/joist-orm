@@ -332,11 +332,17 @@ async function sendPipeline(
     sql,
     params: bindings,
     // PostgreJS writes parameters without a type as text, which works for everything except an array of `Buffer`s
-    paramTypes: bindings?.map((value) =>
-      Array.isArray(value) && value.some((v) => ArrayBuffer.isView(v)) ? native.DataTypeOIDs._bytea : undefined,
-    ),
+    paramTypes: bindings?.some(isBufferArray)
+      ? bindings.map((value) => (isBufferArray(value) ? native.DataTypeOIDs._bytea : undefined))
+      : undefined,
   }));
   return (await client.pipeline(requests, { ...mappingOptions(), ...options })).map(toDriverResult);
+}
+
+/** Returns whether `value` is an array of `Buffer`s, i.e. the values of a `bytea` column. */
+function isBufferArray(value: unknown): boolean {
+  // Only check the first value that isn't null, because all of a column's values have the same type
+  return Array.isArray(value) && ArrayBuffer.isView(value.find((v) => v !== null && v !== undefined));
 }
 
 /** Has no decoders, so PostgreJS returns every value as the text that Postgres sent. */

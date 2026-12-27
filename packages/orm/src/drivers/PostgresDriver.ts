@@ -196,8 +196,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   /** Sends all of the `writes` right away, and returns their results once they have all finished. */
   private async sendWrites(client: pg.PoolClient, writes: Write[]): Promise<DriverQueryResult[]> {
     const sent = writes.map((write) => this.send(client, write.sql, write.bindings, true));
-    // The other statements may still be running after one fails, so wait for them all. With `transaction: false`, `flush`
-    // releases the connection next, and it shouldn't go back to the pool while it's busy.
+    // The other statements may still be running after one fails, so wait for them all. With `transaction: false`,
+    // `flush` releases the connection next, and it shouldn't go back to the pool while it's busy.
     await Promise.allSettled(sent);
     // Throw the first failure, because it has the actual cause. After a statement fails in a transaction, Postgres
     // rejects the later ones too, saying only that the transaction is aborted.
@@ -272,8 +272,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       // Don't wait for the replies. Postgres runs a connection's statements in order, so `fn` can already send more.
       const begun = Promise.all([
         client.query("BEGIN"),
-        // Nobody reads these statements' rows, so don't parse them. If a parser threw, `em.flush` would fail, but Postgres
-        // wouldn't know, and an early `COMMIT` would still save the writes.
+        // Nobody reads these statements' rows, so don't parse them. If a parser threw, `em.flush` would fail, but
+        // Postgres wouldn't know, and an early `COMMIT` would still save the writes.
         ...beginSqlStatements.map(({ sql, bindings }) =>
           client.query({ text: sql, values: bindings, types: rawTypes }),
         ),
@@ -622,14 +622,41 @@ function warnUnsupportedClientOnce(): void {
 }
 
 /**
- * Encodes arrays in `bindings` as Postgres array literals, i.e. `["a", null]` as `{"a",NULL}`.
+ * Encodes only the arrays in `bindings`. We use this for reads, i.e. finds and loads, and for `executeQuery`.
+ *
+ * This is just an optimization. node-pg encodes the other values when it sends the query.
+ *
+ * `bindings` has one entry per parameter, so creating a new array is cheap. I.e. loading 1,000 authors has one binding,
+ * which is an array of 1,000 ids.
+ */
+function encodeArrays(bindings: readonly unknown[]): unknown[] {
+  return bindings.map((value) => encodeIfArray(value));
+}
+
+/**
+ * Encodes every value in `bindings`. We use this for a flush's writes, and for the `afterBeginSql` statements.
+ *
+ * If a value can't be encoded, this throws before we send anything. node-pg would encode the values itself, but only as
+ * it sends each statement, which is too late to stop an early `COMMIT`. Encoding a value again doesn't change it, so we
+ * can still pass the result to node-pg.
+ *
+ * As with `encodeArrays`, `bindings` is small. I.e. inserting 1,000 authors has one binding per column, not per author.
+ */
+function encodeBindings(bindings: readonly unknown[]): unknown[] {
+  return bindings.map((value) => prepareValue(encodeIfArray(value)));
+}
+
+/**
+ * Encodes an array as a Postgres array literal, i.e. `["a", null]` as `{"a",NULL}`, and returns other values as they
+ * are.
  *
  * Joist's batching sends a lot of arrays. An `INSERT` or `UPDATE` writes many rows by sending one array per column,
  * i.e. `unnest($1::int[], $2::text[])`, and a load sends one array with all of the ids.
  *
- * node-pg can encode these arrays too, but it turns each element into a string, runs two regexes on it to escape `\` and
- * `"`, and then creates another string to add the quotes. We use a simpler algorithm: check that nothing in the array
- * needs escaping, then quote only the strings and join. This takes about half the time for strings, and less for ids.
+ * node-pg can encode these arrays too, but it turns each element into a string, runs two regexes on it to escape `\`
+ * and `"`, and then creates another string to add the quotes. We use a simpler algorithm: check that nothing in the
+ * array needs escaping, then quote only the strings and join. This takes about half the time for strings, and less for
+ * ids.
  *
  * node-pg's encoder has to handle any value, i.e. nested arrays, `Buffer`s, and objects with a `toPostgres` method,
  * so it works on one element at a time. When an array has more than simple values, we let node-pg encode it.
@@ -638,21 +665,6 @@ function warnUnsupportedClientOnce(): void {
  * string, and it sends strings to Postgres as they are. Postgres then parses the text as the parameter's type, i.e.
  * `int[]`.
  */
-function encodeArrays(bindings: readonly unknown[]): unknown[] {
-  return bindings.map((value) => encodeIfArray(value));
-}
-
-/**
- * Encodes `bindings` before we send their statement, so that a value that can't be encoded throws right away.
- *
- * node-pg would do this itself, but only as it sends each statement, which is too late to stop an early `COMMIT`.
- * Encoding a value again doesn't change it, so we can still pass the result to node-pg.
- */
-function encodeBindings(bindings: readonly unknown[]): unknown[] {
-  return bindings.map((value) => prepareValue(encodeIfArray(value)));
-}
-
-/** Returns `value` as a Postgres array literal if it's an array of simple values, and otherwise as it is. */
 function encodeIfArray(value: unknown): unknown {
   return Array.isArray(value) ? (encodeArray(value) ?? value) : value;
 }
@@ -672,7 +684,7 @@ function encodeArray(values: readonly unknown[]): string | undefined {
   }
   // Quote strings, because Postgres reads an unquoted `b,c` as two elements, and an unquoted `NULL` as a null
   const elements = values.map((value) => (value === null ? "NULL" : typeof value === "string" ? `"${value}"` : value));
-  // We tried `+=` in a single loop, but `join` creates less garbage for 10+ elements, and is much faster on Bun. I.e. for
-  // 1,000 numbers, Bun took 6us with `join` and 30us with `+=`. On Node, `+=` was 10-20% faster.
+  // We tried `+=` in a single loop, but `join` creates less garbage for 10+ elements, and is much faster on Bun. I.e.
+  // for 1,000 numbers, Bun took 6us with `join` and 30us with `+=`. On Node, `+=` was 10-20% faster.
   return `{${elements.join(",")}}`;
 }

@@ -36,6 +36,24 @@ describe("ReactiveReference", () => {
     expect(author.favoriteBook.get).toMatchEntity({ title: "b2" });
   });
 
+  it("recalculates a stale reference when em.populate loads the stored entity after the mutation", async () => {
+    // Given an author with a stored favorite book, whose favorite book and books aren't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 3 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And the author gains a higher-rated book before we populate the stored favorite
+    newBook(em, { author, title: "b2", reviews: [{ rating: 5 }] });
+    const loaded = await em.populate(author, "favoriteBook");
+    expect(loaded.favoriteBook.get).toMatchEntity({ title: "b1" });
+    // When we load the author's books and reviews
+    await author.populate({ books: "reviews" });
+    // Then we get the better book
+    expect(loaded.favoriteBook.get).toMatchEntity({ title: "b2" });
+  });
+
   it("reports the initial value as changed", async () => {
     const em = newEntityManager();
     // Given a new author, with at least 1 book

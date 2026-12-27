@@ -231,6 +231,24 @@ describe("ReactiveManyToMany", () => {
     expect(author.bestReviews.get.length).toBe(2);
   });
 
+  it("recalculates stale members when em.populate loads the stored join rows after the mutation", async () => {
+    // Given an author with a stored best review, whose best reviews and books aren't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And the author gains a second five-star review before we populate the stored members
+    newBook(em, { author, reviews: [{ rating: 5 }] });
+    const loaded = await em.populate(author, "bestReviews");
+    expect(loaded.bestReviews.get.length).toBe(1);
+    // When we load the author's books and reviews
+    await author.populate({ books: "reviews" });
+    // Then we get both reviews
+    expect(loaded.bestReviews.get.length).toBe(2);
+  });
+
   describe("persistence", () => {
     it("persists new join table rows on flush", async () => {
       const em = newEntityManager();

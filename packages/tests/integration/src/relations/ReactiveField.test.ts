@@ -567,6 +567,68 @@ describe("ReactiveField", () => {
       await a2.books.load();
       expect(a2.numberOfBooks.get).toBe(2);
     });
+
+    it("recalculates when an upstream reactive field's missing data loads", async () => {
+      // Given an author with a stored public review count, and a review whose comment isn't loaded
+      await insertAuthor({ first_name: "a1", age: 30, graduated: new Date() });
+      await update("authors", { id: 1, numberOfPublicReviews2: 0 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await insertBookReview({ book_id: 1, rating: 0, is_public: true, is_test: false });
+      await insertComment({ parent_book_review_id: 1, text: "great book" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", { books: "reviews" });
+      const review = author.books.get[0].reviews.get[0];
+      // And we raise the review's rating, so the author's count is stale while the review's own fields stay clean
+      review.rating = 5;
+      // And we read the stored count, which checks the review's unloaded reactive fields
+      expect(author.numberOfPublicReviews2.get).toBe(0);
+      // When we load the review's missing comment
+      await review.comment.load();
+      // Then the author counts the public review
+      expect(author.numberOfPublicReviews2.get).toBe(1);
+    });
+
+    it("reports a reactive field as loaded once its dependencies load directly", async () => {
+      // Given an author whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // And we already checked that the book count isn't loaded
+      expect(author.numberOfBooks.isLoaded).toBe(false);
+      // When we load the author's books directly
+      await author.books.load();
+      // Then the book count reports itself as loaded
+      expect(author.numberOfBooks.isLoaded).toBe(true);
+    });
+
+    it("recalculates a dependent field even if onInvalidate reads it while a ReactiveReference loads", async () => {
+      // Given a publisher with a stored list of favorite titles, whose author's favorite book isn't loaded
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await update("authors", { id: 1, favorite_book_id: 1 });
+      await update("publishers", { id: 1, titles_of_favorite_books: "stored" });
+      const em = newEntityManager();
+      const publisher = await em.load(Publisher, "p:1", "authors");
+      const a2 = await em.load(Author, "a:2");
+      const book = await em.load(Book, "b:1");
+      // And we rename the book and rename a2, so a2's numberOfBooks is stale while a1's favoriteBook stays clean
+      book.title = "b2";
+      a2.firstName = "a2-renamed";
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("stored");
+      expect(a2.numberOfBooks.get).toBe(1);
+      Object.defineProperty(a2.transientFields, "numberOfBooksCache", {
+        set: (value) => {
+          if (value === undefined) publisher.titlesOfFavoriteBooks.get;
+        },
+      });
+      // When we populate the author's favorite book, whose target is already in memory
+      await em.populate(publisher.authors.get[0], "favoriteBook");
+      // Then the publisher recalculates with the book's new title
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("b2");
+    });
   });
 
   describe("dirty tracking", () => {

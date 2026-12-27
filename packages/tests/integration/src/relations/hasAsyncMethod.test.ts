@@ -408,4 +408,19 @@ describe("hasAsyncMethod", () => {
     await em.flush();
     expect(await author.numberOfBooksPlus.load(10)).toBe(12);
   });
+
+  it("can be called after we load its dependencies directly", async () => {
+    // Given an author whose books aren't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And we already checked that the reactive async method isn't loaded
+    expect(isLoaded(author, "cachedIdsOfBooks")).toBe(false);
+    // When we load the books directly
+    await author.books.load();
+    // Then the method is loaded and returns the book ids
+    if (!isLoaded(author, "cachedIdsOfBooks")) throw new Error("cachedIdsOfBooks was not loaded");
+    expect(author.cachedIdsOfBooks.call()).toEqual(["b:1"]);
+  });
 });

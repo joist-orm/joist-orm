@@ -107,7 +107,8 @@ export function hasReactiveReference<
  *
  * - If a WIP mutation happens, we invalidate `.isLoaded`, and if we're *no longer loaded*,
  *   we want to keep returning the stale value (as asserted by the tests), but the next
- *   `load` / `populate` should load the graph & recalculate the value.
+ *   `load` should load the graph & recalculate the value. `em.populate` doesn't recalculate; it only
+ *   loads our stored entity (see `loadStored`).
  */
 export class ReactiveReferenceImpl<
   T extends Entity,
@@ -232,6 +233,14 @@ export class ReactiveReferenceImpl<
       this.#isLoaded = this.#state.canReturnValue;
     }
     return this.#isLoaded;
+  }
+
+  /** Whether `.get` can return our stored entity, even if it's stale (see `allowStored` in `isLoaded`). */
+  get hasStoredValue(): boolean {
+    if (!this.#state.canReturnValue || !isFieldSet(this.entity, this.fieldName)) return false;
+    // After a mutation, `isLoaded` enters recalc mode even if we never loaded our stored entity, and `.get` would
+    // return undefined. So check that we have the entity, unless our stored reference is itself undefined.
+    return this.#state.doGet() !== undefined || this.current() === undefined;
   }
 
   resetCache(): void {

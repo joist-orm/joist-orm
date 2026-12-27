@@ -426,6 +426,32 @@ export class Author extends AuthorCodegen {
     "books",
     (a) => `${a.firstName} (${a.numberOfBooks.get})`,
   );
+  // For testing that a property can still read `favoriteBook`'s stored entity after the author gains a book
+  readonly favoriteBookTitle: Property<Author, string | undefined> = hasProperty(
+    "favoriteBook",
+    (a) => a.favoriteBook.get?.title,
+  );
+  // For testing that a property can still read `bestReviews`' stored members after the author gains a book
+  readonly numberOfBestReviews: Property<Author, number> = hasProperty("bestReviews", (a) => a.bestReviews.get.length);
+  // For testing that a `hasOneDerived` can still read `favoriteBook`'s stored entity after the author gains a book
+  readonly favoriteBookCopy: Reference<Author, Book, undefined> = hasOneDerived(
+    "favoriteBook",
+    (a) => a.favoriteBook.get,
+  );
+  // For testing that a `hasManyDerived` can still read `bestReviews`' stored members after the author gains a book
+  readonly bestReviewsCopy: Collection<Author, BookReview> = hasManyDerived("bestReviews", {
+    get: (a) => a.bestReviews.get,
+  });
+  // For testing that a `hasReactiveAsyncMethod` can read the stored `numberOfBooks` without loading `books`
+  readonly numberOfBooksPlus: AsyncMethod<Author, [number], number> = hasReactiveAsyncMethod(
+    "numberOfBooks",
+    (a, n) => a.numberOfBooks.get + n,
+  );
+  // For testing that a property isn't loaded when the author has a book with unloaded reviews
+  readonly numberOfReviews: Property<Author, number> = hasReactiveProperty(
+    { books: "reviews" },
+    (a) => a.books.get.flatMap((b) => b.reviews.get).length,
+  );
   // For testing that cached values recalculate after `em.flush` saves a new book
   readonly unsavedBooks: Property<Author, Book[]> = hasProperty("books", (a) =>
     a.books.get.filter((b) => b.isNewEntity),

@@ -393,4 +393,19 @@ describe("hasAsyncMethod", () => {
     // Then the ids include the book's new id
     expect(await author.cachedIdsOfBooks.load()).toEqual([book.id]);
   });
+
+  it("reads a ReactiveField's stored value until em.flush recalculates it", async () => {
+    // Given an author with a stored number of books, whose books haven't loaded
+    await insertAuthor({ first_name: "a1", number_of_books: 1 });
+    await insertBook({ author_id: 1, title: "b1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // When the author gains a second book
+    newBook(em, { author });
+    // Then a reactive async method can still read the stored number
+    expect(await author.numberOfBooksPlus.load(10)).toBe(11);
+    // And after we flush, it reads the new number
+    await em.flush();
+    expect(await author.numberOfBooksPlus.load(10)).toBe(12);
+  });
 });

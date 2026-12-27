@@ -200,6 +200,11 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     return isFieldSet(this.entity, this.fieldName);
   }
 
+  /** Whether `.get` can return our stored value, even if it's stale (see `allowStored` in `isLoaded`). */
+  get hasStoredValue(): boolean {
+    return this.isSet;
+  }
+
   get isLoaded() {
     // Skip an expensive isLoaded(subgraph) call if no mutations have happened
     if (this.#isLoaded !== undefined) return this.#isLoaded;

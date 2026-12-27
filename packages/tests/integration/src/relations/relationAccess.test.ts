@@ -517,18 +517,17 @@ describe("relationAccess", () => {
   });
 
   describe("hasProperty and hasReactiveProperty", () => {
-    it("checks hidden collection members when reading isLoaded", async () => {
-      // Given a book with a review whose visibility dependencies are unloaded
+    it("is not loaded when a hidden collection member has unloaded dependencies", async () => {
+      // Given an author with a book whose reviews are unloaded
       await insertAuthor({ first_name: "Ann" });
       await insertBook({ title: "First", author_id: 1 });
-      await insertBookReview({ book_id: 1, rating: 5 });
-      // And the caller sees an empty collection because the plugin hides the review
+      // And the caller sees an empty collection because the plugin hides the book
       const em = newEntityManager();
-      em.addPlugin(new HiddenMemberPlugin("br:1"));
-      const book = await em.load(Book, "b:1", "reviews");
-      // When the caller checks whether the book can summarize its reviews
-      const loaded = book.commentParentInfo.isLoaded;
-      // Then Joist checks the hidden review too and sees its missing dependencies
+      em.addPlugin(new HiddenMemberPlugin("b:1"));
+      const author = await em.load(Author, "a:1", "books");
+      // When the caller checks whether the author can count their reviews
+      const loaded = author.numberOfReviews.isLoaded;
+      // Then Joist checks the hidden book too and sees its unloaded reviews
       expect(loaded).toBe(false);
     });
 

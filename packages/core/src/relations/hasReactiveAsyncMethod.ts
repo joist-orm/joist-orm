@@ -82,7 +82,7 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
 
   get isLoaded(): boolean {
     if (this.loaded === undefined) {
-      this.loaded = isLoaded(this.entity, this.loadHint);
+      this.loaded = isLoaded(this.entity, this.loadHint, true);
       getEmInternalApi(this.entity.em).cacheManager.register(this);
     }
     return this.loaded;

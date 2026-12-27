@@ -23,6 +23,14 @@ const notCached = Symbol("notCached");
 export interface Property<T extends Entity, V> {
   // Differentiate from AsyncMethod
   [PropertyT]: T;
+  /**
+   * Whether `.get` can return a value without loading more data.
+   *
+   * A mutation can make this false, if the property now reads entities that we haven't loaded.
+   *
+   * Reading a stale ReactiveField doesn't make this false, because we can still read its stored value. We use that
+   * value when the data to recalculate it isn't loaded, and `em.flush` will eventually recalculate it.
+   */
   isLoaded: boolean;
   load(): Promise<V>;
 }
@@ -133,7 +141,10 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     }
     this.#isCheckingLoaded = true;
     try {
-      const loaded = isLoaded(this.entity, this.loadHint);
+      // A mutation clears `#loaded`, so we check our load hint again. Pass `allowStored` because `loadDependencies`
+      // loads only the stored values of derived fields. I.e. `commentParentInfo` loads the stored `numberOfBooks`,
+      // but not `books`, and we can still return a value after the author gains a book.
+      const loaded = isLoaded(this.entity, this.loadHint, true);
       // Only cache `true`. If a caller loads missing dependencies directly, `CacheManager` does not run
       // and cannot clear a cached `false`.
       if (loaded) this._markLoaded();

@@ -13,7 +13,15 @@ import {
   newSmallPublisherGroup,
   newTag,
 } from "src/entities";
-import { insertAuthor, insertBook, insertBookReview, insertComment, insertPublisher } from "src/entities/inserts";
+import {
+  insertAuthor,
+  insertAuthorToBestReview,
+  insertBook,
+  insertBookReview,
+  insertComment,
+  insertPublisher,
+  update,
+} from "src/entities/inserts";
 import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
 import { newEntityManager } from "src/testEm";
 
@@ -73,20 +81,86 @@ describe("hasReactiveProperty", () => {
     expect(author.numberOfBooks2.isLoaded).toBe(true);
   });
 
-  it("invalidates isLoaded when a collection gains a member with unloaded dependencies", async () => {
-    // Given a review whose visibility dependencies are unloaded
+  it("is no longer loaded after a collection gains a member with unloaded dependencies", async () => {
+    // Given a book whose reviews are unloaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    const em = newEntityManager();
+    const book = await em.load(Book, "1");
+    // And Joist has already checked that a second author can count their reviews
+    const author = newAuthor(em);
+    void author.numberOfReviews.isLoaded;
+    // When the second author gains the book
+    book.author.set(author);
+    // Then the count needs that book's reviews, which are still unloaded
+    expect(author.numberOfReviews.isLoaded).toBe(false);
+  });
+
+  it("reads a ReactiveField's stored value until em.flush recalculates it", async () => {
+    // Given an author with a property that loaded their stored number of books, but not the books
+    await insertAuthor({ first_name: "Ann", number_of_books: 1 });
+    await insertBook({ author_id: 1, title: "First" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1", "commentParentInfo");
+    // When the author gains a second book
+    newBook(em, { author });
+    // Then the property is still loaded
+    expect(author.commentParentInfo.isLoaded).toBe(true);
+    // And it reads the stored number
+    expect(author.commentParentInfo.get).toBe("books=1");
+    // And after we flush, it reads the new number
+    await em.flush();
+    expect(author.commentParentInfo.get).toBe("books=2");
+  });
+
+  it("reads a ReactiveReference's stored entity until em.flush recalculates it", async () => {
+    // Given an author with a property that loaded their stored favorite book, but not their books collection
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1", "favoriteBookTitle");
+    // When the author gains a second book with a better review
+    newBook(em, { author, title: "Second", reviews: [{ rating: 5 }] });
+    // Then the property is still loaded
+    expect(author.favoriteBookTitle.isLoaded).toBe(true);
+    // And it reads the stored favorite
+    expect(author.favoriteBookTitle.get).toBe("First");
+    // And after we flush, it reads the new favorite
+    await em.flush();
+    expect(author.favoriteBookTitle.get).toBe("Second");
+  });
+
+  it("reads a ReactiveManyToMany's stored members until em.flush recalculates them", async () => {
+    // Given an author with a property that loaded their stored best reviews, but not their books
     await insertAuthor({ first_name: "Ann" });
     await insertBook({ author_id: 1, title: "First" });
     await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
     const em = newEntityManager();
-    const review = await em.load(BookReview, "1");
-    // And a second book can report its public review count
-    const book = newBook(em);
-    void book.commentParentInfo.isLoaded;
-    // When the second book gains the review
-    review.book.set(book);
-    // Then the count needs the new review's visibility dependencies
-    expect(book.commentParentInfo.isLoaded).toBe(false);
+    const author = await em.load(Author, "1", "numberOfBestReviews");
+    // When the author gains a second book with another five-star review
+    newBook(em, { author, reviews: [{ rating: 5 }] });
+    // Then the property is still loaded
+    expect(author.numberOfBestReviews.isLoaded).toBe(true);
+    // And it reads the stored reviews
+    expect(author.numberOfBestReviews.get).toBe(1);
+    // And after we flush, it reads both reviews
+    await em.flush();
+    expect(author.numberOfBestReviews.get).toBe(2);
+  });
+
+  it("is not loaded after a mutation when a ReactiveReference's stored entity is unloaded", async () => {
+    // Given an author whose favorite book hasn't loaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "First" });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1");
+    // When the author gains a second book, which might change their favorite
+    newBook(em, { author });
+    // Then a property that reads the favorite book isn't loaded
+    expect(author.favoriteBookTitle.isLoaded).toBe(false);
   });
 
   it("loads nested dependencies again after a reference changes", async () => {

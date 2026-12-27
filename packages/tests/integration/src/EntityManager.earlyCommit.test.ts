@@ -3,9 +3,10 @@ import { Author, Child, SmallPublisher, newAuthorStat } from "src/entities";
 import { insertAuthor, insertChild, insertPublisher, select, update } from "src/entities/inserts";
 import { knex, newEntityManager } from "src/testEm";
 
-// `Child` and `AuthorStat` have no hooks, commit rules, or reactive fields, so `em.flush` sends the `COMMIT` together with
-// its writes. Some of the tests give it a reason to wait.
 describe("EntityManager.earlyCommit", () => {
+  // Most of these tests use `Child` or `AuthorStat`, because they have no hooks, commit rules, or reactive fields.
+  // Without those, `em.flush` doesn't wait for the writes before it sends the `COMMIT`.
+
   it("saves none of a flush's changes when one row has an optimistic lock collision", async () => {
     // Given two children that we've renamed
     await insertChild({ name: "c1" });

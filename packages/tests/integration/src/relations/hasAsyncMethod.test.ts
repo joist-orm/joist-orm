@@ -394,6 +394,21 @@ describe("hasAsyncMethod", () => {
     expect(await author.cachedIdsOfBooks.load()).toEqual([book.id]);
   });
 
+  it("can be called after we load its dependencies directly", async () => {
+    // Given an author whose books aren't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And we already checked that we can't call a method that reads the books
+    expect(isLoaded(author, "cachedIdsOfBooks")).toBe(false);
+    // When we load the books without loading the method
+    await author.books.load();
+    // Then we can call the method
+    if (!isLoaded(author, "cachedIdsOfBooks")) throw new Error("cachedIdsOfBooks was not loaded");
+    expect(author.cachedIdsOfBooks.call()).toEqual(["b:1"]);
+  });
+
   it("reads a ReactiveField's stored value until em.flush recalculates it", async () => {
     // Given an author with a stored number of books, whose books haven't loaded
     await insertAuthor({ first_name: "a1", number_of_books: 1 });

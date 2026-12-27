@@ -113,8 +113,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   async loadStored(opts?: { withDeleted?: boolean }): Promise<ReadonlyArray<U>> {
     ensureNotDeleted(this.entity, "pending");
     if (this.entity.isNewEntity) return this.recalc(opts);
-    if (this.isLoaded) return this.#doGet(opts?.withDeleted === true);
-    await (this.#loadPromise ??= this.#loadFromJoinTable()
+    if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
+    await (this.#loadPromise ??= this._loadFromJoinTable()
       .then((loaded) => {
         this.#loadedMode = "ref";
         this.#isLoaded = true;
@@ -125,7 +125,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       .finally(() => {
         this.#loadPromise = undefined;
       }));
-    return this.#doGet(opts?.withDeleted === true);
+    return this._doGet(opts?.withDeleted === true);
   }
 
   /**
@@ -137,13 +137,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     ensureNotDeleted(this.entity, "pending");
     // If our load hint and join rows are already loaded, i.e. from an earlier recalc this flush, skip another populate
     if (!opts?.forceReload && this.isLoaded && this.#loadedMode === "full") {
-      return this.#doGet(opts?.withDeleted === true);
+      return this._doGet(opts?.withDeleted === true);
     }
     const { em } = this.entity;
     // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our join rows
     await (this.#recalcPromise ??= Promise.all([
       em.populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload }),
-      !this.#isJoinTableLoaded || opts?.forceReload ? this.#loadFromJoinTable() : undefined,
+      !this.#isJoinTableLoaded || opts?.forceReload ? this._loadFromJoinTable() : undefined,
     ])
       .then(() => {
         this.#loadedMode = "full";
@@ -156,7 +156,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
         this.#recalcPromise = undefined;
       }));
     // Concurrent callers share the recalculation, but each can request a different `withDeleted` value.
-    return this.#doGet(opts?.withDeleted === true);
+    return this._doGet(opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
@@ -190,9 +190,9 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    * This takes a `withDeleted` boolean instead of an opts object because V8 doesn't inline
    * this method, so an opts object would be allocated on every `.get`.
    */
-  #doGet(withDeleted: boolean): U[] {
+  private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.#isCached) this.#calculate();
+    if (!this.#isCached) this._calculate();
     // TODO #2239: Should `.get` throw when the hint is incomplete and we have no prior result?
     // I.e. if we add an existing book to a new author without loading its reviews, `bestReviews.get`
     // returns `[]` even if the book has a five-star review.
@@ -204,7 +204,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    *
    * Otherwise, keep the stored members until we can calculate the full result.
    */
-  #calculate(): void {
+  private _calculate(): void {
     const { fn } = this;
     // Checking isLoaded also sets the mode when a mutation invalidates the hint.
     if (this.isLoaded && this.#loadedMode === "full") {
@@ -224,14 +224,14 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
           // The callback can return a frozen collection. Copy it only when we need to append a member.
           if (newValue === members) newValue = [...members];
           newValue.push(entity);
-          // Add the member to newSet so we skip later copies and #syncJoinTableRows doesn't queue its removal.
+          // Add the member to newSet so we skip later copies and _syncJoinTableRows doesn't queue its removal.
           newSet.add(entity);
         }
       }
       // Validation rules can read this collection after Joist has decided which changes to flush.
       // Skip join-row changes during validation because Joist can't flush them in this pass.
       if (!getEmInternalApi(this.entity.em).isValidating) {
-        this.#syncJoinTableRows(newSet);
+        this._syncJoinTableRows(newSet);
       }
       this.#loaded = newValue;
     } else if (!this.#loadedMode) {
@@ -244,11 +244,11 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   get getWithDeleted(): U[] {
-    return this.#doGet(true);
+    return this._doGet(true);
   }
 
   get get(): U[] {
-    return this.#doGet(false);
+    return this._doGet(false);
   }
 
   /** Returns the stored membership without deriving or queuing join-row changes. */
@@ -272,7 +272,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   maybeCascadeDelete(): void {
-    if (this.#isCascadeDelete) {
+    if (this._isCascadeDelete) {
       const jr = getEmInternalApi(this.entity.em).joinRows(this);
       (jr.getOthers(this.columnName, this.entity) as U[]).forEach((e) => this.entity.em.delete(e));
     }
@@ -280,7 +280,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   async cleanupOnEntityDeleted(): Promise<void> {
     // Required relations may already be detached, so remove stored/pending rows without deriving.
-    if (!this.#isJoinTableLoaded) await this.#loadFromJoinTable();
+    if (!this.#isJoinTableLoaded) await this._loadFromJoinTable();
     const jr = getEmInternalApi(this.entity.em).joinRows(this);
     const existing = jr.getOthers(this.columnName, this.entity) as U[];
     for (const entity of existing) jr.addRemove(this, this.entity, entity);
@@ -369,12 +369,12 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return `ReactiveManyToMany(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
   }
 
-  get #isCascadeDelete(): boolean {
+  private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.#field.fieldName);
   }
 
   /** Loads the previous membership so recalculation and deletion can remove its join rows. */
-  async #loadFromJoinTable(): Promise<U[]> {
+  private async _loadFromJoinTable(): Promise<U[]> {
     const { em } = this.entity;
     if (!this.entity.isNewEntity) {
       // Use the existing m2m loader by creating a compatible collection-like object
@@ -385,7 +385,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   // This is like calling `setField` but for a m2m relation...
-  #syncJoinTableRows(newSet: ReadonlySet<U>): void {
+  private _syncJoinTableRows(newSet: ReadonlySet<U>): void {
     const jr = getEmInternalApi(this.entity.em).joinRows(this);
     const oldSet = new Set(jr.getOthers(this.columnName, this.entity) as U[]);
     // Find entities to add (in new but not in old)

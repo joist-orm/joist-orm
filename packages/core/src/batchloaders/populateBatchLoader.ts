@@ -89,7 +89,7 @@ export function populateBatchLoader(
           addTablePerClassJoinsAndClassTag(query, meta, alias, false);
           const hydrator = preloader.addPreloading(meta, layerNode, query);
           if (hydrator) {
-            const rows = await em["executeFind"](meta, populateOperation, query, {});
+            const rows = await api.executeFind(meta, populateOperation, query, {});
             const entitiesById = indexBy(entities, (e) => getDbId(e)!);
             const entitiesInOrder = rows.map((row) => entitiesById.get(row["id"] as DbId));
             hydrator(rows, entitiesInOrder);

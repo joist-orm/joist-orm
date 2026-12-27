@@ -138,20 +138,20 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   get get(): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (this.#getSorted !== undefined) return this.#getSorted;
-    this.#getSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: false })) as U[];
-    this.#registerCache();
+    this.#getSorted = Object.freeze(this._filterDeleted(this.#state.doGet(), { withDeleted: false })) as U[];
+    this._registerCache();
     return this.#getSorted;
   }
 
   get getWithDeleted(): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (this.#allSorted !== undefined) return this.#allSorted;
-    this.#allSorted = Object.freeze(this.filterDeleted(this.#state.doGet(), { withDeleted: true })) as U[];
-    this.#registerCache();
+    this.#allSorted = Object.freeze(this._filterDeleted(this.#state.doGet(), { withDeleted: true })) as U[];
+    this._registerCache();
     return this.#allSorted;
   }
 
-  #registerCache(): void {
+  private _registerCache(): void {
     const { cacheManager } = getEmInternalApi(this.entity.em);
     // Collections with a sync-derived or custom `orderBy` have no slot and fall back to any-write invalidation.
     if (this.cacheSlot !== undefined) cacheManager.register(this);
@@ -190,12 +190,12 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** @internal */
   percolateAdd(other: U): void {
-    this.getOtherRelation(other).set(this.entity);
+    this._getOtherRelation(other).set(this.entity);
   }
 
   /** @internal */
   percolateRemove(other: U): void {
-    this.getOtherRelation(other).set(undefined);
+    this._getOtherRelation(other).set(undefined);
   }
 
   /** @internal */
@@ -215,7 +215,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   maybeCascadeDelete(): void {
-    if (this.isCascadeDelete) {
+    if (this._isCascadeDelete) {
       this.current({ withDeleted: true }).forEach((e) => this.entity.em.delete(e));
     }
   }
@@ -223,11 +223,11 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   // We already unhooked all children in our addedBeforeLoaded list; now load the full list if necessary.
   async cleanupOnEntityDeleted(): Promise<void> {
     // if we are going to delete this relation as well, then we don't need to clean it up
-    if (this.isCascadeDelete) return;
+    if (this._isCascadeDelete) return;
     const current = await this.load({ withDeleted: true });
     const otherField = this.otherMeta.allFields[this.otherFieldName];
     current.forEach((other) => {
-      const m2o = this.getOtherRelation(other);
+      const m2o = this._getOtherRelation(other);
       if (sameEntityForField(otherField, m2o.current({ withDeleted: true }), this.entity)) {
         m2o.set(undefined);
       }
@@ -250,7 +250,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   current(opts?: { withDeleted?: boolean }): U[] {
-    return this.filterDeleted(this.#state.current(), opts);
+    return this._filterDeleted(this.#state.current(), opts);
   }
 
   public get meta(): EntityMetadata {
@@ -275,7 +275,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   /** Removes pending-hard-delete or soft-deleted entities, unless explicitly asked for. */
-  private filterDeleted(entities: readonly U[], opts?: { withDeleted?: boolean }): U[] {
+  private _filterDeleted(entities: readonly U[], opts?: { withDeleted?: boolean }): U[] {
     // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
     const includeSoftDeleted = this.#field.softDeletes === "include";
     // Always copy, because we sort `list` and callers freeze it, and `entities` may be the collection's own state
@@ -302,11 +302,11 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
-  private getOtherRelation(other: U): ManyToOneReferenceImpl<U, T, any> {
+  private _getOtherRelation(other: U): ManyToOneReferenceImpl<U, T, any> {
     return (other as U)[this.otherFieldName] as any;
   }
 
-  private get isCascadeDelete(): boolean {
+  private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
   }
 
@@ -366,11 +366,11 @@ class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneT
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
     const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return this._filter(value ? [value] : [])[0];
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return this._filter([other]).length > 0 && super.includes(other);
   }
 
   override set(values: readonly U[]): void {
@@ -378,7 +378,7 @@ class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneT
   }
 
   /** Projects public results without changing the collection's complete state. */
-  private filter(values: readonly U[]): U[] {
+  private _filter(values: readonly U[]): U[] {
     return filterVisible(this.entity, this.fieldName, values);
   }
 }
@@ -562,7 +562,7 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
     // We percolate on normal set() calls to immediately update the other side's m2o references.
     // We skip percolation on import() because those entities already have correct references
     // in the cloned EntityManager.
-    if (!skipPercolate) this.#percolate();
+    if (!skipPercolate) this._percolate();
     getEmInternalApi(o2m.entity.em).pendingLoads.add(o2m);
   }
 
@@ -583,7 +583,7 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
 
   set(values: readonly U[]): O2MState<T, U> {
     this.#pendingValues = new Set(values);
-    this.#percolate();
+    this._percolate();
     return this;
   }
 
@@ -643,7 +643,7 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
 
   resetAddedRemoved(): void {}
 
-  #percolate(): void {
+  private _percolate(): void {
     const o2m = this.#o2m;
     // All new values, we immediately tell them we're their new parent
     for (const other of this.#pendingValues) {
@@ -667,7 +667,7 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
 class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, U> {
   readonly isLoaded = true;
   #o2m: OneToManyCollection<T, U>;
-  // The loader's array until the first change, when `#mutableLoaded` copies it into a `Set`. Most collections are only
+  // The loader's array until the first change, when `_mutableLoaded` copies it into a `Set`. Most collections are only
   // read, and never need the `Set`. We can't change the array in place, because the preload cache may also hold it.
   #loaded: readonly U[] | Set<U>;
   // Undefined until there are unflushed adds or removes
@@ -688,7 +688,7 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
   }
 
   /** Returns our own `Set` of the loaded entities, for callers that will change it. */
-  #mutableLoaded(): Set<U> {
+  private _mutableLoaded(): Set<U> {
     const loaded = this.#loaded;
     return loaded instanceof Set ? loaded : (this.#loaded = new Set(loaded));
   }
@@ -696,7 +696,7 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
   add(other: U): O2MState<T, U> {
     (this.#added ??= new Set()).add(other);
     this.#removed?.delete(other);
-    this.#mutableLoaded().add(other);
+    this._mutableLoaded().add(other);
     return this;
   }
 
@@ -707,7 +707,7 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
   removeIfLoaded(other: U): O2MState<T, U> {
     this.#added?.delete(other);
     (this.#removed ??= new Set()).add(other);
-    this.#mutableLoaded().delete(other);
+    this._mutableLoaded().delete(other);
     return this;
   }
 
@@ -752,8 +752,8 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     // On forceReload, use the latest rows, but keep unflushed adds and removes. I.e. if the user removed `b1` but hasn't
     // flushed, the database still returns `b1`.
     this.#loaded = dbEntities;
-    this.#added?.forEach((e) => this.#mutableLoaded().add(e));
-    this.#removed?.forEach((e) => this.#mutableLoaded().delete(e));
+    this.#added?.forEach((e) => this._mutableLoaded().add(e));
+    this.#removed?.forEach((e) => this._mutableLoaded().delete(e));
     return this;
   }
 

@@ -98,12 +98,12 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     }
   }
 
-  private get currentComponent(): PolymorphicFieldComponent | N {
+  private get _currentComponent(): PolymorphicFieldComponent | N {
     const cstr = maybeGetConstructorFromReference(this.current());
     return this.field.components.find((c) => c.otherMetadata().cstr === cstr) as any;
   }
 
-  private get isCascadeDelete(): boolean {
+  private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
   }
 
@@ -118,7 +118,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
           : ((await getEmInternalApi(this.entity.em).load(getConstructorFromTaggedId(current), current)) as U);
     }
     this._isLoaded = true;
-    return this.filterDeleted(this.loaded!, opts);
+    return this._filterDeleted(this.loaded!, opts);
   }
 
   set(other: U | N): void {
@@ -155,7 +155,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this._isLoaded = true;
   }
 
-  private unload(): void {
+  unload(): void {
     this.loaded = undefined;
     this._isLoaded = false;
   }
@@ -165,12 +165,12 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this._isLoaded = true;
   }
 
-  private doGet(opts?: { withDeleted?: boolean }): U | N {
+  private _doGet(opts?: { withDeleted?: boolean }): U | N {
     ensureNotDeleted(this.entity, "pending");
     // This should only be callable in the type system if we've already resolved this to an instance,
     // but, just in case we somehow got here in an unloaded state, check to see if we're already in the UoW
     if (!this._isLoaded) {
-      const existing = this.maybeFindExisting();
+      const existing = this._maybeFindExisting();
       if (existing === undefined) {
         throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
       }
@@ -178,15 +178,15 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
       this._isLoaded = true;
     }
 
-    return this.filterDeleted(this.loaded!, opts);
+    return this._filterDeleted(this.loaded!, opts);
   }
 
   get getWithDeleted(): U | N {
-    return this.doGet({ withDeleted: true });
+    return this._doGet({ withDeleted: true });
   }
 
   get get(): U | N {
-    return this.doGet({ withDeleted: false });
+    return this._doGet({ withDeleted: false });
   }
 
   get id(): IdOf<U> {
@@ -222,7 +222,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   }
 
   maybeCascadeDelete(): void {
-    if (this.isCascadeDelete) {
+    if (this._isCascadeDelete) {
       const current = this.current({ withDeleted: true });
       if (current !== undefined && typeof current !== "string") {
         this.entity.em.delete(current as U);
@@ -232,10 +232,10 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
 
   async cleanupOnEntityDeleted(): Promise<void> {
     // if we are going to delete this relation as well, then we don't need to clean it up
-    if (this.isCascadeDelete) return;
+    if (this._isCascadeDelete) return;
     const current = await this.load({ withDeleted: true });
     if (current !== undefined) {
-      const o2m = this.getOtherRelation(current);
+      const o2m = this._getOtherRelation(current);
       if (o2m instanceof OneToManyCollection) {
         o2m.remove(this.entity, { requireLoaded: false });
       } else {
@@ -267,7 +267,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     }
 
     // we may not be loaded yet, but our previous entity might already be in the UoW
-    const previousLoaded = this.loaded ?? this.maybeFindExisting();
+    const previousLoaded = this.loaded ?? this._maybeFindExisting();
 
     ensureNotDeleted(this.entity, "pending");
 
@@ -300,7 +300,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
 
     // If had an existing value, remove us from its collection
     if (previousLoaded) {
-      const prevRelation = this.getOtherRelation(previousLoaded);
+      const prevRelation = this._getOtherRelation(previousLoaded);
       if (prevRelation instanceof OneToManyCollection) {
         prevRelation.removeIfLoaded(this.entity);
       } else {
@@ -308,7 +308,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
       }
     }
     if (other !== undefined && isEntity(other)) {
-      const newRelation = this.getOtherRelation(other);
+      const newRelation = this._getOtherRelation(other);
       if (newRelation instanceof OneToManyCollection) {
         newRelation.add(this.entity);
       } else {
@@ -321,7 +321,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   current(opts?: { withDeleted?: boolean }): U | TaggedId | N {
     const current = getFieldByMetadata(this.entity, this.field);
     if (current !== undefined && isEntity(current)) {
-      return this.filterDeleted(current as U, opts);
+      return this._filterDeleted(current as U, opts);
     }
     return current;
   }
@@ -329,22 +329,22 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   public toString(): string {
     return `PolymorphicReference(entity: ${this.entity}, fieldName: ${
       this.fieldName
-    }, otherType: ${this.currentComponent?.otherMetadata().type}, otherFieldName: ${
-      this.currentComponent?.otherFieldName
+    }, otherType: ${this._currentComponent?.otherMetadata().type}, otherFieldName: ${
+      this._currentComponent?.otherFieldName
     }, id: ${this.id})`;
   }
 
-  private filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
+  private _filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
     return opts?.withDeleted === true || entity === undefined || !entity.isDeletedEntity ? entity : (undefined as N);
   }
 
   /** Returns the other relation that points back at us, i.e. we're `comment.parent_book_id` and this is `Book.comments`. */
-  private getOtherRelation(other: U): OneToManyCollection<U, T> | OneToOneReference<U, T> {
+  private _getOtherRelation(other: U): OneToManyCollection<U, T> | OneToOneReference<U, T> {
     const component = this.field.components.find((c) => other instanceof c.otherMetadata().cstr) as any;
     return (other as U)[component?.otherFieldName as keyof U] as any;
   }
 
-  private maybeFindExisting(): U | undefined {
+  private _maybeFindExisting(): U | undefined {
     return this.idTaggedMaybe !== undefined ? getEmInternalApi(this.entity.em).getEntity<U>(this.idTagged) : undefined;
   }
 
@@ -360,19 +360,19 @@ class PluginPolymorphicReference<
   N extends never | undefined,
 > extends PolymorphicReferenceImpl<T, U, N> {
   override get get(): U | N {
-    return this.check(super.get);
+    return this._check(super.get);
   }
 
   override get getWithDeleted(): U | N {
-    return this.check(super.getWithDeleted);
+    return this._check(super.getWithDeleted);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
-    return this.check(await super.load(opts));
+    return this._check(await super.load(opts));
   }
 
   /** Checks visibility when returning the target entity. */
-  private check<V extends Entity | undefined>(value: V): V {
+  private _check<V extends Entity | undefined>(value: V): V {
     return checkVisibleReference(this.entity, this.fieldName, value);
   }
 }

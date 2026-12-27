@@ -112,15 +112,15 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload });
     // Clear `#value` in case `.get` cached a result while `populate` ran, so the next read uses fresh data.
     this.#value = notCached;
-    this.#markLoaded();
+    this._markLoaded();
   }
 
   get get(): V {
     if (this.#value !== notCached) return this.#value;
     const value = this.#fn(this.entity as Loaded<T, H>);
-    // A caller can read `.get` directly before `#markLoaded` registers this property in `CacheManager`.
+    // A caller can read `.get` directly before `_markLoaded` registers this property in `CacheManager`.
     // Register it now so `CacheManager` clears `#value` when entity data changes. When `#loaded` is true,
-    // `#markLoaded` already registered it.
+    // `_markLoaded` already registered it.
     if (!this.#loaded) this.registerCache();
     this.#value = value;
     return value;
@@ -136,7 +136,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
       const loaded = isLoaded(this.entity, this.loadHint);
       // Only cache `true`. If a caller loads missing dependencies directly, `CacheManager` does not run
       // and cannot clear a cached `false`.
-      if (loaded) this.#markLoaded();
+      if (loaded) this._markLoaded();
       return loaded;
     } finally {
       this.#isCheckingLoaded = false;
@@ -157,7 +157,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   }
 
   /** Remembers that the property's dependencies are ready. */
-  #markLoaded(): void {
+  private _markLoaded(): void {
     this.#loaded = true;
     this.registerCache();
   }

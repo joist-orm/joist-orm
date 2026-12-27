@@ -103,7 +103,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       }
       this.preload();
     }
-    return this.#doGet(opts.withDeleted === true);
+    return this._doGet(opts.withDeleted === true);
   }
 
   async find(id: IdOf<U>): Promise<U | undefined> {
@@ -183,15 +183,15 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   get get(): U[] {
-    return this.#doGet(false);
+    return this._doGet(false);
   }
 
   get getWithDeleted(): U[] {
-    return this.#doGet(true);
+    return this._doGet(true);
   }
 
   /** Cache membership before plugins apply the current caller's visibility rules. */
-  #doGet(withDeleted: boolean): U[] {
+  private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
     if (cached) return cached;
@@ -203,13 +203,13 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       this.#getWithDeleted = Object.freeze([...entities]) as U[];
       return this.#getWithDeleted;
     }
-    this.#get = Object.freeze(this.#filterDeleted(entities)) as U[];
+    this.#get = Object.freeze(this._filterDeleted(entities)) as U[];
     return this.#get;
   }
 
   /** Excludes deleted members according to the collection's soft-delete settings. */
-  #filterDeleted(entities: U[]): U[] {
-    // Keep the filter's closure out of #doGet so V8 doesn't allocate a context on cache hits.
+  private _filterDeleted(entities: U[]): U[] {
+    // Keep the filter's closure out of _doGet so V8 doesn't allocate a context on cache hits.
     // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
     const includeSoftDeleted = this.#field.softDeletes === "include";
     return entities.filter((e) => !e.isDeletedEntity && (includeSoftDeleted || !isSoftDeleted(e)));
@@ -238,7 +238,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   maybeCascadeDelete() {
-    if (this.#isCascadeDelete) {
+    if (this._isCascadeDelete) {
       // Cascading can change membership during iteration, even before the collection is loaded.
       const members = this.#getWithDeleted ?? [...this.#state.current()];
       members.forEach((e) => this.entity.em.delete(e));
@@ -246,7 +246,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
-    if (this.#isCascadeDelete) return;
+    if (this._isCascadeDelete) return;
     const entities = await this.load({ withDeleted: true });
     entities.forEach((other) => {
       const m2m = other[this.otherFieldName] as any as ManyToManyCollection<U, T>;
@@ -294,7 +294,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return this.#field.hasJoinTableId;
   }
 
-  get #isCascadeDelete(): boolean {
+  private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
   }
 
@@ -348,11 +348,11 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
     const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return this._filter(value ? [value] : [])[0];
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return this._filter([other]).length > 0 && super.includes(other);
   }
 
   override set(values: readonly U[]): void {
@@ -370,7 +370,7 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
   }
 
   /** Projects public results without changing stored membership. */
-  private filter(values: readonly U[]): U[] {
+  private _filter(values: readonly U[]): U[] {
     return filterVisible(this.entity, this.fieldName, values);
   }
 }

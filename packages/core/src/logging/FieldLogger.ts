@@ -35,14 +35,14 @@ export class FieldLogger {
   }
 
   logCreate(entity: Entity): void {
-    const log = this.shouldLog(entity, "constructor");
+    const log = this.#shouldLog(entity, "constructor");
     if (!log) return;
-    this.log(green.bold(`${entity.toTaggedString()}`) + " " + yellow(`created`), gray(`at ${getFuzzyCallerName()}`));
+    this.#log(green.bold(`${entity.toTaggedString()}`) + " " + yellow(`created`), gray(`at ${getFuzzyCallerName()}`));
     if (log === "breakpoint") debugger;
   }
 
   logSet(entity: Entity, fieldName: string, value: unknown): void {
-    const log = this.shouldLog(entity, fieldName);
+    const log = this.#shouldLog(entity, fieldName);
     if (!log) return;
     // Joist stores PK and m2o values as `DbId`s, so format them as tagged strings for readable logs.
     let displayValue = value;
@@ -52,8 +52,8 @@ export class FieldLogger {
       if (field?.kind === "primaryKey") displayValue = keyToTaggedId(meta, value as string | number);
       else if (field?.kind === "m2o") displayValue = keyToTaggedId(field.otherMetadata(), value as string | number);
     }
-    const color = this.getColor(displayValue);
-    this.log(
+    const color = this.#getColor(displayValue);
+    this.#log(
       green.bold(`${entity.toTaggedString()}`) + yellow(`.${fieldName}`),
       gray(`=`),
       color(`${displayValue}`),
@@ -64,11 +64,11 @@ export class FieldLogger {
     if (log === "breakpoint") debugger;
   }
 
-  private log(...line: string[]): void {
+  #log(...line: string[]): void {
     this.#writeFn(`${line.join(" ")}`);
   }
 
-  private shouldLog(entity: Entity, fieldName: string): boolean | "breakpoint" {
+  #shouldLog(entity: Entity, fieldName: string): boolean | "breakpoint" {
     if (this.#watching.length === 0) return true;
     for (const { entity: entityName, fieldNames, breakpoint } of this.#watching) {
       if (entity.constructor.name === entityName && (fieldNames === undefined || fieldNames.includes(fieldName))) {
@@ -79,7 +79,7 @@ export class FieldLogger {
   }
 
   // Do some `typeof` -> color
-  private getColor(value: unknown): typeof red {
+  #getColor(value: unknown): typeof red {
     return typeof value === "boolean"
       ? red // boolean => red
       : isEntity(value)

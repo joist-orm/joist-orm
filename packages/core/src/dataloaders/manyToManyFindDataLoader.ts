@@ -1,6 +1,6 @@
 import type DataLoader from "dataloader";
 import type { Entity } from "src/Entity.ts";
-import type { EntityManager } from "src/EntityManager.ts";
+import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type DbId } from "src/keys.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import type { ManyToManyCollection } from "src/relations/ManyToManyCollection.ts";
@@ -79,7 +79,7 @@ async function load<T extends Entity, U extends Entity>(
         ],
   };
 
-  const rows = await em["executeFind"](collection.otherMeta, manyToManyFindOperation, query, {});
+  const rows = await getEmInternalApi(em).executeFind(collection.otherMeta, manyToManyFindOperation, query, {});
 
   const column1 = collection.columnName;
   const column2 = collection.otherColumnName;

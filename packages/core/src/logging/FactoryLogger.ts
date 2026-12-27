@@ -25,43 +25,43 @@ export class FactoryLogger {
     if (this.skipNextLogCreating) {
       this.skipNextLogCreating = false;
     } else {
-      this.write("Creating", green.bold(`new ${cstr.name}`), gray(`at ${getFuzzyCallerName(true)}`));
+      this.#write("Creating", green.bold(`new ${cstr.name}`), gray(`at ${getFuzzyCallerName(true)}`));
     }
   }
 
   logAddToUseMap(e: Entity, source: UseMapSource): void {
     if (source === "sameBranch" || source === "diffBranch") {
-      this.write(`${gray(`created`)} ${e.toString()} ${gray("added to scope")}`);
+      this.#write(`${gray(`created`)} ${e.toString()} ${gray("added to scope")}`);
     } else {
-      this.write(`${gray(`...adding`)} ${e.toString()} ${gray("opt to scope")}`);
+      this.#write(`${gray(`...adding`)} ${e.toString()} ${gray("opt to scope")}`);
     }
   }
 
   logCreated(e: Entity): void {
     // This matches the `logAddToUseMap` but for entities not going into scope
-    this.write(`${gray(`created`)} ${e.toString()}`);
+    this.#write(`${gray(`created`)} ${e.toString()}`);
   }
 
   logFoundExisting(e: Entity): void {
     // Make this yellow because it reverses the "new Entity" we thought we were going to do
-    this.write(`${yellow(`using existing`)} ${e.toString()}`);
+    this.#write(`${yellow(`using existing`)} ${e.toString()}`);
   }
 
   logFoundOpt(fieldName: string, e: Entity): void {
-    this.write(`${gray(`${fieldName} =`)} ${e.toString()} ${gray("from opt")}`);
+    this.#write(`${gray(`${fieldName} =`)} ${e.toString()} ${gray("from opt")}`);
   }
 
   logNotFoundAndCreating(fieldName: string, meta: EntityMetadata): void {
-    this.write(`${gray(`${fieldName} =`)} creating ${green.bold(`new ${meta.type}`)}`);
+    this.#write(`${gray(`${fieldName} =`)} creating ${green.bold(`new ${meta.type}`)}`);
     this.skipNextLogCreating = true;
   }
 
   logFoundInUseMap(fieldName: string, e: Entity): void {
-    this.write(`${gray(`${fieldName} =`)} ${e.toString()} ${gray("from scope")}`);
+    this.#write(`${gray(`${fieldName} =`)} ${e.toString()} ${gray("from scope")}`);
   }
 
   logFoundSingleEntity(fieldName: string, e: Entity): void {
-    this.write(`${gray(`${fieldName} =`)} ${e.toString()} ${gray("from em")}`);
+    this.#write(`${gray(`${fieldName} =`)} ${e.toString()} ${gray("from em")}`);
   }
 
   indent() {
@@ -72,11 +72,11 @@ export class FactoryLogger {
     this.level--;
   }
 
-  private write(...line: string[]): void {
-    this.writeFn(this.prefix() + line.join(" ") + "\n");
+  #write(...line: string[]): void {
+    this.writeFn(this.#prefix() + line.join(" ") + "\n");
   }
 
-  private prefix() {
+  #prefix() {
     return "  ".repeat(this.level);
   }
 }

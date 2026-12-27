@@ -55,8 +55,9 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
 
     addTablePerClassJoinsAndClassTag(query, meta, alias, true);
 
-    const rowData = await em["executeFindRowData"](meta, oneToManyLoadOperation, query, {});
-    const children = em["hydrateAndFinalize"](meta.cstr, rowData);
+    const api = getEmInternalApi(em);
+    const rowData = await api.executeFindRowData(meta, oneToManyLoadOperation, query, {});
+    const children = api.hydrateAndFinalize(meta.cstr, rowData);
 
     const isPoly = other.kind === "poly";
     // Use indexes, because `for...of` allocates an object per child until V8 optimizes this function
@@ -68,7 +69,6 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
       if (ownerDbId !== undefined) childrenByOwnerId.get(ownerDbId)?.push(child);
     }
 
-    const api = getEmInternalApi(em);
     for (let i = 0; i < parents.length; i++) {
       api.setPreloadedRelation(parents[i], fieldName, childrenByOwnerId.get(keys[i])!);
     }

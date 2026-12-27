@@ -70,14 +70,15 @@ export function findDataLoader<T extends Entity>(
         const { prepared, bindings } = entries[0];
         const { findSettings } = prepared;
         const query = cloneQueryWithBindings(prepared.query, bindings);
+        const api = getEmInternalApi(em);
 
         // Don't bother with the CTE if there's only 1 query (or each query has exactly the same filter values)
         if (entries.length === 1) {
           // Maybe add preload joins
-          const { preloader } = getEmInternalApi(em);
+          const { preloader } = api;
           const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
-          const rowData = await em["executePreparedFindRowData"](meta, findOperation, query, findSettings, undefined);
-          const entities = em["hydrateAndFinalize"](type, rowData, {
+          const rowData = await api.executePreparedFindRowData(meta, findOperation, query, findSettings, undefined);
+          const entities = api.hydrateAndFinalize(type, rowData, {
             sidecars: (entities) => preloadHydrator?.(rowData, entities),
           });
           return [filterDeletedEntities(em, entities)];
@@ -93,7 +94,7 @@ export function findDataLoader<T extends Entity>(
         // GROUP BY a.id
 
         // Build the list of 'arg1', 'arg2', ... strings
-        const { preloader } = getEmInternalApi(em);
+        const { preloader } = api;
         const preloadJoins = preloader && hint && preloader.getPreloadJoins(meta, buildHintTree(hint), query);
 
         // Without preload joins, we can use buildCandidateBatchQuery with computeConstantBindings.
@@ -136,7 +137,7 @@ export function findDataLoader<T extends Entity>(
           }
         }
 
-        const rowData = await em["executePreparedFindRowData"](
+        const rowData = await api.executePreparedFindRowData(
           meta,
           findOperation,
           batchedQuery,
@@ -146,7 +147,7 @@ export function findDataLoader<T extends Entity>(
 
         // Make an empty array for each batched query, per the dataloader contract
         const results = entries.map(() => [] as T[]);
-        em["hydrateAndFinalize"](type, rowData, {
+        api.hydrateAndFinalize(type, rowData, {
           sidecars: (entities) => {
             preloadJoins?.forEach((j) => j.hydrator(rowData, entities));
             // Put each row into the tagged query it matched

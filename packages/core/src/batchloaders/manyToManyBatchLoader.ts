@@ -17,7 +17,8 @@ export function manyToManyBatchLoader(em: EntityManager, collection: ManyToManyL
 
 async function loadBatch<U extends Entity>(collection: ManyToManyLike, keys: ManyToManyBatchKey[]): Promise<void> {
   const { em } = collection.entity;
-  const joinRows = getEmInternalApi(em).joinRows(collection);
+  const api = getEmInternalApi(em);
+  const joinRows = api.joinRows(collection);
 
   // Group requested entities by join-table FK column so we build one `column = ANY(...)` per side.
   const columns: Record<string, DbId[]> = {};
@@ -57,7 +58,7 @@ async function loadBatch<U extends Entity>(collection: ManyToManyLike, keys: Man
         ],
   };
 
-  const rows = await em["executeFind"](
+  const rows = await api.executeFind(
     collection.otherMeta!,
     manyToManyLoadOperation,
     query,
@@ -66,7 +67,6 @@ async function loadBatch<U extends Entity>(collection: ManyToManyLike, keys: Man
   );
   await joinRows.loadRows(tuples, rows);
 
-  const api = getEmInternalApi(em);
   for (let i = 0; i < tuples.length; i++) {
     const [column, entity] = tuples[i];
     // Determine the field name from the column

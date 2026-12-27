@@ -58,14 +58,14 @@ export class EntityMetrics {
   start(slot: EvaluationSlot): EvaluationTotals {
     let totals = slot.lastTotals;
     if (!totals || slot.lastCollector !== this.#id) {
-      totals = this.getTotals(slot);
+      totals = this.#getTotals(slot);
     }
     totals.count++;
     return totals;
   }
 
   /** Returns this EntityMetrics instance's counter for the shared `slot` identity. */
-  private getTotals(slot: EvaluationSlot): EvaluationTotals {
+  #getTotals(slot: EvaluationSlot): EvaluationTotals {
     let totals = this.#evaluations.get(slot.name);
     if (!totals) this.#evaluations.set(slot.name, (totals = { count: 0, totalMillis: 0 }));
     slot.lastCollector = this.#id;

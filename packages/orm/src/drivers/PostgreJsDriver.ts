@@ -55,11 +55,11 @@ export class PostgreJsDriver implements Driver<Connection> {
 
     this.#idAssigner =
       opts?.idAssigner ??
-      new SequenceIdAssigner(async (sql, txn) => (await this.query(txn as Connection | undefined, sql, [])).rows);
+      new SequenceIdAssigner(async (sql, txn) => (await this.#query(txn as Connection | undefined, sql, [])).rows);
   }
 
   /** Executes through the native pool or the transaction's native connection. */
-  private query(txn: Connection | undefined, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
+  #query(txn: Connection | undefined, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
     this.onQuery?.(sql);
     return executeNativeQuery(txn ?? this.pool, sql, bindings);
   }
@@ -76,7 +76,7 @@ export class PostgreJsDriver implements Driver<Connection> {
 
   /** Returns PostgreJS command counts and rows through Joist's query boundary. */
   executeQuery(em: EntityManager, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
-    return this.query(em.txn as Connection | undefined, toPgParams(sql), bindings);
+    return this.#query(em.txn as Connection | undefined, toPgParams(sql), bindings);
   }
 
   /** Assigns identifiers with the configured strategy before dependent writes. */

@@ -29,7 +29,7 @@ export class ReactionLogger {
   }
 
   logQueued(entity: Entity, fieldName: string, r: Reactable): void {
-    this.log(
+    this.#log(
       green.bold(`${entity.toTaggedString()}`) + yellow(`.${fieldName}`),
       gray(`changed, queuing`),
       green.bold(`${entity.toTaggedString()}`) + yellow(maybeDotPath(r)) + yellow(r.name),
@@ -37,7 +37,7 @@ export class ReactionLogger {
   }
 
   logQueuedAll(entity: Entity, reason: string, r: Reactable): void {
-    this.log(
+    this.#log(
       green.bold(`${entity.toTaggedString()}`),
       gray(`${reason}, queuing`),
       green.bold(`${entity.toTaggedString()}`) + green(maybeDotPath(r)) + yellow(r.name),
@@ -45,9 +45,9 @@ export class ReactionLogger {
   }
 
   logStartingRecalc(em: EntityManager, kind: "reactables" | "reactiveQueries"): void {
-    this.log(
+    this.#log(
       white.bold(`Recalculating reactive ${kind === "reactiveQueries" ? "queries" : "fields"} values...`),
-      this.entityCount(em),
+      this.#entityCount(em),
     );
   }
 
@@ -56,7 +56,7 @@ export class ReactionLogger {
       (sum, t) => sum + t.inserts.length + t.updates.length + t.deletes.length,
       0,
     );
-    this.log(white.bold(`Validating from ${count} changed entities...`), this.entityCount(em));
+    this.#log(white.bold(`Validating from ${count} changed entities...`), this.#entityCount(em));
   }
 
   /** Logs completed walks in deterministic shortest-path order. */
@@ -64,7 +64,7 @@ export class ReactionLogger {
     const ordered = walks.filter((walk) => walk !== undefined).sort((a, b) => a.r.path.length - b.r.path.length);
     for (const { todo, r, entities } of ordered) {
       const from = todo[0].constructor.name;
-      this.log(
+      this.#log(
         " ", // indent
         gray(`Walked`),
         white(`${todo.length}`),
@@ -75,7 +75,7 @@ export class ReactionLogger {
         gray(`to ${action}`),
       );
       if (entities.length > 0) {
-        this.log(
+        this.#log(
           "   ", // indent
           gray("["),
           todo.map((e) => e.toTaggedString()).join(" "),
@@ -89,11 +89,11 @@ export class ReactionLogger {
 
   /** After finding the RFs/RQFs/Reactions to recalc, we call their `.load` promise to update. */
   logLoadingStart(em: EntityManager, actions: ReactiveAction[]): void {
-    this.log(" ", gray("Loading"), String(actions.length), gray("actions..."), this.entityCount(em));
+    this.#log(" ", gray("Loading"), String(actions.length), gray("actions..."), this.#entityCount(em));
     const ordered = [...actions].sort((a, b) => a.r.path.length - b.r.path.length);
     [...groupBy(ordered, (a) => `${a.entity.constructor.name},${a.r.name}`).values()].forEach((actions) => {
       const { r, entity } = actions[0];
-      this.log(
+      this.#log(
         "   ",
         green.bold(entity.constructor.name) + green(".") + yellow(r.name),
         gray("-> ["),
@@ -105,14 +105,14 @@ export class ReactionLogger {
 
   /** We've completed loading/evaling the reactions. */
   logLoadingEnd(em: EntityManager, millis: number): void {
-    this.log("   ", gray("took"), String(Math.floor(millis)), gray("millis"), this.entityCount(em));
+    this.#log("   ", gray("took"), String(Math.floor(millis)), gray("millis"), this.#entityCount(em));
   }
 
-  private entityCount(em: EntityManager): string {
+  #entityCount(em: EntityManager): string {
     return gray("(em.entities=") + em.entities.length + gray(")");
   }
 
-  private log(...line: string[]): void {
+  #log(...line: string[]): void {
     this.writeFn(`${line.join(" ")}\n`);
   }
 }

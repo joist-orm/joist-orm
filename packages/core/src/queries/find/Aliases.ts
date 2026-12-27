@@ -191,32 +191,32 @@ class AliasColumnImpl {
   ) {}
 
   eq(value: unknown): ExpressionCondition {
-    return this.compare("eq", "=", value);
+    return this.#compare("eq", "=", value);
   }
   ne(value: unknown): ExpressionCondition {
-    return this.compare("ne", "!=", value);
+    return this.#compare("ne", "!=", value);
   }
   gt(value: unknown): ExpressionCondition {
-    return this.compare("gt", ">", value);
+    return this.#compare("gt", ">", value);
   }
   gte(value: unknown): ExpressionCondition {
-    return this.compare("gte", ">=", value);
+    return this.#compare("gte", ">=", value);
   }
   lt(value: unknown): ExpressionCondition {
-    return this.compare("lt", "<", value);
+    return this.#compare("lt", "<", value);
   }
   lte(value: unknown): ExpressionCondition {
-    return this.compare("lte", "<=", value);
+    return this.#compare("lte", "<=", value);
   }
   contains(value: unknown): ExpressionCondition {
-    return this.compare("contains", "@>", value);
+    return this.#compare("contains", "@>", value);
   }
   ncontains(value: unknown): ExpressionCondition {
     if (value instanceof AliasColumnImpl) return crossColumnCondition(this, value, "@>", true);
     return this.addCondition({ kind: "ncontains", value: value as readonly unknown[] });
   }
   overlaps(value: unknown): ExpressionCondition {
-    return this.compare("overlaps", "&&", value);
+    return this.#compare("overlaps", "&&", value);
   }
   noverlaps(value: unknown): ExpressionCondition {
     if (value instanceof AliasColumnImpl) return crossColumnCondition(this, value, "&&", true);
@@ -293,7 +293,7 @@ class AliasColumnImpl {
   }
 
   /** Handles literal values, NULL, and domain cross-alias comparisons. */
-  private compare(
+  #compare(
     kind: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "contains" | "ncontains" | "overlaps",
     op: string,
     value: unknown,
@@ -316,10 +316,10 @@ class PolyReferenceAlias {
   ) {}
 
   eq(value: unknown): ExpressionCondition {
-    return this.addEqOrNe("eq", value);
+    return this.#addEqOrNe("eq", value);
   }
   ne(value: unknown): ExpressionCondition {
-    return this.addEqOrNe("ne", value);
+    return this.#addEqOrNe("ne", value);
   }
 
   in(values: readonly (Entity | TaggedId)[] | undefined): ExpressionCondition {
@@ -331,19 +331,19 @@ class PolyReferenceAlias {
       or: Object.entries(groups).map(([name, ids]) => {
         const comp =
           this.field.components.find((c) => c.otherMetadata().cstr.name === name) ?? fail(`No component for ${name}`);
-        return this.component(comp).addCondition({ kind: "in", value: ids });
+        return this.#component(comp).addCondition({ kind: "in", value: ids });
       }),
     };
   }
 
   /** Picks the component from an entity, tagged id, or another domain alias column. */
-  private addEqOrNe(kind: "eq" | "ne", value: unknown): ExpressionCondition {
+  #addEqOrNe(kind: "eq" | "ne", value: unknown): ExpressionCondition {
     if (value === undefined) return skipCondition;
     if (value === null) {
       // We can AND each of the components as many conditions
       return {
         and: this.field.components.map((c) =>
-          this.component(c).addCondition({ kind: kind === "eq" ? "is-null" : "not-null" }),
+          this.#component(c).addCondition({ kind: kind === "eq" ? "is-null" : "not-null" }),
         ),
       };
     }
@@ -358,12 +358,12 @@ class PolyReferenceAlias {
     const comp =
       this.field.components.find((c) => getBaseAndSelfMetas(otherMeta).includes(c.otherMetadata())) ??
       fail(`${this.field.fieldName} has no component for ${otherMeta.type}`);
-    const column = this.component(comp);
+    const column = this.#component(comp);
     return kind === "eq" ? column.eq(value) : column.ne(value);
   }
 
   /** Uses the component serde, not the first component's codec. */
-  private component(comp: PolymorphicFieldComponent): AliasColumnImpl {
+  #component(comp: PolymorphicFieldComponent): AliasColumnImpl {
     const column = this.field.serde.columns.find((c) => c.columnName === comp.columnName) ?? fail("Missing column");
     return new AliasColumnImpl(this.meta, this.field, column, this.mgmt);
   }

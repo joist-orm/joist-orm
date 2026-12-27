@@ -71,7 +71,13 @@ export function findCountDataLoader<T extends Entity>(
           const primary = query.tables.find((t) => t.join === "primary") ?? fail("No primary");
           query.selects = [`count(distinct ${kq(primary.alias)}.id) as count`];
           query.orderBys = [];
-          const rows = await em["executePreparedFind"](meta, findCountOperation, query, findSettings, false);
+          const rows = await getEmInternalApi(em).executePreparedFind(
+            meta,
+            findCountOperation,
+            query,
+            findSettings,
+            false,
+          );
           return [Number(rows[0].count)];
         }
 
@@ -106,7 +112,13 @@ export function findCountDataLoader<T extends Entity>(
           orderBys: [],
         };
 
-        const rows = await em["executePreparedFind"](meta, findCountOperation, query2, findSettings, false);
+        const rows = await getEmInternalApi(em).executePreparedFind(
+          meta,
+          findCountOperation,
+          query2,
+          findSettings,
+          false,
+        );
 
         // Make an empty array for each batched query, per the dataloader contract
         const results = entries.map(() => 0);

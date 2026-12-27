@@ -151,11 +151,11 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 class PluginManyToManyLargeCollection<T extends Entity, U extends Entity> extends ManyToManyLargeCollection<T, U> {
   override async find(id: IdOf<U>): Promise<U | undefined> {
     const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return this._filter(value ? [value] : [])[0];
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return this._filter([other]).length > 0 && super.includes(other);
   }
 
   override add(other: U, percolated = false): void {
@@ -169,7 +169,7 @@ class PluginManyToManyLargeCollection<T extends Entity, U extends Entity> extend
   }
 
   /** Projects lookup results without changing physical membership. */
-  private filter(values: readonly U[]): U[] {
+  private _filter(values: readonly U[]): U[] {
     return filterVisible(this.entity, this.fieldName, values);
   }
 }

@@ -184,7 +184,7 @@ class FieldIndex {
     }
     // Treat null and undefined as equivalent for unset relations
     if (value === null) value = undefined;
-    const arrayKey = this.maybeArrayKey(value);
+    const arrayKey = this.#maybeArrayKey(value);
     if (arrayKey !== undefined) return this.#arrayToEntities.get(arrayKey);
     return this.#valueToEntities.get(value);
   }
@@ -193,21 +193,21 @@ class FieldIndex {
     // If this is an entity, store both the entity itself & its ID
     if (isEntity(value)) {
       const idKey = this.#entityIdKey(value);
-      if (idKey !== undefined) this.doAdd(idKey, entity);
+      if (idKey !== undefined) this.#doAdd(idKey, entity);
     }
-    this.doAdd(value, entity);
+    this.#doAdd(value, entity);
   }
 
   remove(value: any, entity: Entity): void {
     if (isEntity(value)) {
       const idKey = this.#entityIdKey(value);
-      if (idKey !== undefined) this.doRemove(idKey, entity);
+      if (idKey !== undefined) this.#doRemove(idKey, entity);
     }
-    this.doRemove(value, entity);
+    this.#doRemove(value, entity);
   }
 
-  private doAdd(value: any, entity: Entity): void {
-    const arrayKey = this.maybeArrayKey(value);
+  #doAdd(value: any, entity: Entity): void {
+    const arrayKey = this.#maybeArrayKey(value);
     const index = arrayKey === undefined ? this.#valueToEntities : this.#arrayToEntities;
     const key = arrayKey ?? value;
     const set = index.get(key) ?? new Set();
@@ -215,8 +215,8 @@ class FieldIndex {
     set.add(entity);
   }
 
-  private doRemove(value: any, entity: Entity): void {
-    const arrayKey = this.maybeArrayKey(value);
+  #doRemove(value: any, entity: Entity): void {
+    const arrayKey = this.#maybeArrayKey(value);
     const index = arrayKey === undefined ? this.#valueToEntities : this.#arrayToEntities;
     const key = arrayKey ?? value;
     const set = index.get(key);
@@ -229,7 +229,7 @@ class FieldIndex {
   }
 
   /** Preserves array order and element types, including bigint values that JSON cannot encode. */
-  private maybeArrayKey(value: unknown): string | undefined {
+  #maybeArrayKey(value: unknown): string | undefined {
     return this.isArray && Array.isArray(value) ? fastWhereFilterHash(value) : undefined;
   }
 

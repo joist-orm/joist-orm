@@ -2,7 +2,7 @@ import { getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { getMetadataForType } from "src/configure.ts";
 import { type Entity } from "src/Entity.ts";
-import { type EntityManager } from "src/EntityManager.ts";
+import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type ManyToOneField, type ParsedFindQuery, addTablePerClassJoinsAndClassTag, kq } from "src/index.ts";
 import { type RecursiveParentsCollectionImpl } from "src/relations/RecursiveCollection.ts";
 import { abbreviation } from "src/utils.ts";
@@ -64,11 +64,12 @@ export function recursiveParentsBatchLoader<T extends Entity, U extends Entity>(
 
     addTablePerClassJoinsAndClassTag(query, meta, alias, true);
 
-    const rowData = await em["executeFindRowData"](meta, recursiveParentsOperation, query, {});
+    const api = getEmInternalApi(em);
+    const rowData = await api.executeFindRowData(meta, recursiveParentsOperation, query, {});
 
     // Since we're preloading m2os up the tree, merely having the entities in the EM is enough
     // for the ManyToOneReferenceImpl to find them, so we don't need to map them back to the
     // keys, or push them into the preloader cache.
-    em["hydrateAndFinalize"](meta.cstr, rowData);
+    api.hydrateAndFinalize(meta.cstr, rowData);
   });
 }

@@ -67,7 +67,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
           this.#loadPromise = undefined;
         }));
     }
-    return this.#doGet(opts?.withDeleted === true);
+    return this._doGet(opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
@@ -80,11 +80,11 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   get get(): U[] {
-    return this.#doGet(false);
+    return this._doGet(false);
   }
 
   get getWithDeleted(): U[] {
-    return this.#doGet(true);
+    return this._doGet(true);
   }
 
   set(): void {
@@ -166,7 +166,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return `ReactiveManyToManyOtherSide(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
   }
 
-  #doGet(withDeleted: boolean): U[] {
+  private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isLoaded) {
       throw new Error(`${this.entity}.${this.fieldName} has not been loaded yet`);

@@ -83,11 +83,11 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     // Sequences assign IDs before bulk insertion, including mutually dependent new entities.
     this.#idAssigner =
       opts?.idAssigner ??
-      new SequenceIdAssigner(async (sql, txn) => (await this.query(txn as pg.PoolClient | undefined, sql, [])).rows);
+      new SequenceIdAssigner(async (sql, txn) => (await this.#query(txn as pg.PoolClient | undefined, sql, [])).rows);
 
     this.lazyRows = !!opts?.lazyRows && ensureLazyDataRows();
     this.executeFindRowData = this.lazyRows
-      ? (em, parsed, settings) => this.findRowData(em, parsed, settings)
+      ? (em, parsed, settings) => this.#findRowData(em, parsed, settings)
       : undefined;
 
     // Set the option before pg creates clients, but preserve an explicit consumer opt-out.
@@ -99,24 +99,20 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   }
 
   /** Logs and runs `sql` in the `txn` transaction, or on any of the pool's connections if `txn` is undefined. */
-  private async query(
-    txn: pg.PoolClient | undefined,
-    sql: string,
-    bindings: readonly unknown[],
-  ): Promise<pg.QueryResult> {
+  async #query(txn: pg.PoolClient | undefined, sql: string, bindings: readonly unknown[]): Promise<pg.QueryResult> {
     this.onQuery?.(sql);
     // Don't prepare SQL in a transaction, because it may be a `SELECT a.*`. If a migration adds a column, a prepared
     // `SELECT a.*` fails, and Postgres then rejects a retry in the same transaction.
-    return this.send(txn, sql, encodeArrays(bindings), !txn);
+    return this.#send(txn, sql, encodeArrays(bindings), !txn);
   }
 
   /**
    * Sends `sql` without logging it, for callers that already called `onQuery`.
    *
    * If `prepare` is true, Postgres can reuse the SQL's plan. Only pass true in a transaction if the SQL lists its
-   * columns by name (see `query`).
+   * columns by name (see `#query`).
    */
-  private async send(
+  async #send(
     txn: pg.PoolClient | undefined,
     sql: string,
     bindings: unknown[],
@@ -144,12 +140,12 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   ): Promise<any[]> {
     const { sql, bindings } = buildRawQuery(parsed, { limit: em.entityLimit, ...settings });
     const txn = em.txn as pg.PoolClient | undefined;
-    return (await this.query(txn, toPgParams(sql), bindings)).rows;
+    return (await this.#query(txn, toPgParams(sql), bindings)).rows;
   }
 
   /** Returns native command counts and rows, including null counts for DDL. */
   async executeQuery(em: EntityManager, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
-    const { rowCount, rows } = await this.query(em.txn as pg.PoolClient | undefined, toPgParams(sql), bindings);
+    const { rowCount, rows } = await this.#query(em.txn as pg.PoolClient | undefined, toPgParams(sql), bindings);
     return { rowCount, rows };
   }
 
@@ -167,7 +163,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   ): Promise<void> {
     const txn = em.txn as pg.PoolClient | undefined;
     // For `transaction: false`, still use one connection, so that we can pipeline the statements and keep their order
-    const client = txn ?? (await this.connect());
+    const client = txn ?? (await this.#connect());
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
       // Build, log, and encode every write before we send any. If one fails, i.e. because a value can't be converted to
@@ -181,7 +177,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       if (writes.length === 0) commit = false;
       if (commit) this.onQuery?.("COMMIT;");
 
-      const sent = finishWrites(writes, this.sendWrites(client, writes), joinRows);
+      const sent = finishWrites(writes, this.#sendWrites(client, writes), joinRows);
       if (commit) {
         // Send an early `COMMIT`, i.e. without waiting for the writes. If a write fails, i.e. with an oplock failure,
         // Postgres aborts the transaction, and turns this `COMMIT` into a rollback. The `COMMIT` itself doesn't return
@@ -192,12 +188,12 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
         await sent;
       }
     } finally {
-      if (!txn) this.release(client);
+      if (!txn) this.#release(client);
     }
   }
 
-  /** Checks out a connection from the pool. Callers must pass it to `release` when they're done. */
-  private async connect(): Promise<pg.PoolClient> {
+  /** Checks out a connection from the pool. Callers must pass it to `#release` when they're done. */
+  async #connect(): Promise<pg.PoolClient> {
     const client = await this.pool.connect();
     // If the connection closes, i.e. for a database restart, pg emits an `error` event, and Node exits if nobody
     // listens for it. The pool only listens to its idle connections. We don't need the event, because our queries fail
@@ -207,14 +203,14 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   }
 
   /** Returns `client` to the pool, or closes it if we pass an `err`. */
-  private release(client: pg.PoolClient, err?: Error): void {
+  #release(client: pg.PoolClient, err?: Error): void {
     client.release(err);
     client.off("error", ignoreError);
   }
 
   /** Sends all of the `writes` right away, and returns their results once they have all finished. */
-  private async sendWrites(client: pg.PoolClient, writes: Write[]): Promise<DriverQueryResult[]> {
-    const sent = writes.map((write) => this.send(client, write.sql, write.bindings, true));
+  async #sendWrites(client: pg.PoolClient, writes: Write[]): Promise<DriverQueryResult[]> {
+    const sent = writes.map((write) => this.#send(client, write.sql, write.bindings, true));
     // The other statements may still be running after one fails, so wait for them all. With `transaction: false`,
     // `flush` releases the connection next, and it shouldn't go back to the pool while it's busy.
     await Promise.allSettled(sent);
@@ -230,7 +226,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   }
 
   /** Decodes immutable pg-protocol rows, falling back only for known unsupported clients. */
-  private async findRowData(
+  async #findRowData(
     em: EntityManager,
     parsed: ParsedFindQuery,
     settings: { limit?: number; offset?: number },
@@ -241,8 +237,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     this.onQuery?.(pgSql);
     // pg-pool rejects Submittables in pool.query; choose classic-vs-lazy before submitting.
     const txn = em.txn as pg.PoolClient | undefined;
-    const client = txn ?? (await this.connect());
-    // Don't prepare finds in a transaction (see `query`)
+    const client = txn ?? (await this.#connect());
+    // Don't prepare finds in a transaction (see `#query`)
     const name = txn ? undefined : this.#statementNames?.nameOf(pgSql);
     try {
       // Auto-register binary parsers for the db's dynamic-oid text-likes (native enums, citext)
@@ -259,7 +255,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       if (!name || !this.#statementNames!.forgetIfBroken(pgSql, name, err)) throw err;
       return await executeFindQuery(client, pgSql, bindings, undefined);
     } finally {
-      if (!txn) this.release(client);
+      if (!txn) this.#release(client);
     }
   }
 
@@ -273,7 +269,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     fn: (txn: pg.PoolClient, begun?: Promise<unknown>) => Promise<T>,
   ): Promise<T> {
     if (em.txn) return fn(em.txn as pg.PoolClient);
-    const client = await this.connect();
+    const client = await this.#connect();
     let result: T;
     let rollbackError: Error | undefined;
     try {
@@ -330,7 +326,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     } finally {
       // If the `ROLLBACK` failed, the transaction may still be open. Have the pool close the connection, so that the
       // next request doesn't write inside our transaction.
-      this.release(client, rollbackError);
+      this.#release(client, rollbackError);
     }
     return result;
   }
@@ -473,7 +469,7 @@ function failIfQueryTimeout(pool: pg.Pool): void {
   );
 }
 
-/** Listens for a connection's `error` events, so that Node doesn't exit (see `PostgresDriver.connect`). */
+/** Listens for a connection's `error` events, so that Node doesn't exit (see `PostgresDriver.#connect`). */
 function ignoreError(): void {}
 
 /** Returns each value as the text that Postgres sent, without calling the application's type parsers. */

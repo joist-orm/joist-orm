@@ -149,21 +149,20 @@ export class PostgreJsDriver implements Driver<Connection> {
     let result: T;
     try {
       await driverBeforeBegin(em, client);
-      // Call these before we send `BEGIN`, in case one throws (see `PostgresDriver.transaction`)
-      const hooks = driverAfterBeginSql(em);
+      // Create these before we send `BEGIN`, in case a hook throws (see `PostgresDriver.transaction`)
+      const beginSqlStatements = driverAfterBeginSql(em).map(({ sql, bindings }) => ({
+        sql: toPgParams(sql),
+        bindings,
+      }));
       this.onQuery?.("BEGIN;");
-      const statements = hooks.map((hook) => {
-        const sql = toPgParams(hook.sql);
-        this.onQuery?.(sql);
-        return { sql, bindings: hook.bindings };
-      });
+      for (const { sql } of beginSqlStatements) this.onQuery?.(sql);
       // Don't wait for the replies (see `PostgresDriver.transaction`). Use `sendPipeline` instead of `query`, because it
       // always sends its SQL right away. PostgreJS's `query` may prepare the SQL first, and then our writes, or a
       // `txn.execute` in `fn`, would run before the `BEGIN`.
       const begun = Promise.all([
         sendPipeline(client, [{ sql: "BEGIN" }]),
         // Nobody reads these statements' rows, so don't decode them (see `PostgresDriver.transaction`)
-        sendPipeline(client, statements, { typeMap: noTypes }),
+        sendPipeline(client, beginSqlStatements, { typeMap: noTypes }),
       ]);
       // Don't let Node exit if this fails before we await it
       begun.catch(() => {});
@@ -171,7 +170,7 @@ export class PostgreJsDriver implements Driver<Connection> {
       try {
         // If an `afterBeginSql` value can't be encoded, PostgreJS doesn't send any of those statements, and Postgres never
         // knows, so an early `COMMIT` would still save the writes. If that's possible, i.e. for JSON, wait to find out.
-        if (!statements.every(({ bindings }) => bindings.every(alwaysEncodes))) await begun;
+        if (!beginSqlStatements.every(({ bindings }) => bindings.every(alwaysEncodes))) await begun;
         await driverAfterBeginAsync(em, client, begun);
         result = await fn(client, begun);
         // `fn` may not have waited for this. If `BEGIN` failed, throw its error instead of committing.

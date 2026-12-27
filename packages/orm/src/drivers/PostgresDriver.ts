@@ -258,23 +258,25 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     let result: T;
     try {
       await driverBeforeBegin(em, client);
-      // Call the `afterBeginSql` functions before we send `BEGIN`. If one throws, we skip the `ROLLBACK` below, and
-      // return the connection to the pool. After a `BEGIN`, the next user of the connection would join our transaction.
+      // Create the `afterBeginSql` statements before we send `BEGIN`. If a hook throws, we skip the `ROLLBACK` below,
+      // and return the connection to the pool. After a `BEGIN`, the next user of the connection would join our
+      // transaction.
       //
       // Log and encode their SQL now too, because we can't stop an early `COMMIT` if that fails later (see `flush`).
-      const hooks = driverAfterBeginSql(em);
+      const beginSqlStatements = driverAfterBeginSql(em).map(({ sql, bindings }) => ({
+        sql: toPgParams(sql),
+        bindings: encodeBindings(bindings),
+      }));
       this.onQuery?.("BEGIN;");
-      const statements = hooks.map((hook) => {
-        const sql = toPgParams(hook.sql);
-        this.onQuery?.(sql);
-        return { sql, bindings: encodeBindings(hook.bindings) };
-      });
+      for (const { sql } of beginSqlStatements) this.onQuery?.(sql);
       // Don't wait for the replies. Postgres runs a connection's statements in order, so `fn` can already send more.
       const begun = Promise.all([
         client.query("BEGIN"),
         // Nobody reads these statements' rows, so don't parse them. If a parser threw, `em.flush` would fail, but Postgres
         // wouldn't know, and an early `COMMIT` would still save the writes.
-        ...statements.map(({ sql, bindings }) => client.query({ text: sql, values: bindings, types: rawTypes })),
+        ...beginSqlStatements.map(({ sql, bindings }) =>
+          client.query({ text: sql, values: bindings, types: rawTypes }),
+        ),
       ]);
       // If `begun` fails before we await it, Node exits because of the unhandled rejection. This only prevents the
       // exit: when we do await `begun`, it still throws.

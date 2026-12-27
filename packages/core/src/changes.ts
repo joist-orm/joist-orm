@@ -7,6 +7,7 @@ import {
   type DbId,
   type Field,
   type ManyToManyCollection,
+  type ManyToManyField,
   type ManyToOneField,
   type OneToManyCollection,
   type PolymorphicField,
@@ -22,6 +23,7 @@ import {
 import { type EnumCollectionImpl } from "src/relations/EnumCollection.ts";
 import { notLoadedValue } from "src/relations/LazyField.ts";
 import { type FieldsOf, type OptsOf } from "src/typeMap.ts";
+import { EMPTY_FROZEN } from "src/utils.ts";
 
 /** Exposes a field's changed/original value in each entity's `this.changes` property. */
 export interface FieldStatus<T> {
@@ -152,33 +154,35 @@ export interface ManyToManyFieldStatus<U extends Entity> {
 class ManyToManyFieldStatusImpl<T extends Entity, U extends Entity> implements ManyToManyFieldStatus<U> {
   readonly kind = "m2m";
   readonly #entity: T;
-  readonly #m2m: ManyToManyCollection<T, any>;
-  readonly #joinRows: JoinRows;
+  readonly #field: ManyToManyField;
 
-  constructor(entity: T, fieldName: keyof T) {
+  constructor(entity: T, field: ManyToManyField) {
     this.#entity = entity;
-    this.#m2m = entity[fieldName] as ManyToManyCollection<T, any>;
-    this.#joinRows = getEmInternalApi(entity.em).joinRows(this.#m2m);
+    this.#field = field;
   }
 
   // Similar to the o2m.added/removed methods, these don't have to be async because currently
   // any m2m mutation requires having both entities in-memory anyway, i.e. we can't do id-only/unloaded
   // mutation of m2m relations.
   get added(): U[] {
-    return this.#added.sort(entityCompare);
+    const added = this._added;
+    return added.length > 1 ? (added as U[]).sort(entityCompare) : (added as U[]);
   }
 
   get removed(): U[] {
-    return this.#removed.sort(entityCompare);
+    const removed = this._removed;
+    return removed.length > 1 ? (removed as U[]).sort(entityCompare) : (removed as U[]);
   }
 
   get changed(): U[] {
-    return [...this.#added, ...this.#removed].sort(entityCompare);
+    const added = this._added;
+    const removed = this._removed;
+    if (added.length === 0 && removed.length === 0) return EMPTY_FROZEN as unknown as U[];
+    return [...added, ...removed].sort(entityCompare);
   }
 
   get hasChanged(): boolean {
-    // Calculating `changed: U[]` can be expensive if we sort, so just look at added/removed
-    return this.#added.length > 0 || this.#removed.length > 0;
+    return hasManyToManyChanges(this.#entity, this.#field);
   }
 
   get hasUpdated(): boolean {
@@ -186,7 +190,7 @@ class ManyToManyFieldStatusImpl<T extends Entity, U extends Entity> implements M
   }
 
   get originalEntities(): Promise<readonly U[]> {
-    return this.#m2m.load().then((list) => {
+    return this._m2m.load().then((list) => {
       const set = new Set(this.added);
       const copy = list.filter((e) => !set.has(e));
       copy.push(...this.removed);
@@ -194,12 +198,18 @@ class ManyToManyFieldStatusImpl<T extends Entity, U extends Entity> implements M
     });
   }
 
-  get #added(): U[] {
-    return this.#joinRows.addedFor(this.#m2m, this.#entity) as U[];
+  private get _m2m(): ManyToManyCollection<T, any> {
+    return this.#entity[this.#field.fieldName as keyof T] as ManyToManyCollection<T, any>;
   }
 
-  get #removed(): U[] {
-    return this.#joinRows.removedFor(this.#m2m, this.#entity) as U[];
+  private get _added(): readonly U[] {
+    const joinRows = getEmInternalApi(this.#entity.em).getJoinRows(this.#field.joinTableName);
+    return (joinRows?.addedFor(this._m2m, this.#entity) as readonly U[]) ?? EMPTY_FROZEN;
+  }
+
+  private get _removed(): readonly U[] {
+    const joinRows = getEmInternalApi(this.#entity.em).getJoinRows(this.#field.joinTableName);
+    return (joinRows?.removedFor(this._m2m, this.#entity) as readonly U[]) ?? EMPTY_FROZEN;
   }
 }
 
@@ -258,9 +268,10 @@ class EnumCollectionFieldStatusImpl<T extends Entity, E> implements EnumCollecti
   }
 
   /** Maps the join rows' enum ids to codes, sorted by enum id for a stable order. */
-  #toCodes(ids: JoinColumnValue[]): E[] {
+  #toCodes(ids: readonly JoinColumnValue[]): E[] {
+    if (ids.length === 0) return EMPTY_FROZEN as unknown as E[];
     const enumDetail = this.#collection.otherEnum;
-    return (ids as number[]).sort((a, b) => a - b).map((id) => enumDetail.findById(id)!.code as E);
+    return ([...ids] as number[]).sort((a, b) => a - b).map((id) => enumDetail.findById(id)!.code as E);
   }
 }
 
@@ -402,10 +413,12 @@ export function newChangesProxy<T extends Entity>(entity: T): Changes<T> {
       } else if (typeof p === "symbol") {
         throw new Error(`Unsupported call to ${String(p)}`);
       }
-      const kind = getMetadata(entity).allFields[p]?.kind;
-      if (kind === "m2m") {
-        return new ManyToManyFieldStatusImpl(entity, p as keyof T);
-      } else if (kind === "m2mEnum") {
+      const field = getMetadata(entity).allFields[p];
+      if (field?.kind === "m2m") {
+        return new ManyToManyFieldStatusImpl(entity, field);
+      }
+      const kind = field?.kind;
+      if (kind === "m2mEnum") {
         return new EnumCollectionFieldStatusImpl(entity, p as keyof T);
       } else if (kind === "o2m") {
         return new OneToManyFieldStatusImpl(entity, p as keyof T);
@@ -450,8 +463,7 @@ function getChangedFieldNames<T extends Entity>(entity: T, includeRelations: boo
   if (includeRelations) {
     for (const field of Object.values(getMetadata(entity).allFields)) {
       if (field.kind === "m2m") {
-        const status = new ManyToManyFieldStatusImpl(entity, field.fieldName as keyof T);
-        if (status.hasChanged) {
+        if (hasManyToManyChanges(entity, field)) {
           fieldsChanged.push(field.fieldName);
         }
       } else if (field.kind === "o2m") {
@@ -474,3 +486,9 @@ function getChangedFieldNames<T extends Entity>(entity: T, includeRelations: boo
 const entityCompare: (a: Entity, b: Entity) => number = (a, b) => {
   return a.toString().localeCompare(b.toString());
 };
+
+/** Returns whether `entity` has any added or removed join rows for `field`. */
+function hasManyToManyChanges(entity: Entity, field: ManyToManyField): boolean {
+  const joinRows = getEmInternalApi(entity.em).getJoinRows(field.joinTableName);
+  return joinRows ? joinRows.hasChangesFor(field.columnNames[0], entity) : false;
+}

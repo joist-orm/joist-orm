@@ -2380,8 +2380,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         const checkedReads = new Set<EntityW>();
         // If we're already in a transaction, the driver reuses it, even if the caller passed `transaction: false`
         const useTransaction = transaction || !!this.txn;
-        // If the caller opened the transaction, i.e. with `em.transaction`, they may do more work before they commit it
-        const ownsTransaction = transaction && !this.txn;
+        // Only commit a transaction that this flush opens. If the caller already opened one, i.e. with `em.transaction`,
+        // they may do more work before they commit it.
+        const flushOwnsTransaction = transaction && !this.txn;
         /** Returns whether we need to run anything between the current writes and `COMMIT`. */
         const hasWorkBeforeCommit = (): boolean =>
           // Dry runs and in-memory writes roll back, so they must never commit. The other checks find code that has to
@@ -2409,7 +2410,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               // their rules run. The RQF loop also resets these todos.
               collectCommitRuleTodos(entityTodos, joinRowTodos);
               // If we don't need to run anything else before `COMMIT`, let the driver send it with these writes
-              const commit = ownsTransaction && !hasWorkBeforeCommit();
+              const commit = flushOwnsTransaction && !hasWorkBeforeCommit();
               await this.driver.flush(this, entityTodos, joinRowTodos, commit);
               // The driver may have already committed, so don't run anything else that expects an open transaction.
               // `hasWorkBeforeCommit` just checked that there isn't anything else to run.

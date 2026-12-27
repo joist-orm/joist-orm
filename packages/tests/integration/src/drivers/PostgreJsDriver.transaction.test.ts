@@ -1,6 +1,6 @@
 import { fail, newPgConnectionConfig, sql } from "joist-orm";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
-import { DataTypeOIDs, GlobalTypeMap, Pool } from "postgrejs";
+import { Connection, DataTypeOIDs, GlobalTypeMap, Pool } from "postgrejs";
 import { Child, EntityManager, SmallPublisher, SmallPublisherGroup } from "src/entities";
 import { insertChild, select, update } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
@@ -31,32 +31,27 @@ describe("PostgreJsDriver.transaction", () => {
     expect(await select("tags")).toEqual([]);
   });
 
-  it("sends an update and its COMMIT without waiting for replies", async () => {
+  it("sends the whole transaction without waiting for replies when a flush has no new entities", async () => {
     // Given a child that we've renamed
     await insertChild({ name: "c1" });
     const em = newSingleConnectionEm();
     const child = await em.load(Child, "child:1");
     child.name = "c2";
-    // When we flush
-    const waits = await countWaits(() => em.flush());
-    // Then we only waited once
-    expect(waits).toBe(1);
-    expect(await select("children")).toMatchObject([{ name: "c2" }]);
-  });
-
-  it("doesn't wait for afterBeginSql before it sends an update", async () => {
-    // Given a child that we've renamed
-    await insertChild({ name: "c1" });
-    const em = newSingleConnectionEm();
-    const child = await em.load(Child, "child:1");
-    child.name = "c2";
-    // And SQL whose values are simple enough that they always encode
+    // And SQL to run when the transaction begins, whose values are simple enough that they always encode
     em.afterBeginSql(() => [sql`select set_config('joist.test', ${123}, true), ${null}::text, ${true}::boolean`]);
     // When we flush
-    const waits = await countWaits(() => em.flush());
-    // Then we only waited once
-    expect(waits).toBe(1);
-    expect(await select("children")).toMatchObject([{ name: "c2" }]);
+    const log = await logStatements(() => em.flush());
+    // Then we sent every statement before the first reply
+    expect(log).toEqual([
+      "send BEGIN",
+      "send set_config",
+      "send UPDATE",
+      "send COMMIT",
+      "reply BEGIN",
+      "reply set_config",
+      "reply UPDATE",
+      "reply COMMIT",
+    ]);
   });
 
   it("ignores the rows that afterBeginSql returns", async () => {
@@ -79,16 +74,23 @@ describe("PostgreJsDriver.transaction", () => {
     expect(await select("children")).toMatchObject([{ name: "c1" }]);
   });
 
-  it("only waits for the new ids before it sends an insert and its COMMIT", async () => {
-    // Given a new child, and a connection that has already saved one, so that it has prepared the SQL for new ids
+  it("only waits for the new ids before it sends an insert", async () => {
+    // Given a new child
     const em = newSingleConnectionEm();
     em.create(Child, { name: "c1" });
-    await em.flush();
-    em.create(Child, { name: "c2" });
     // When we flush
-    const waits = await countWaits(() => em.flush());
-    // Then we waited for the id, and for the COMMIT
-    expect(waits).toBe(2);
+    const log = await logStatements(() => em.flush());
+    // Then we sent the INSERT as soon as we had the child's id
+    expect(log).toEqual([
+      "send BEGIN",
+      "send nextval",
+      "reply BEGIN",
+      "reply nextval",
+      "send INSERT",
+      "send COMMIT",
+      "reply INSERT",
+      "reply COMMIT",
+    ]);
   });
 
   it("saves nothing when afterBeginSql fails", async () => {
@@ -133,34 +135,37 @@ describe("PostgreJsDriver.transaction", () => {
     expect(await select("children")).toMatchObject([{ name: "c1" }]);
   });
 
-  /** Runs `fn`, and returns how many times we waited for Postgres to reply before we sent more, or returned. */
-  async function countWaits(fn: () => Promise<unknown>): Promise<number> {
-    const client = await pool.acquire();
-    const socket = (client as any)._intlCon.socket._socket;
-    let waits = 0;
-    let replied = true;
-    const write = jest.spyOn(socket, "write");
-    write.mockImplementation(function (this: unknown, ...args: any[]) {
-      if (replied) waits++;
-      replied = false;
-      return Object.getPrototypeOf(socket).write.apply(socket, args);
-    } as any);
-    function onData(): void {
-      replied = true;
+  /** Runs `fn`, and returns a log of its statements and Postgres's replies, i.e. `["send BEGIN", "reply BEGIN"]`. */
+  async function logStatements(fn: () => Promise<unknown>): Promise<string[]> {
+    const log: string[] = [];
+    const { query, pipeline } = Connection.prototype;
+    /** Logs the `statements` that one `query` or `pipeline` call sends, and then their replies. */
+    async function logCall<T>(statements: (string | { sql: string })[], call: () => Promise<T>): Promise<T> {
+      const names = statements.map((statement) => {
+        const text = typeof statement === "string" ? statement : statement.sql;
+        return /BEGIN|set_config|nextval|INSERT|UPDATE|DELETE|COMMIT/.exec(text)?.[0] ?? text;
+      });
+      log.push(...names.map((name) => `send ${name}`));
+      const result = await call();
+      log.push(...names.map((name) => `reply ${name}`));
+      return result;
     }
-    socket.on("data", onData);
-    // Release the client before we call `fn`. The pool only has one connection, so `fn` gets this same client.
-    await client.close();
-    // Only count what `fn` sends
-    waits = 0;
-    replied = true;
+    const querySpy = jest.spyOn(Connection.prototype, "query").mockImplementation(function (this: Connection, ...args) {
+      return logCall([args[0]], () => query.apply(this, args));
+    });
+    const pipelineSpy = jest.spyOn(Connection.prototype, "pipeline").mockImplementation(function (
+      this: Connection,
+      ...args
+    ) {
+      return logCall(args[0], () => pipeline.apply(this, args));
+    });
     try {
       await fn();
     } finally {
-      write.mockRestore();
-      socket.off("data", onData);
+      querySpy.mockRestore();
+      pipelineSpy.mockRestore();
     }
-    return waits;
+    return log;
   }
 
   /** Creates an `EntityManager` that shares the single-connection `pool`. */

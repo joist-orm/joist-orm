@@ -180,12 +180,16 @@ const a = await em.loadAllIfExists(Author, ["a:1", "a:2"]);
 
 ## Flushing Without a Transaction
 
-`em.flush({ transaction: false })` skips the `BEGIN` and `COMMIT`. Joist usually sends both together with the writes, so this rarely saves a round trip. Most applications shouldn't use this; it's mainly for benchmarks. Transaction hooks, i.e. `em.beforeCommit`, don't run.
+`em.flush({ transaction: false })` skips the `BEGIN` and `COMMIT`. Joist usually sends both together in the same pipeline with the writes, so this rarely saves a round trip. Most applications shouldn't use this; it's mainly for benchmarks. Transaction hooks, i.e. `em.beforeCommit`, don't run.
 
-With the `pg` driver, if a statement fails, the others can stay saved, because `pg` sends a `Sync` message after each statement, so Postgres commits each one separately. For the same reason, deferred foreign keys don't work. The PostgreJS driver sends one `Sync` after all of the writes, so Postgres saves all of them or none.
+With the `node-pg` driver, if a statement fails while using `transaction: false`, the statements before and after it in the pipeline will still be committed, so use at your own risk.
+
+The PostgreJS driver is safer here, because of an implementation detail where it sends only one `Sync` message after all writes in a pipeline, so they all execute as a mini-transaction.
 
 ## Timeouts and Lost Connections
 
-If the connection drops while `em.flush()` is waiting for Postgres, the flush throws, but Postgres may still save its changes. This is because Joist usually sends the `COMMIT` together with the writes, so Postgres may already have it. Before you retry after a connection error, reload the entities to check whether the changes were saved.
+If the connection drops while `em.flush()` is waiting for Postgres, the flush throws, but Postgres may still have safely committed the changes, because we usually submit all writes and the final `COMMIT` in the same pipeline of statements. So before you retry after a connection error, reload the entities to check whether the changes were saved.
 
-To limit how long a write can take, set `statement_timeout` on your pool. Postgres enforces it, so the whole flush rolls back. Joist's `PostgresDriver` doesn't support `pg`'s `query_timeout`, because `pg` closes the connection when it fires, which causes the problem above. If you need it, please upvote or comment on [this issue](https://github.com/joist-orm/joist-orm/issues/2315).
+To limit how long a write can take, set `statement_timeout` on your pool, because Postgres enforces this setting on the server side, so the whole flush rolls back atomically.
+
+Specifically, Joist's `PostgresDriver` does not support `pg`'s `query_timeout`, which is a client-side version of the timeout implemented by `node-pg`. Because it's client-side, it cannot ensure that the pipeline of statements was rolled back. If you need this capability, please upvote or comment on [this issue](https://github.com/joist-orm/joist-orm/issues/2315).

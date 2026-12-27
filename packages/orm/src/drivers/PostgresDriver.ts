@@ -28,7 +28,7 @@ import array from "postgres-array";
 
 import { getBinaryTypeParser, registerDatabaseBinaryParsers, registerTemporalBinaryParsers } from "./binaryParsers.ts";
 import { ensureLazyDataRows } from "./patchPgProtocol.ts";
-import { type Write, buildWrites, finishWrites, toPgParams } from "./postgresSql.ts";
+import { type Write, buildWrites, failIfRolledBack, finishWrites, toPgParams } from "./postgresSql.ts";
 import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgresDriverOpts {
@@ -167,7 +167,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   ): Promise<void> {
     const txn = em.txn as pg.PoolClient | undefined;
     // For `transaction: false`, still use one connection, so that we can pipeline the statements and keep their order
-    const client = txn ?? (await this.pool.connect());
+    const client = txn ?? (await this.connect());
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
       // Build, log, and encode every write before we send any. If one fails, i.e. because a value can't be converted to
@@ -176,6 +176,9 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
         this.onQuery?.(write.sql);
         return { ...write, bindings: encodeBindings(write.bindings) };
       });
+      // Without any writes, i.e. after adding and removing the same new tag, let `transaction` send the `COMMIT`. It
+      // checks whether Postgres rolled back instead. With writes, we don't need to check, because they would fail too.
+      if (writes.length === 0) commit = false;
       if (commit) this.onQuery?.("COMMIT;");
 
       const sent = finishWrites(writes, this.sendWrites(client, writes), joinRows);
@@ -189,8 +192,24 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
         await sent;
       }
     } finally {
-      if (!txn) client.release();
+      if (!txn) this.release(client);
     }
+  }
+
+  /** Checks out a connection from the pool. Callers must pass it to `release` when they're done. */
+  private async connect(): Promise<pg.PoolClient> {
+    const client = await this.pool.connect();
+    // If the connection closes, i.e. for a database restart, pg emits an `error` event, and Node exits if nobody
+    // listens for it. The pool only listens to its idle connections. We don't need the event, because our queries fail
+    // as well.
+    client.on("error", ignoreError);
+    return client;
+  }
+
+  /** Returns `client` to the pool, or closes it if we pass an `err`. */
+  private release(client: pg.PoolClient, err?: Error): void {
+    client.release(err);
+    client.off("error", ignoreError);
   }
 
   /** Sends all of the `writes` right away, and returns their results once they have all finished. */
@@ -222,7 +241,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     this.onQuery?.(pgSql);
     // pg-pool rejects Submittables in pool.query; choose classic-vs-lazy before submitting.
     const txn = em.txn as pg.PoolClient | undefined;
-    const client = txn ?? (await this.pool.connect());
+    const client = txn ?? (await this.connect());
     // Don't prepare finds in a transaction (see `query`)
     const name = txn ? undefined : this.#statementNames?.nameOf(pgSql);
     try {
@@ -240,7 +259,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       if (!name || !this.#statementNames!.forgetIfBroken(pgSql, name, err)) throw err;
       return await executeFindQuery(client, pgSql, bindings, undefined);
     } finally {
-      if (!txn) client.release();
+      if (!txn) this.release(client);
     }
   }
 
@@ -254,8 +273,9 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     fn: (txn: pg.PoolClient, begun?: Promise<unknown>) => Promise<T>,
   ): Promise<T> {
     if (em.txn) return fn(em.txn as pg.PoolClient);
-    const client = await this.pool.connect();
+    const client = await this.connect();
     let result: T;
+    let rollbackError: Error | undefined;
     try {
       await driverBeforeBegin(em, client);
       // Create the `afterBeginSql` statements before we send `BEGIN`. If a hook throws, we skip the `ROLLBACK` below,
@@ -286,18 +306,19 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
         await driverAfterBeginAsync(em, client, begun);
         result = await fn(client, begun);
         // `fn` may not have waited for `begun`, i.e. when a flush has no writes. If an `afterBeginSql` statement
-        // failed, throw its error here. Postgres would turn our `COMMIT` into a rollback without returning an error.
+        // failed, throw its error before we run the `beforeCommit` hooks or send a `COMMIT`.
         await begun;
         // If `em.txn` is unset, `flush` has already committed. `em.flush` only allows that when there aren't any
         // `beforeCommit` hooks, so we don't skip any here.
         if (em.txn) {
           await driverBeforeCommit(em, client);
           this.onQuery?.("COMMIT;");
-          await client.query("COMMIT");
+          failIfRolledBack((await client.query("COMMIT")).command);
         }
       } catch (e) {
-        // If `flush` sent a `COMMIT` that failed, Postgres has already rolled back, and this does nothing
-        await client.query("ROLLBACK");
+        // If we already sent a `COMMIT`, the transaction is over, and this `ROLLBACK` does nothing. If the `ROLLBACK`
+        // itself fails, still throw the original error below, because it has the actual cause.
+        await client.query("ROLLBACK").catch((err) => (rollbackError = err));
         // If an `afterBeginSql` statement failed, Postgres rejected every later statement too, saying only that the
         // transaction is aborted. Throw the first error instead, because it has the actual cause.
         await begun;
@@ -307,7 +328,9 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       }
       await driverAfterCommit(em, client);
     } finally {
-      client.release();
+      // If the `ROLLBACK` failed, the transaction may still be open. Have the pool close the connection, so that the
+      // next request doesn't write inside our transaction.
+      this.release(client, rollbackError);
     }
     return result;
   }
@@ -449,6 +472,9 @@ function failIfQueryTimeout(pool: pg.Pool): void {
       "https://github.com/joist-orm/joist-orm/issues/2315",
   );
 }
+
+/** Listens for a connection's `error` events, so that Node doesn't exit (see `PostgresDriver.connect`). */
+function ignoreError(): void {}
 
 /** Returns each value as the text that Postgres sent, without calling the application's type parsers. */
 const rawTypes = { getTypeParser: () => (value: unknown) => value };

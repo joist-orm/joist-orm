@@ -29,7 +29,7 @@ import type {
   QueryResult,
 } from "postgrejs";
 
-import { buildWrites, finishWrites, toPgParams } from "./postgresSql.ts";
+import { buildWrites, failIfRolledBack, finishWrites, toPgParams } from "./postgresSql.ts";
 import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgreJsDriverOpts {
@@ -97,6 +97,9 @@ export class PostgreJsDriver implements Driver<Connection> {
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
       const writes = buildWrites(entityTodos, joinRows);
+      // Without any writes, i.e. after adding and removing the same new tag, let `transaction` send the `COMMIT`. It
+      // checks whether Postgres rolled back instead (see `PostgresDriver.flush`).
+      if (writes.length === 0) commit = false;
       for (const { sql } of writes) this.onQuery?.(sql);
       if (commit) this.onQuery?.("COMMIT;");
       // If a value can't be encoded, `sendPipeline` doesn't send anything. If a write fails, Postgres skips the rest of
@@ -179,10 +182,13 @@ export class PostgreJsDriver implements Driver<Connection> {
         if (em.txn) {
           await driverBeforeCommit(em, client);
           this.onQuery?.("COMMIT;");
-          await executeNativeQuery(client, "COMMIT", []);
+          // Call `client.query` directly, because `executeNativeQuery` doesn't return the `command`
+          failIfRolledBack((await client.query("COMMIT", mappingOptions())).command);
         }
       } catch (error) {
-        await executeNativeQuery(client, "ROLLBACK", []);
+        // If this fails, still throw the original error below, because it has the actual cause. If the transaction is
+        // still open, `client.close` sends another `ROLLBACK`.
+        await executeNativeQuery(client, "ROLLBACK", []).catch(() => {});
         // Prefer the first error, because it has the actual cause (see `PostgresDriver.transaction`)
         await begun;
         throw error;

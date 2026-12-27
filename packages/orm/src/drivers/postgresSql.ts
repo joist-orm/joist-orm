@@ -237,11 +237,15 @@ function m2mBatchDelete(joinTableName: string, todo: JoinRowTodo): Write[] {
 }
 
 /**
- * Throws if Postgres rolled back when we sent a `COMMIT`, given the `command` from the `COMMIT`'s result.
+ * Throws if we sent a `COMMIT`, but Postgres rolled back instead.
  *
- * If a statement in the transaction failed, Postgres rolls back without returning an error for the `COMMIT`. We usually
- * throw the statement's own error first. But if a hook or an `em.transaction` callback caught that error, `em.flush`
- * would report success even though Postgres saved nothing.
+ * Postgres replies to each statement with the command that it ran, which drivers return as `result.command`. If an
+ * earlier statement in the transaction failed, Postgres replies to our `COMMIT` with `ROLLBACK`, and not with an error.
+ *
+ * We usually throw the failed statement's own error first. But if a hook or an `em.transaction` callback caught that
+ * error, `em.flush` would report success even though Postgres saved nothing.
+ *
+ * @param command the `result.command` of our `COMMIT`, i.e. `COMMIT` or `ROLLBACK`
  */
 export function failIfRolledBack(command: string | undefined): void {
   if (command !== "ROLLBACK") return;

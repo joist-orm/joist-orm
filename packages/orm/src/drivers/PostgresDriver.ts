@@ -639,7 +639,7 @@ function warnUnsupportedClientOnce(): void {
  * `int[]`.
  */
 function encodeArrays(bindings: readonly unknown[]): unknown[] {
-  return bindings.map((value) => (Array.isArray(value) ? (encodeArray(value) ?? value) : value));
+  return bindings.map((value) => encodeIfArray(value));
 }
 
 /**
@@ -649,7 +649,12 @@ function encodeArrays(bindings: readonly unknown[]): unknown[] {
  * Encoding a value again doesn't change it, so we can still pass the result to node-pg.
  */
 function encodeBindings(bindings: readonly unknown[]): unknown[] {
-  return encodeArrays(bindings).map((value) => prepareValue(value));
+  return bindings.map((value) => prepareValue(encodeIfArray(value)));
+}
+
+/** Returns `value` as a Postgres array literal if it's an array of simple values, and otherwise as it is. */
+function encodeIfArray(value: unknown): unknown {
+  return Array.isArray(value) ? (encodeArray(value) ?? value) : value;
 }
 
 /** Returns `values` as a Postgres array literal, i.e. `{"a",NULL}`, or undefined if node-pg should encode them. */

@@ -128,7 +128,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     const preloaded = getPreloadedForLoad<U>(this);
     if (preloaded) {
       this.#state = this.#state.applyLoad(preloaded);
-      getEmInternalApi(this.entity.em).cacheManager.invalidateMissingData();
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
 

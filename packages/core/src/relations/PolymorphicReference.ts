@@ -168,8 +168,8 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   private _markLoaded(value: U | undefined): void {
     this.loaded = value;
     this._isLoaded = true;
-    // Loading an entity already does this, but we also get here when the entity was already in memory
-    getEmInternalApi(this.entity.em).cacheManager.invalidateMissingData();
+    // Hydrating a new entity calls `cacheManager.onAnyLoad()`, but we also get here when the target is already in memory or `undefined`.
+    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
   }
 
   private _doGet(opts?: { withDeleted?: boolean }): U | N {

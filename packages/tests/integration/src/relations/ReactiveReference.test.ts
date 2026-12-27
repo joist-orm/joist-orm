@@ -1,5 +1,5 @@
 import { getEmInternalApi } from "joist-core";
-import { ReactionLogger, setReactionLogging } from "joist-orm";
+import { ReactionLogger, assertLoaded, setReactionLogging } from "joist-orm";
 import { stripAnsi } from "joist-utils";
 import { Author, Book, BookReview, newAuthor, newBook, newPublisher, newSmallPublisher } from "src/entities";
 import { insertAuthor, insertBook, insertBookReview, insertPublisher, select, update } from "src/entities/inserts";
@@ -36,7 +36,7 @@ describe("ReactiveReference", () => {
     expect(author.favoriteBook.get).toMatchEntity({ title: "b2" });
   });
 
-  it("recalculates a stale reference when em.populate loads the stored entity after the mutation", async () => {
+  it("recalculates a stale reference once we load missing data, even if em.populate ran after a mutation", async () => {
     // Given an author with a stored favorite book, whose favorite book and books aren't loaded
     await insertAuthor({ first_name: "a1" });
     await insertBook({ author_id: 1, title: "b1" });
@@ -52,6 +52,107 @@ describe("ReactiveReference", () => {
     await author.populate({ books: "reviews" });
     // Then we get the better book
     expect(loaded.favoriteBook.get).toMatchEntity({ title: "b2" });
+  });
+
+  it("reports itself as loaded again after a no-op flush clears a pending mutation", async () => {
+    // Given an author whose stored favorite book is loaded while their books aren't loaded, and a second author
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ id: 2, first_name: "a2" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1", "favoriteBook");
+    const a2 = await em.load(Author, "a:2");
+    // And a2 gains and immediately deletes a book, marking Author.favoriteBook dirty without recalculating a1 on flush
+    const tempBook = newBook(em, { author: a2, title: "temp" });
+    em.delete(tempBook);
+    expect(a1.favoriteBook.isLoaded).toBe(false);
+    // When we flush with no database writes
+    await em.flush();
+    // Then a1's favorite book reports itself as loaded and returns the stored book without crashing
+    expect(a1.favoriteBook.isLoaded).toBe(true);
+    expect(a1.favoriteBook.get).toMatchEntity({ title: "b1" });
+  });
+
+  it("stays unloaded after a no-op flush when the reference was never loaded", async () => {
+    // Given an author whose favorite book and books aren't loaded, and a second author
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ id: 2, first_name: "a2" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    const a2 = await em.load(Author, "a:2");
+    // And a2 gains and immediately deletes a book, then we check a1's unloaded favoriteBook
+    const tempBook = newBook(em, { author: a2, title: "temp" });
+    em.delete(tempBook);
+    expect(a1.favoriteBook.isLoaded).toBe(false);
+    // When we flush with no database writes
+    await em.flush();
+    // Then a1's never-loaded reference still reports itself as unloaded
+    expect(a1.favoriteBook.isLoaded).toBe(false);
+  });
+
+  it("keeps its value after forceReload when isLoaded was checked during a mutation without reading get", async () => {
+    // Given an author whose books and reviews are loaded while favoriteBook was never read, and a second author
+    await insertAuthor({ id: 1, first_name: "a1" });
+    await insertAuthor({ id: 2, first_name: "a2" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 3 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1", { books: "reviews" });
+    const a2 = await em.load(Author, "a:2");
+    // And a2 gains a book, so checking a1.favoriteBook.isLoaded marks it ready to recalculate before any `.get` read
+    newBook(em, { author: a2 });
+    expect(a1.favoriteBook.isLoaded).toBe(true);
+    await em.flush();
+    // When we forceReload a1's books (leaving reviews still in memory)
+    await a1.populate({ hint: "books", forceReload: true });
+    // Then a1's favoriteBook still calculates b1 instead of returning undefined
+    assertLoaded(a1, "favoriteBook");
+    expect(a1.favoriteBook.get).toMatchEntity({ title: "b1" });
+  });
+
+  it("recalculates after forceReload brings in a better book while its dependencies stay loaded", async () => {
+    // Given an author whose favoriteBook was recalculated from loaded books and reviews, and a second author
+    await insertAuthor({ id: 1, first_name: "a1" });
+    await insertAuthor({ id: 2, first_name: "a2" });
+    await insertBook({ id: 1, author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 3 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1", { books: "reviews" });
+    const a2 = await em.load(Author, "a:2");
+    newBook(em, { author: a2 });
+    assertLoaded(a1, "favoriteBook");
+    expect(a1.favoriteBook.get).toMatchEntity({ title: "b1" });
+    await em.flush();
+    // And a higher-rated book is inserted into the database out-of-band
+    await insertBook({ id: 3, author_id: 1, title: "b2" });
+    await insertBookReview({ book_id: 3, rating: 5 });
+    // When we forceReload a1's books and reviews
+    await a1.populate({ hint: { books: "reviews" }, forceReload: true });
+    // Then a1's favoriteBook recalculates to b2
+    expect(a1.favoriteBook.get).toMatchEntity({ title: "b2" });
+  });
+
+  it("resets a hasProperty that read a stale reference once we load the missing data", async () => {
+    // Given an author with a stored favoriteBook whose books aren't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 3 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "favoriteBookTitle");
+    // And the author gains a higher-rated book while books are unloaded
+    newBook(em, { author, title: "b2", reviews: [{ rating: 5 }] });
+    // And we read a hasProperty that caches the stale favoriteBook title
+    expect(author.favoriteBookTitle.get).toBe("b1");
+    // When we load the books and reviews needed to recalculate favoriteBook
+    await author.populate({ books: "reviews" });
+    // Then the hasProperty resets and returns the new favoriteBook title
+    expect(author.favoriteBookTitle.get).toBe("b2");
   });
 
   it("reports the initial value as changed", async () => {
@@ -327,7 +428,7 @@ describe("ReactiveReference", () => {
        "Validating from 3 changed entities... (em.entities=3)↩",
        "  Walked 1 Book.(self) paths, found 1 Book.addRule(Book.ts:134) to validate↩",
        "    [ b:1 ] -> [ b:1 ]↩",
-       "  Walked 1 Book.author paths, found 1 Author.addRule(Author.ts:587) to validate↩",
+       "  Walked 1 Book.author paths, found 1 Author.addRule(Author.ts:594) to validate↩",
        "    [ b:1 ] -> [ a:1 ]↩",
        "  Walked 1 Book.author.books paths, found 1 Book.addRule(Book.ts:86) to validate↩",
        "    [ b:1 ] -> [ b:1 ]↩",

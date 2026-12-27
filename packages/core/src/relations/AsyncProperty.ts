@@ -1,4 +1,5 @@
 import { type Entity } from "src/Entity.ts";
+import { getEmInternalApi } from "src/EntityManager.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type LoadedProperty, type Property } from "src/relations/hasProperty.ts";
@@ -49,6 +50,7 @@ export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl
     return (this.#loadPromise ??= this.fn(this.entity).then((value) => {
       this.#value = value;
       this.#loaded = true;
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
       return value;
     }));
   }

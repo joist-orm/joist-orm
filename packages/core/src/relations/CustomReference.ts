@@ -61,7 +61,8 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   // the value can become stale; we want to each `.get` call to repeatedly evaluate the latest value.
   private loadPromise: Promise<unknown> | undefined;
   #hasBeenSet = false;
-  #isLoaded: boolean | undefined;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  #isLoaded: true | number | undefined;
   #loadHint: LoadHint<T> | undefined;
 
   constructor(
@@ -80,10 +81,16 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get isLoaded(): boolean {
-    if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
-    this.#isLoaded = this.opts.isLoaded(this.entity);
-    return this.#isLoaded;
+    if (this.#isLoaded === true) return true;
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    if (this.#isLoaded === cacheManager.epoch) return false;
+    if (!this.opts.isLoaded(this.entity)) {
+      this.#isLoaded = cacheManager.epoch;
+      return false;
+    }
+    cacheManager.registerAnyWrite(this);
+    this.#isLoaded = true;
+    return true;
   }
 
   resetCache(): void {
@@ -105,7 +112,12 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
         this.loadPromise = this.opts.load(this.entity, opts);
         await this.loadPromise;
         this.loadPromise = undefined;
+        const { cacheManager } = getEmInternalApi(this.entity.em);
         this.#isLoaded = true;
+        cacheManager.onAnyLoad();
+        // On `forceReload`, `this` may already be in `#anyWriteCaches`, so `cacheManager.onAnyLoad()` can clear `#isLoaded`.
+        this.#isLoaded = true;
+        cacheManager.registerAnyWrite(this);
       } else {
         await this.loadPromise;
       }

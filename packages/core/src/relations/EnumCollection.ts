@@ -181,7 +181,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   preload(): void {
     if (getPreloadedForLoad(this)) {
       this.#loaded = true;
-      getEmInternalApi(this.entity.em).cacheManager.invalidateMissingData();
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
 

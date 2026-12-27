@@ -88,7 +88,8 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   implements Cacheable
 {
   abstract fieldName: string;
-  protected loaded = false;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  protected loaded: true | number | undefined;
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
 
@@ -132,10 +133,14 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
   /** Returns whether we can traverse the entire collection without loading more relations. */
   get isLoaded(): boolean {
-    if (this.loaded) return true;
-    // Only cache true. Loading the last missing mentor can complete the path without changing a field.
-    if (!this.isGraphLoaded()) return false;
-    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+    if (this.loaded === true) return true;
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    if (this.loaded === cacheManager.epoch) return false;
+    if (!this.isGraphLoaded()) {
+      this.loaded = cacheManager.epoch;
+      return false;
+    }
+    cacheManager.registerAnyWrite(this);
     this.loaded = true;
     return true;
   }
@@ -145,7 +150,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
    * can change both the collection's membership and which relations we need to load.
    */
   resetCache(): void {
-    this.loaded = false;
+    this.loaded = undefined;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }

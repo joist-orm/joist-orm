@@ -317,7 +317,7 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
 ): entity is Loaded<T, H> {
   if (typeof hint === "string") {
     const relation = getRelationFromMaybePolyKey(entity, hint);
-    return !!relation && typeof relation.load === "function" && relation.isLoaded;
+    return !!relation && typeof relation.load === "function" && isRelationLoaded(relation, true);
   } else if (Array.isArray(hint)) {
     for (const key of hint as string[]) {
       if (!isLoadedForPopulate(entity, key as H)) return false;
@@ -327,7 +327,7 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
     for (const entry of Object.entries(hint as object)) {
       const [key, nestedHint] = entry;
       const relation = getRelationFromMaybePolyKey(entity, key);
-      if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
+      if (!relation || typeof relation.load !== "function" || !isRelationLoaded(relation, true)) return false;
       // Skip calling .get if we wouldn't have any additional loading to do anyway
       if (isProperty(relation) && isEmptyHint(nestedHint)) continue;
       const result = relation.get;

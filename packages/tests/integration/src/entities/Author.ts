@@ -165,6 +165,8 @@ export class Author extends AuthorCodegen {
     taggedBooks: new Map<string, Book[]>(), // For testing invalidation of cached results in hasReactiveAsyncMethod.
     idsOfBooks: undefined as unknown[] | undefined, // For testing invalidation when `em.assignNewIds` assigns ids.
     numberOfBooksCache: undefined as number | undefined, // For testing intermediate cache invalidation in hasReactiveField.
+    // For testing `onInvalidate` callbacks on `numberOfBooks`
+    onNumberOfBooksInvalidate: undefined as (() => void) | undefined,
     beforeFlushRan: false,
     beforeCreateRan: false,
     beforeCreateAsyncRan: false,
@@ -289,7 +291,12 @@ export class Author extends AuthorCodegen {
       a.transientFields.numberOfBooksCalcInvoked++;
       return (a.transientFields.numberOfBooksCache ??= a.books.get.length);
     },
-    { onInvalidate: (a) => (a.transientFields.numberOfBooksCache = undefined) },
+    {
+      onInvalidate: (a) => {
+        a.transientFields.numberOfBooksCache = undefined;
+        a.transientFields.onNumberOfBooksInvalidate?.();
+      },
+    },
   );
 
   /**

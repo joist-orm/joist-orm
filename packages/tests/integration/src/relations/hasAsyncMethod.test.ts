@@ -1,4 +1,4 @@
-import { convertToLoadHint, getMetadata, isLoaded } from "joist-orm";
+import { assertLoaded, convertToLoadHint, getMetadata, isLoaded } from "joist-orm";
 import { Author, Book, Publisher, newAuthor, newBook, newPublisher, newTag } from "src/entities";
 import { insertAuthor, insertBook, insertBookToTag, insertPublisher, insertTag } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
@@ -409,7 +409,7 @@ describe("hasAsyncMethod", () => {
     expect(await author.numberOfBooksPlus.load(10)).toBe(12);
   });
 
-  it("can be called after we load its dependencies directly", async () => {
+  it("reports itself as loaded once we load its dependencies directly", async () => {
     // Given an author whose books aren't loaded
     await insertAuthor({ first_name: "a1" });
     await insertBook({ author_id: 1, title: "b1" });
@@ -420,7 +420,7 @@ describe("hasAsyncMethod", () => {
     // When we load the books directly
     await author.books.load();
     // Then the method is loaded and returns the book ids
-    if (!isLoaded(author, "cachedIdsOfBooks")) throw new Error("cachedIdsOfBooks was not loaded");
+    assertLoaded(author, "cachedIdsOfBooks");
     expect(author.cachedIdsOfBooks.call()).toEqual(["b:1"]);
   });
 });

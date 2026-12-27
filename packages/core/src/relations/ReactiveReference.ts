@@ -108,7 +108,8 @@ export function hasReactiveReference<
  * - If a WIP mutation happens, we invalidate `.isLoaded`, and if we're *no longer loaded*,
  *   we want to keep returning the stale value (as asserted by the tests), but the next
  *   `load` should load the graph & recalculate the value. `em.populate` doesn't recalculate; it only
- *   loads our stored entity (see `loadStored`).
+ *   loads our stored entity (see `loadStored`). If the caller loads the graph another way, i.e. with
+ *   `author.books.load()`, the next `.get` also recalculates the value.
  */
 export class ReactiveReferenceImpl<
   T extends Entity,
@@ -220,13 +221,15 @@ export class ReactiveReferenceImpl<
   get isLoaded(): boolean {
     // If we've cached an isLoaded value, just use that, see https://github.com/joist-orm/joist-orm/issues/1166
     if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
+    cacheManager.register(this);
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
-    const { rm } = getEmInternalApi(this.entity.em);
     if (this.canRecalcSynchronously && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
       // If we're dirty, only being "full" loaded is good enough to recalc
       this.#state = this.#state.enterRecalcMode(this);
       this.#isLoaded = isLoaded(this.entity, this.loadHint);
+      // Until we load the rest of `loadHint`, `.get` returns our stored entity
+      if (!this.#isLoaded) cacheManager.registerMissingData(this, this.#field);
       this.#isCached = false;
     } else {
       // If we've had `.load` called before, assume we're still loaded
@@ -264,9 +267,13 @@ export class ReactiveReferenceImpl<
 
   /** Marks `value` as our loaded, stored value, i.e. so `.get` can return it without recalculating. */
   protected markLoaded(value: U | N): void {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    // Do this before we set `#isLoaded`. An earlier read might have called `registerMissingData` for us,
+    // and then this call resets us too.
+    cacheManager.invalidateMissingData();
     this.#state = new RRRefState<U, N>(this, value);
     this.#isLoaded = true;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    cacheManager.register(this);
   }
 
   /**
@@ -344,9 +351,7 @@ export class ReactiveReferenceImpl<
   }
 
   preload(): void {
-    this.#state = new RRRefState<U, N>(this, this.maybeFindEntity());
-    this.#isLoaded = true;
-    this.#isCached = true;
+    this.markLoaded(this.maybeFindEntity() as U | N);
   }
 
   unload(): void {
@@ -564,7 +569,7 @@ interface RRState<U extends Entity, N extends never | undefined> {
    * is in memory.
    *
    * This method is synchronous because it does not populate `loadHint`. If `isLoaded` later
-   * finds `loadHint` in memory, `_doGet` recalculates with `fn(...)`. Until `load()` populates
+   * finds `loadHint` in memory, `_doGet` recalculates with `fn(...)`. Until a caller loads
    * `loadHint`, `_doGet` keeps returning the last stored value.
    */
   enterRecalcMode(target: ReactiveReferenceImpl<any, any, any, any>): RRFullState<U, N>;

@@ -175,6 +175,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
         for (const added of rows.addedFor(this, this.entity)) maybeAdd(preloaded, added as U);
       }
       this.#state = this.#state.applyLoad(preloaded);
+      getEmInternalApi(this.entity.em).cacheManager.invalidateMissingData();
     }
   }
 

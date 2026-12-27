@@ -206,10 +206,17 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   get isLoaded() {
-    // Skip an expensive isLoaded(subgraph) call if no mutations have happened
+    // Reuse the last answer, because `isLoaded(subgraph)` is expensive. `CacheManager` clears it after a mutation,
+    // or after we load more data (see `registerMissingData`).
     if (this.#isLoaded !== undefined) return this.#isLoaded;
     this.#isLoaded = isLoaded(this.entity, this.loadHint);
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
+    cacheManager.register(this);
+    // If a mutation might have made us stale, check `loadHint` again after we load more data, so `.get` can recalculate.
+    // Without a pending mutation, our stored value is already correct, even if `loadHint` isn't loaded.
+    if (!this.#isLoaded && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
+      cacheManager.registerMissingData(this, this.#field);
+    }
     return this.#isLoaded;
   }
 

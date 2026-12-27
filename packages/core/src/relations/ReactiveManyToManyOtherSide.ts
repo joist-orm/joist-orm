@@ -152,7 +152,10 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   preload(): void {
-    if (getPreloadedForLoad(this)) this.#isLoaded = true;
+    if (getPreloadedForLoad(this)) {
+      this.#isLoaded = true;
+      getEmInternalApi(this.entity.em).cacheManager.invalidateMissingData();
+    }
   }
 
   import(other: ReactiveManyToManyOtherSideImpl<T, U>, mapEntity: (entity: Entity) => Entity): void {

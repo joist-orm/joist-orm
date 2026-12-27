@@ -1,7 +1,7 @@
 import { getEmInternalApi } from "joist-core";
 import { ReactionLogger, setReactionLogging } from "joist-orm";
 import { stripAnsi } from "joist-utils";
-import { Author, Book, BookReview, newAuthor, newPublisher, newSmallPublisher } from "src/entities";
+import { Author, Book, BookReview, newAuthor, newBook, newPublisher, newSmallPublisher } from "src/entities";
 import { insertAuthor, insertBook, insertBookReview, insertPublisher, select, update } from "src/entities/inserts";
 import { newEntityManager, queries, resetQueryCount } from "src/testEm";
 
@@ -16,6 +16,24 @@ describe("ReactiveReference", () => {
     // And we've not explicitly asked for `favoriteBook` to be loaded
     // Then we can access it anyway, because it realizes the load hint is in-memory
     expect(a.favoriteBook.get).toMatchEntity(b1);
+  });
+
+  it("recalculates a stale reference once we load the missing data", async () => {
+    // Given an author with a stored favorite book, whose books aren't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 3 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "favoriteBook");
+    // And the author gains a higher-rated book
+    newBook(em, { author, title: "b2", reviews: [{ rating: 5 }] });
+    // And we read the stored favorite, because we can't compare the ratings until the books load
+    expect(author.favoriteBook.get).toMatchEntity({ title: "b1" });
+    // When we load the author's books and reviews
+    await author.populate({ books: "reviews" });
+    // Then we get the better book
+    expect(author.favoriteBook.get).toMatchEntity({ title: "b2" });
   });
 
   it("reports the initial value as changed", async () => {

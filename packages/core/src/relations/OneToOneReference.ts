@@ -221,6 +221,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   preload(): void {
     this.loaded = getPreloadedForLoad<U>(this)?.[0];
     this._isLoaded = true;
+    getEmInternalApi(this.entity.em).cacheManager.invalidateMissingData();
   }
 
   import(other: OneToOneReferenceImpl<T, U>, findEntity: (e: U) => U): void {

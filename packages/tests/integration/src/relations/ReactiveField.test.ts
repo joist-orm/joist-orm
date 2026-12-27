@@ -19,6 +19,7 @@ import {
   Book,
   BookRange,
   BookReview,
+  Comment,
   Publisher,
   Tag,
   newAuthor,
@@ -412,6 +413,160 @@ describe("ReactiveField", () => {
     c.text = "p2";
     // Then it does fail
     await expect(em.flush()).rejects.toThrow("Publisher name cannot equal the comment text");
+  });
+
+  describe("after we read a stale value", () => {
+    it("recalculates once we load the missing collection", async () => {
+      // Given an author with a stored number of books, whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // And the author gains a second book
+      newBook(em, { author });
+      // And we read the stored number, because we can't count the books until they load
+      expect(author.numberOfBooks.get).toBe(1);
+      // When we load the author's books
+      await author.books.load();
+      // Then we count both books
+      expect(author.numberOfBooks.get).toBe(2);
+    });
+
+    it("recalculates once we load the missing reference", async () => {
+      // Given a book with a stored search value, whose author isn't loaded
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ author_id: 1, title: "b1" });
+      await update("books", { id: 1, search: "stored" });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "reviews");
+      // And we change the title
+      book.title = "b2";
+      // And we read the stored search value, because we can't recalculate it without the author
+      expect(book.search.get).toBe("stored");
+      // When we load the book's author
+      await book.author.load();
+      // Then the search value has the new title (and `-Infinity`, because the book has no reviews)
+      expect(book.search.get).toBe("a1 b2 -Infinity");
+    });
+
+    it("recalculates once we load a polymorphic reference, even if its target is already in memory", async () => {
+      // Given a comment with a stored parentTags value, whose parent isn't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertTag({ name: "t1" });
+      await insertAuthorToTag({ author_id: 1, tag_id: 1 });
+      await insertComment({ text: "c1", parent_author_id: 1, parent_tags: "stored" });
+      const em = newEntityManager();
+      const comment = await em.load(Comment, "comment:1");
+      // And we load the parent author separately, and rename its tag
+      const author = await em.load(Author, "a:1", ["tags", "books"]);
+      author.tags.get[0].name = "t2";
+      expect(comment.parentTags.get).toBe("stored");
+      // When we load the comment's parent, which is already in memory, so Joist doesn't run a query
+      await comment.parent.load();
+      // Then the comment has the tag's new name
+      expect(comment.parentTags.get).toBe("books=0-t2");
+    });
+
+    it("recalculates a dependent property once we load the missing data", async () => {
+      // Given a property that reads the author's stored number of books
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "commentParentInfo");
+      // And we read the property after the author gains a second book
+      newBook(em, { author });
+      expect(author.commentParentInfo.get).toBe("books=1");
+      // When we load the author's books
+      await author.books.load();
+      // Then the property reads the new number
+      expect(author.commentParentInfo.get).toBe("books=2");
+    });
+
+    it("recalculates once we get a polymorphic reference that was not loaded", async () => {
+      // Given a comment with a stored parentTags value, whose parent isn't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertTag({ name: "t1" });
+      await insertAuthorToTag({ author_id: 1, tag_id: 1 });
+      await insertComment({ text: "c1", parent_author_id: 1, parent_tags: "stored" });
+      const em = newEntityManager();
+      const comment = await em.load(Comment, "comment:1");
+      // And we load the parent author separately, and rename its tag
+      const author = await em.load(Author, "a:1", ["tags", "books"]);
+      author.tags.get[0].name = "t2";
+      expect(comment.parentTags.get).toBe("stored");
+      // When we get the comment's parent without loading it, so Joist finds the author in memory
+      expect((comment.parent as any).get).toBe(author);
+      // Then the comment has the tag's new name
+      expect(comment.parentTags.get).toBe("books=0-t2");
+    });
+
+    it("recalculates once em.populate loads a ReactiveReference whose target is already in memory", async () => {
+      // Given a publisher with a stored list of favorite titles
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await update("authors", { id: 1, favorite_book_id: 1 });
+      await update("publishers", { id: 1, titles_of_favorite_books: "stored" });
+      const em = newEntityManager();
+      const publisher = await em.load(Publisher, "p:1", "authors");
+      // And we rename the author's favorite book
+      const book = await em.load(Book, "b:1");
+      book.title = "b2";
+      // And we read the stored titles, because the author's favorite book isn't loaded
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("stored");
+      // When we populate the favorite book
+      await em.populate(publisher.authors.get[0], "favoriteBook");
+      // Then the publisher has the new title
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("b2");
+    });
+
+    it("recalculates even if onInvalidate reads the field while its data is loading", async () => {
+      // Given an author with a stored number of books, whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // And we read the stored number after the author gains a second book
+      newBook(em, { author });
+      expect(author.numberOfBooks.get).toBe(1);
+      // And onInvalidate reads the number again
+      let cache: number | undefined;
+      Object.defineProperty(author.transientFields, "numberOfBooksCache", {
+        get: () => cache,
+        set: (value) => {
+          cache = value;
+          if (value === undefined) author.numberOfBooks.get;
+        },
+      });
+      // When we load the author's books
+      await author.books.load();
+      // Then we count both books
+      expect(author.numberOfBooks.get).toBe(2);
+    });
+
+    it("recalculates other fields before rethrowing an onInvalidate error", async () => {
+      // Given two authors with a stored number of books, whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+      await insertBook({ author_id: 2, title: "b1" });
+      const em = newEntityManager();
+      const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+      // And we read the stored numbers after a2 gains a second book
+      newBook(em, { author: a2 });
+      expect(a1.numberOfBooks.get).toBe(1);
+      expect(a2.numberOfBooks.get).toBe(1);
+      // And a1's onInvalidate throws
+      Object.defineProperty(a1.transientFields, "numberOfBooksCache", {
+        set: () => {
+          throw new Error("Failed to clear a1's number");
+        },
+      });
+      // When we load a2's books
+      await expect(a2.books.load()).rejects.toThrow("Failed to clear a1's number");
+      // Then we still count both of a2's books
+      await a2.books.load();
+      expect(a2.numberOfBooks.get).toBe(2);
+    });
   });
 
   describe("dirty tracking", () => {

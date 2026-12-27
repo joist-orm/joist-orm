@@ -116,11 +116,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
     await (this.#loadPromise ??= this._loadFromJoinTable()
       .then((loaded) => {
-        this.#loadedMode = "ref";
-        this.#isLoaded = true;
         this.#loaded = loaded;
-        this.#views.resetCache();
-        getEmInternalApi(this.entity.em).cacheManager.register(this);
+        this._markLoaded("ref");
       })
       .finally(() => {
         this.#loadPromise = undefined;
@@ -146,11 +143,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       !this.#isJoinTableLoaded || opts?.forceReload ? this._loadFromJoinTable() : undefined,
     ])
       .then(() => {
-        this.#loadedMode = "full";
-        this.#isLoaded = true;
-        this.#isCached = false;
-        this.#views.resetCache();
-        getEmInternalApi(this.entity.em).cacheManager.register(this);
+        this._markLoaded("full");
       })
       .finally(() => {
         this.#recalcPromise = undefined;
@@ -161,15 +154,18 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   get isLoaded(): boolean {
     if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
+    cacheManager.register(this);
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
-    const maybeDirty = getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    const maybeDirty = rm.isMaybePendingRecalc(this.entity, this.fieldName);
     if (maybeDirty) {
       // ReactiveReferences can mark themselves isLoaded when merely their
       // loadHint is loaded, but for ReactiveManyToMany we need to also have
       // our old join rows loaded, to tell who needs to be removed
       this.#loadedMode = "full";
       this.#isLoaded = this.#isJoinTableLoaded && isLoaded(this.entity, this.loadHint);
+      // Until we load `loadHint` and our old join rows, `.get` returns our stored members
+      if (!this.#isLoaded) cacheManager.registerMissingData(this, this.#field);
       this.#isCached = false;
     } else {
       // If we've had `.load` called before, assume we're still loaded
@@ -350,12 +346,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const preloaded = api.getPreloadedRelation<U>(this.entity, this.fieldName);
     if (preloaded) {
       this.#loaded = preloaded;
-      this.#loadedMode = "ref";
       this.#isJoinTableLoaded = true;
-      this.#isLoaded = true;
-      this.#isCached = false;
-      this.#views.resetCache();
-      api.cacheManager.register(this);
+      this._markLoaded("ref");
     }
   }
 
@@ -378,6 +370,19 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.#field.fieldName);
+  }
+
+  /** Marks us as loaded, and lets the fields that were missing our members recalculate. */
+  private _markLoaded(mode: "ref" | "full"): void {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    // Do this before we set `#isLoaded`. An earlier read might have called `registerMissingData` for us,
+    // and then this call resets us too.
+    cacheManager.invalidateMissingData();
+    this.#loadedMode = mode;
+    this.#isLoaded = true;
+    this.#isCached = false;
+    this.#views.resetCache();
+    cacheManager.register(this);
   }
 
   /** Loads the previous membership so recalculation and deletion can remove its join rows. */

@@ -145,8 +145,8 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
       // loads only the stored values of derived fields. I.e. `commentParentInfo` loads the stored `numberOfBooks`,
       // but not `books`, and we can still return a value after the author gains a book.
       const loaded = isLoaded(this.entity, this.loadHint, true);
-      // Only cache `true`. If a caller loads missing dependencies directly, `CacheManager` does not run
-      // and cannot clear a cached `false`.
+      // Only cache `true`. When a caller loads missing dependencies directly, `CacheManager` resets only the fields
+      // from `registerMissingData` and their dependents, so it might not clear a cached `false` here.
       if (loaded) this._markLoaded();
       return loaded;
     } finally {

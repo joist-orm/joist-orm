@@ -43,6 +43,10 @@ export class CacheManager {
   // Count of non-empty target buckets so writes can skip invalidation in O(1).
   #activeTargets = 0;
   #anyWriteCaches = new Set<Cacheable>();
+  // Derived fields that might be stale, but can't recalculate until we load more data.
+  // I.e. `a1.numberOfBooks`, after a1 gains a book while `a1.books` is unloaded.
+  // We keep each `Field` so that we can also reset the caches that depend on it.
+  #missingData = new Map<Cacheable, Field>();
 
   /**
    * Registers a cache target under its `cacheTargetId` so Joist resets it when a trigger field for that target changes.
@@ -61,6 +65,46 @@ export class CacheManager {
   /** Registers `target` to reset on any entity mutation in this EntityManager. */
   registerAnyWrite(target: Cacheable): void {
     this.#anyWriteCaches.add(target);
+  }
+
+  /**
+   * Registers a derived field that might be stale but can't recalculate yet, so Joist resets it when we load more data.
+   *
+   * `register` isn't enough, because it resets a cache only when a field changes, and loading data doesn't change any
+   * fields.
+   *
+   * I.e. a1 gains a book, but `a1.books` isn't loaded:
+   *
+   * - `a1.numberOfBooks.isLoaded` is false, and `.get` returns its stored value, 1. This field registers itself.
+   * - `a1.commentParentInfo` reads that 1, so its `isLoaded` is true, but it caches the stale "books=1". It can't tell
+   *   that it's stale, so it doesn't register. We reset it because it depends on `numberOfBooks`.
+   *
+   * After we load `a1.books`, both recalculate with 2 books.
+   */
+  registerMissingData(target: Cacheable, field: Field): void {
+    this.#missingData.set(target, field);
+  }
+
+  /**
+   * Resets the fields from `registerMissingData`, and the caches that depend on them.
+   *
+   * We don't track the missing data per field, so call this after any relation or entity loads. If a field is still
+   * missing data, it registers again on its next read.
+   */
+  invalidateMissingData(): void {
+    if (!this.#missingData.size) return;
+    const missingData = this.#missingData;
+    // Swap the map first, because an `onInvalidate` callback might read a field that is still missing data,
+    // and that read registers the field again.
+    this.#missingData = new Map();
+    this.invalidateAnyWrite();
+    try {
+      resetAll(missingData.keys());
+    } finally {
+      // Also reset the dependent caches, because they might hold a result from the stale value.
+      // I.e. `a1.commentParentInfo` caches "books=1" from `a1.numberOfBooks`.
+      this.invalidateFields(new Set(missingData.values()));
+    }
   }
 
   /** Resets any-write caches and every registered cache that depends on the changed field. */
@@ -143,16 +187,27 @@ export class CacheManager {
       // Detach before callbacks so they can register fresh results under this target id.
       this.#cachesByTargetId[targetId] = undefined;
       this.#activeTargets--;
-      for (const target of set) {
-        try {
-          target.resetCache();
-        } catch (error) {
-          firstFailure ??= { error };
-        }
+      try {
+        resetAll(set);
+      } catch (error) {
+        firstFailure ??= { error };
       }
     }
     if (firstFailure) throw firstFailure.error;
   }
+}
+
+/** Resets every target before rethrowing the first callback error, so a throw cannot leave later targets stale. */
+function resetAll(targets: Iterable<Cacheable>): void {
+  let firstFailure: { error: unknown } | undefined;
+  for (const target of targets) {
+    try {
+      target.resetCache();
+    } catch (error) {
+      firstFailure ??= { error };
+    }
+  }
+  if (firstFailure) throw firstFailure.error;
 }
 
 /** Returns each target id once per batch. A second reset would clear fresh results from the first callback. */

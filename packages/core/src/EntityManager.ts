@@ -2733,6 +2733,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     if (refreshedMetas) {
       this.#cacheManager.invalidateEntities(refreshedMetas);
     }
+    // Loading an entity also loads the many-to-one references to it, without a call to `load()`.
+    // I.e. once a1 is in memory, `b1.author.isLoaded` is true, so `b1.search` can recalculate.
+    this.#cacheManager.invalidateMissingData();
 
     return entities;
   }

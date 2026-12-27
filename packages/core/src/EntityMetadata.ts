@@ -104,6 +104,8 @@ export interface EntityMetadata<T extends Entity = any> {
   simpleCommitRules?: SimpleRule[];
   /** Lazily-cached: whether flushing an entity of this type could trigger any `addCommitRule` work. */
   hasCommitRules?: boolean;
+  /** Lazily-cached: whether this type or its base types have any `config.beforeCommit` hooks. */
+  hasBeforeCommitHooks?: boolean;
   /** The lazily-cached set of own `lazy` primitive field names, i.e. columns excluded from the default SELECT. */
   lazyFieldNames?: ReadonlySet<string>;
   /** The lazily-cached list of sync-derived (`hasReactiveField`-less) field names, recalced during flush. */

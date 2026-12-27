@@ -2396,9 +2396,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           pluginManager.hasHook("afterWrite") ||
           Object.keys(commitRuleTodos).length > 0 ||
           Object.keys(commitRuleJoinRowTodos).length > 0 ||
-          [...new Set(Array.from(allFlushedEntities, (e) => getMetadata(e)))].some((meta) =>
-            metaHasHook(meta, "beforeCommit"),
-          );
+          anyHasBeforeCommitHooks(allFlushedEntities);
         const writeTodos = async (_txn?: unknown, begun?: Promise<unknown>) => {
           do {
             if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
@@ -4210,6 +4208,13 @@ async function runHookOnTodos(
     }
   }
   if (entities) return runHook(ctx, hook, entities);
+}
+
+/** Returns whether any of the `entities` have a `config.beforeCommit` hook. */
+function anyHasBeforeCommitHooks(entities: Set<EntityW>): boolean {
+  // Use a loop, because `Set` doesn't have `some`, and a large flush shouldn't copy its entities just to check this
+  for (const e of entities) if (getMetadata(e).hasBeforeCommitHooks) return true;
+  return false;
 }
 
 /** Returns whether `meta`'s base/self/sub hierarchy has any `hook` functions registered. */

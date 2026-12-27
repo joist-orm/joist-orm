@@ -1,10 +1,10 @@
 import { Plugin, sql } from "joist-orm";
-import { Author, Child, newAuthorStat } from "src/entities";
-import { insertAuthor, insertChild, select, update } from "src/entities/inserts";
+import { Author, Child, SmallPublisher, newAuthorStat } from "src/entities";
+import { insertAuthor, insertChild, insertPublisher, select, update } from "src/entities/inserts";
 import { knex, newEntityManager } from "src/testEm";
 
-// `Child` and `AuthorStat` have no hooks, commit rules, or reactive fields, so with `pg`, `em.flush` sends the `COMMIT`
-// together with its writes. The last three tests give it a reason to wait.
+// `Child` and `AuthorStat` have no hooks, commit rules, or reactive fields, so `em.flush` sends the `COMMIT` together with
+// its writes. Some of the tests give it a reason to wait.
 describe("EntityManager.earlyCommit", () => {
   it("saves none of a flush's changes when one row has an optimistic lock collision", async () => {
     // Given two children that we've renamed
@@ -117,6 +117,18 @@ describe("EntityManager.earlyCommit", () => {
     await expect(em.flush()).rejects.toThrow("plugin failed");
     // Then the child isn't saved
     expect(await select("children")).toEqual([]);
+  });
+
+  it("runs a beforeCommit hook from the entity's base type", async () => {
+    // Given a small publisher, whose base type `Publisher` has a `config.beforeCommit` hook
+    await insertPublisher({ name: "p1" });
+    const em = newEntityManager();
+    const publisher = await em.load(SmallPublisher, "p:1");
+    // When we change its city, which has no other work to run before the COMMIT
+    publisher.city = "c2";
+    await em.flush();
+    // Then the hook ran
+    expect(publisher.transientFields.changedInBeforeCommit).toEqual(["city", "updatedAt"]);
   });
 
   it("saves nothing when a beforeCommit hook fails", async () => {

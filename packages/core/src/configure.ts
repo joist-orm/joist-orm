@@ -149,6 +149,9 @@ function installReactiveMetadataGetters(metas: EntityMetadata[]): void {
         .filter((rule) => rule.hint === undefined)
         .map((rule) => ({ ...rule, evaluation: new EvaluationSlot(`${meta.type}.${rule.name}`) }));
     });
+    defineLazyGetter(meta, "hasBeforeCommitHooks", function buildHasBeforeCommitHooks() {
+      return getBaseAndSelfMetas(meta).some((m) => m.config.__data.hooks.beforeCommit.length > 0);
+    });
     defineLazyGetter(meta, "hasCommitRules", function buildHasCommitRules() {
       // True if flushing an entity of this type could trigger commit-rule work, so `em.flush` can
       // skip the whole commit-rule pass otherwise. We need *both* checks because hinted and

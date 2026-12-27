@@ -1,6 +1,9 @@
+import type { Socket } from "node:net";
+
 import { fail, newPgConnectionConfig, sql } from "joist-orm";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
 import { Connection, DataTypeOIDs, GlobalTypeMap, Pool } from "postgrejs";
+import { countWaits } from "src/drivers/countWaits";
 import { Child, EntityManager, SmallPublisher, SmallPublisherGroup } from "src/entities";
 import { insertChild, select, update } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
@@ -93,6 +96,33 @@ describe("PostgreJsDriver.transaction", () => {
     ]);
   });
 
+  it("waits for one round trip when a flush has no new entities", async () => {
+    // Given a child that we've renamed
+    await insertChild({ name: "c1" });
+    const em = newSingleConnectionEm();
+    const child = await em.load(Child, "child:1");
+    child.name = "c2";
+    // And SQL to run when the transaction begins
+    em.afterBeginSql(() => [sql`select set_config('joist.test', ${"1"}, true)`]);
+    // When we flush
+    const waits = await countWaits(await getSocket(), () => em.flush());
+    // Then we only waited for the COMMIT
+    expect(waits).toBe(1);
+  });
+
+  it("waits for two round trips when a flush has a new entity", async () => {
+    // Given a connection that has already saved a child, because PostgreJS waits to prepare the SQL for new ids once
+    const em = newSingleConnectionEm();
+    em.create(Child, { name: "c1" });
+    await em.flush();
+    // And a new child
+    em.create(Child, { name: "c2" });
+    // When we flush
+    const waits = await countWaits(await getSocket(), () => em.flush());
+    // Then we waited for the new id, and for the COMMIT
+    expect(waits).toBe(2);
+  });
+
   it("saves nothing when afterBeginSql fails", async () => {
     // Given a child that we've renamed
     await insertChild({ name: "c1" });
@@ -166,6 +196,13 @@ describe("PostgreJsDriver.transaction", () => {
       pipelineSpy.mockRestore();
     }
     return log;
+  }
+
+  /** Returns the socket of the pool's only connection. */
+  async function getSocket(): Promise<Socket> {
+    const client = await pool.acquire();
+    await client.close();
+    return (client as any)._intlCon.socket._socket;
   }
 
   /** Creates an `EntityManager` that shares the single-connection `pool`. */

@@ -1,6 +1,9 @@
+import type { Socket } from "node:net";
+
 import { fail, newPgConnectionConfig, sql } from "joist-orm";
 import { PostgresDriver } from "joist-orm/pg";
 import pg from "pg";
+import { countWaits } from "src/drivers/countWaits";
 import {
   Author,
   Child,
@@ -129,6 +132,30 @@ describe("PostgresDriver.transaction", () => {
     ]);
   });
 
+  it("waits for one round trip when a flush has no new entities", async () => {
+    // Given a child that we've renamed
+    await insertChild({ name: "c1" });
+    const em = newSingleConnectionEm();
+    const child = await em.load(Child, "child:1");
+    child.name = "c2";
+    // And SQL to run when the transaction begins
+    em.afterBeginSql(() => [sql`select set_config('joist.test', ${"1"}, true)`]);
+    // When we flush
+    const waits = await countWaits(await getSocket(), () => em.flush());
+    // Then we only waited for the COMMIT
+    expect(waits).toBe(1);
+  });
+
+  it("waits for two round trips when a flush has a new entity", async () => {
+    // Given a new child
+    const em = newSingleConnectionEm();
+    em.create(Child, { name: "c1" });
+    // When we flush
+    const waits = await countWaits(await getSocket(), () => em.flush());
+    // Then we waited for the new id, and for the COMMIT
+    expect(waits).toBe(2);
+  });
+
   it("saves nothing when onQuery throws for one of the writes", async () => {
     // Given a driver whose `onQuery` throws for one table's INSERT
     function onQuery(query: string): void {
@@ -240,6 +267,13 @@ describe("PostgresDriver.transaction", () => {
       spy.mockRestore();
     }
     return log;
+  }
+
+  /** Returns the socket of the pool's only connection. */
+  async function getSocket(): Promise<Socket> {
+    const client = await pool.connect();
+    client.release();
+    return (client as any).connection.stream;
   }
 
   /** Creates an `EntityManager` that shares the single-connection `pool`. */

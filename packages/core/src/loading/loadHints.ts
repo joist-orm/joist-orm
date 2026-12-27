@@ -232,7 +232,12 @@ export type ValidLoadHint<T extends Entity, H> =
             : // Use the message as the type, because TypeScript prints the type in its error. Wrap it in a tuple,
               // because a plain string would turn a hint like `{ books: {}, publsher: "authors" }` into `never`,
               // and then TypeScript would report the valid `books` key too.
-              [`${K & string} is not a valid load hint`];
+              //
+              // For a computed key, i.e. `{ [key]: {} }` where `key` is `"books" | "comments"`, TypeScript only tells us
+              // that `K` is a `string`. The key may be misspelled, so reject it, and suggest a cast that names the keys.
+              string extends K
+              ? ["cast hints with a computed key, i.e. { [key]: {} } as Record<typeof key, {}>"]
+              : [`${K & string} is not a valid load hint`];
       };
 
 /**

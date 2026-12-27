@@ -102,7 +102,7 @@ export class EnumCollectionImpl<T extends Entity, E>
       if (this.#pendingSet) {
         const pending = this.#pendingSet;
         this.#pendingSet = undefined;
-        this.#applySet(pending);
+        this._applySet(pending);
       }
     }
     return this.get;
@@ -115,7 +115,7 @@ export class EnumCollectionImpl<T extends Entity, E>
       return;
     }
     if (this.#loaded && this.get.includes(code)) return;
-    this.#joinRows.addNew(this, this.entity, this.#idOf(code));
+    this._joinRows.addNew(this, this.entity, this._idOf(code));
   }
 
   remove(code: E): void {
@@ -124,7 +124,7 @@ export class EnumCollectionImpl<T extends Entity, E>
       remove(this.#pendingSet, code);
       return;
     }
-    this.#joinRows.addRemove(this, this.entity, this.#idOf(code));
+    this._joinRows.addRemove(this, this.entity, this._idOf(code));
   }
 
   set(codes: readonly E[]): void {
@@ -135,7 +135,7 @@ export class EnumCollectionImpl<T extends Entity, E>
       getEmInternalApi(this.entity.em).pendingLoads.add(this as any);
       return;
     }
-    this.#applySet(codes);
+    this._applySet(codes);
   }
 
   async includes(code: E): Promise<boolean> {
@@ -159,7 +159,7 @@ export class EnumCollectionImpl<T extends Entity, E>
       throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
     }
     if (!this.#get) {
-      this.#get = Object.freeze(this.#codesFor(this.entity)) as E[];
+      this.#get = Object.freeze(this._codesFor(this.entity)) as E[];
       getEmInternalApi(this.entity.em).cacheManager.register(this);
     }
     return this.#get;
@@ -197,7 +197,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   import(other: EnumCollectionImpl<T, E>, mapEntity: (entity: Entity) => Entity): void {
     if (!other.isLoaded) return;
     this.#loaded = true;
-    this.#joinRows.importRows(this, other, mapEntity);
+    this._joinRows.importRows(this, other, mapEntity);
   }
 
   maybeCascadeDelete(): void {
@@ -206,7 +206,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   async cleanupOnEntityDeleted(): Promise<void> {
     // The db cascade-deletes our join rows, so just drop any pending in-memory changes for us.
-    this.#joinRows.removeAllFor(this.columnName, this.entity);
+    this._joinRows.removeAllFor(this.columnName, this.entity);
     this.resetCache();
   }
 
@@ -226,24 +226,24 @@ export class EnumCollectionImpl<T extends Entity, E>
     return `EnumCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, enum: ${this.#field.enumDetailType.name})`;
   }
 
-  #applySet(codes: readonly E[]): void {
+  private _applySet(codes: readonly E[]): void {
     const current = this.get;
     for (const code of current) if (!codes.includes(code)) this.remove(code);
     for (const code of codes) if (!current.includes(code)) this.add(code);
   }
 
   /** The current (non-deleted) codes for `entity`, sorted by enum id for a stable order. */
-  #codesFor(entity: Entity): E[] {
-    return (this.#joinRows.getOthers(this.columnName, entity) as number[])
+  private _codesFor(entity: Entity): E[] {
+    return (this._joinRows.getOthers(this.columnName, entity) as number[])
       .sort((a, b) => a - b)
       .map((id) => this.#field.enumDetailType.findById(id)!.code as E);
   }
 
-  #idOf(code: E): number {
+  private _idOf(code: E): number {
     return this.#field.enumDetailType.getByCode(code).id;
   }
 
-  get #joinRows() {
+  private get _joinRows() {
     return getEmInternalApi(this.entity.em).joinRows(this);
   }
 

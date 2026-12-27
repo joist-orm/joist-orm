@@ -124,7 +124,7 @@ export class AsyncDefault<T extends Entity> {
     try {
       // Ensure our dependencies have been set
       // (...and only wait on dependencies that are actively being calculated)
-      const deps = this.deps(baseMetadata).filter((dep) => dt.hasMaybePending(dep.meta));
+      const deps = this.#getDeps(baseMetadata).filter((dep) => dt.hasMaybePending(dep.meta));
       if (deps.length > 0) {
         // console.log(
         //   "WAITING ON",
@@ -142,7 +142,7 @@ export class AsyncDefault<T extends Entity> {
             if (!isRelation(baseMetadata.allFields[this.fieldName])) {
               const hasBeenSet = this.fieldName in getInstanceData(entity).data;
               if (!hasBeenSet) {
-                const value = await this.getValue(entity, ctx);
+                const value = await this.#getValue(entity, ctx);
                 if (value !== undefined) {
                   (entity as any)[this.fieldName] = value;
                 }
@@ -150,7 +150,7 @@ export class AsyncDefault<T extends Entity> {
             } else {
               const value = (entity as any)[this.fieldName];
               if (isLoadedReference(value) && !value.isSet && !value.hasBeenSet) {
-                const val = await this.getValue(entity, ctx);
+                const val = await this.#getValue(entity, ctx);
                 if (val !== undefined) {
                   value.set(val);
                 }
@@ -214,14 +214,14 @@ export class AsyncDefault<T extends Entity> {
   }
 
   /** For the given `entity`, returns what the default value should be. */
-  private getValue(entity: T, ctx: any): Promise<any> {
+  #getValue(entity: T, ctx: any): Promise<any> {
     // We can't convert this until now, since it requires the `metadata`
     this.#loadHint ??= convertToLoadHint(getMetadata(entity), this.fieldHint);
     return entity.em.populate(entity, this.#loadHint).then((loaded) => this.fn(loaded, ctx));
   }
 
   // Calc once and cache
-  private deps(meta: EntityMetadata): DefaultDependency[] {
+  #getDeps(meta: EntityMetadata): DefaultDependency[] {
     return (this.#deps ??= getDefaultDependencies(meta, this.fieldName, this.fieldHint));
   }
 }

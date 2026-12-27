@@ -71,7 +71,7 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
       this.#locallyAdded.push(other);
     }
     // This will no-op and mark other dirty if necessary
-    this.#getOtherRelation(other).set(this.entity);
+    this._getOtherRelation(other).set(this.entity);
   }
 
   remove(other: U): void {
@@ -80,7 +80,7 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
       this.#locallyRemoved.push(other);
     }
     // This will no-op and mark other dirty if necessary
-    this.#getOtherRelation(other).set(undefined);
+    this._getOtherRelation(other).set(undefined);
   }
 
   get hasBeenSet() {
@@ -117,7 +117,7 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
   }
 
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
-  #getOtherRelation(other: U): ManyToOneReferenceImpl<U, T, any> {
+  private _getOtherRelation(other: U): ManyToOneReferenceImpl<U, T, any> {
     return (other as U)[this.otherFieldName] as any;
   }
 
@@ -131,15 +131,15 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 class PluginOneToManyLargeCollection<T extends Entity, U extends Entity> extends OneToManyLargeCollection<T, U> {
   override async find(id: IdOf<U>): Promise<U | undefined> {
     const value = await super.find(id);
-    return this.filter(value ? [value] : [])[0];
+    return this._filter(value ? [value] : [])[0];
   }
 
   override async includes(other: U): Promise<boolean> {
-    return this.filter([other]).length > 0 && super.includes(other);
+    return this._filter([other]).length > 0 && super.includes(other);
   }
 
   /** Projects lookup results without changing physical membership. */
-  private filter(values: readonly U[]): U[] {
+  private _filter(values: readonly U[]): U[] {
     return filterVisible(this.entity, this.fieldName, values);
   }
 }

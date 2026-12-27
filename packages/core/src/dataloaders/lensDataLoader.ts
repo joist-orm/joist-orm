@@ -1,6 +1,6 @@
 import type DataLoader from "dataloader";
 import { type Entity } from "src/Entity.ts";
-import { type EntityManager, type MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
+import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import {
   type EntityMetadata,
   type ManyToOneField,
@@ -189,7 +189,7 @@ export function lensDataLoader<T extends Entity>(
     });
 
     // Get back `__source_id, target.*`
-    const rows = await em["executeFind"](target, lensOperation, query, {});
+    const rows = await getEmInternalApi(em).executeFind(target, lensOperation, query, {});
 
     // Group the target entities (i.e. BookReview) by the source id we reached them from.
     const entitiesBySourceId = new Map<DbId, T[]>(

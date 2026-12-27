@@ -1,6 +1,6 @@
 import type DataLoader from "dataloader";
 import type { Entity } from "src/Entity.ts";
-import type { EntityManager, MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
+import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import { type Field, getMetadata } from "src/EntityMetadata.ts";
 import { maybeAddNotSoftDeleted } from "src/queries/entityQueryUtils.ts";
 import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
@@ -48,7 +48,7 @@ export function findByUniqueDataLoader<T extends Entity>(
         throw new Error(`Unsupported field ${field.fieldName}`);
     }
 
-    const rows = await em["executeFind"](meta, findByUniqueOperation, query, {});
+    const rows = await getEmInternalApi(em).executeFind(meta, findByUniqueOperation, query, {});
 
     const rowsByValue = groupBy(rows, (row) => row[column.columnName]);
 

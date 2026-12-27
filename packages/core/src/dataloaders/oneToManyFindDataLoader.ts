@@ -67,8 +67,8 @@ export function oneToManyFindDataLoader<T extends Entity, U extends Entity>(
       // Skip maybeAddOrderBy b/c we're only returning 1 result
       // maybeAddNotSoftDeleted(conditions, meta, alias, "include");
 
-      const rows = await em["executeFind"](collection.otherMeta, oneToManyFindOperation, query, {});
       const api = getEmInternalApi(em);
+      const rows = await api.executeFind(collection.otherMeta, oneToManyFindOperation, query, {});
       api.hydrate(collection.otherMeta.cstr, rows);
 
       const isPoly = collection.otherMeta.allFields[collection.otherFieldName].kind === "poly";

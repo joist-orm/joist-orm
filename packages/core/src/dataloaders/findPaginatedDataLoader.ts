@@ -49,19 +49,20 @@ export function findPaginatedDataLoader<T extends Entity>(
         const { prepared, bindings } = entries[0];
         const { findSettings } = prepared;
         const query = cloneQueryWithBindings(prepared.query, bindings);
+        const api = getEmInternalApi(em);
 
         if (entries.length === 1) {
           // Skip batching & just execute the query as-is
-          const { preloader } = getEmInternalApi(em);
+          const { preloader } = api;
           const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
-          const rowData = await em["executePreparedFindRowData"](meta, findOperation, query, findSettings, false);
-          const entities = em["hydrateAndFinalize"](type, rowData, {
+          const rowData = await api.executePreparedFindRowData(meta, findOperation, query, findSettings, false);
+          const entities = api.hydrateAndFinalize(type, rowData, {
             sidecars: (entities) => preloadHydrator?.(rowData, entities),
           });
           return [filterDeletedEntities(em, entities)];
         }
 
-        const { preloader } = getEmInternalApi(em);
+        const { preloader } = api;
         const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
 
         // Now craft the actual batched query
@@ -85,7 +86,7 @@ export function findPaginatedDataLoader<T extends Entity>(
           orderBys: [],
         };
 
-        const rowData = await em["executePreparedFindRowData"](
+        const rowData = await api.executePreparedFindRowData(
           meta,
           findOperation,
           query2,
@@ -93,7 +94,7 @@ export function findPaginatedDataLoader<T extends Entity>(
           false,
         );
         const results = entries.map(() => [] as T[]);
-        em["hydrateAndFinalize"](type, rowData, {
+        api.hydrateAndFinalize(type, rowData, {
           sidecars: (entities) => {
             preloadHydrator?.(rowData, entities);
             // Read tags before compaction drops rows already present in the identity map.

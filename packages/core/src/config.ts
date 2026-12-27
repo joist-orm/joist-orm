@@ -107,7 +107,7 @@ export class ConfigApi<T extends Entity, C> {
    * need to check the constraint by hand ahead of time, before calling `em.flush`.
    */
   addConstraintMessage(constraintName: string, validationError: string) {
-    this.ensurePreBoot(getCallerName(), "addConstraintMessage");
+    this.#ensurePreBoot(getCallerName(), "addConstraintMessage");
     constraintNameToValidationError[constraintName] = validationError;
   }
 
@@ -122,7 +122,7 @@ export class ConfigApi<T extends Entity, C> {
    * entities forming the cycle), and should return a validation error string.
    */
   addCycleRule(fieldName: string & keyof T, messageFn: (entity: T, cyclePath: Entity[]) => string) {
-    this.ensurePreBoot(getCallerName(), "addCycleRule");
+    this.#ensurePreBoot(getCallerName(), "addCycleRule");
     this.__data.cycleMessages[fieldName] = messageFn;
     // Register a reactive rule that loads the recursive collection and catches cycle errors.
     // The rule uses the recursive collection's underlying relation as a reactive hint so it
@@ -156,7 +156,7 @@ export class ConfigApi<T extends Entity, C> {
   ): void {
     // Keep the name for easy debugging/tracing later
     const name = `addRule(${getCallerName()})`;
-    this.ensurePreBoot(name, "addRule");
+    this.#ensurePreBoot(name, "addRule");
     pushValidationRule(
       this.__data.rules,
       name,
@@ -194,7 +194,7 @@ export class ConfigApi<T extends Entity, C> {
   ): void {
     // Keep the name for easy debugging/tracing later
     const name = `addCommitRule(${getCallerName()})`;
-    this.ensurePreBoot(name, "addCommitRule");
+    this.#ensurePreBoot(name, "addCommitRule");
     pushValidationRule(
       this.__data.commitRules,
       name,
@@ -211,17 +211,17 @@ export class ConfigApi<T extends Entity, C> {
 
   /** Deletes any entity/entities pointed to by `relation` when this entity is deleted. */
   cascadeDelete(relation: keyof RelationsIn<T> & LoadHint<T>): void {
-    this.ensurePreBoot(getCallerName(), "cascadeDelete");
+    this.#ensurePreBoot(getCallerName(), "cascadeDelete");
     this.__data.cascadeDeleteFields.push(relation);
   }
 
   touchOnChange(relation: keyof RelationsIn<T>): void {
-    this.ensurePreBoot(getCallerName(), "touchOnChange");
+    this.#ensurePreBoot(getCallerName(), "touchOnChange");
     this.__data.touchOnChange.add(relation);
   }
 
-  private addHook(hook: EntityHook, ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>) {
-    this.ensurePreBoot(getCallerName(), "addHook");
+  #addHook(hook: EntityHook, ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>) {
+    this.#ensurePreBoot(getCallerName(), "addHook");
     if (typeof ruleOrHint === "function") {
       this.__data.hooks[hook].push(ruleOrHint);
     } else {
@@ -248,13 +248,13 @@ export class ConfigApi<T extends Entity, C> {
   beforeDelete<H extends LoadHint<T>>(populate: H, fn: HookFn<Loaded<T, H>, C>): void;
   beforeDelete(fn: HookFn<T, C>): void;
   beforeDelete(ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>): void {
-    this.addHook("beforeDelete", ruleOrHint, maybeFn);
+    this.#addHook("beforeDelete", ruleOrHint, maybeFn);
   }
 
   beforeFlush<H extends LoadHint<T>>(populate: H, fn: HookFn<Loaded<T, H>, C>): void;
   beforeFlush(fn: HookFn<T, C>): void;
   beforeFlush(ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>): void {
-    this.addHook("beforeFlush", ruleOrHint, maybeFn);
+    this.#addHook("beforeFlush", ruleOrHint, maybeFn);
   }
 
   // beforeCreate still needs to take a hint because even though the entity itself is New<T>, we might want to load
@@ -262,27 +262,27 @@ export class ConfigApi<T extends Entity, C> {
   beforeCreate<H extends LoadHint<T>>(populate: H, fn: HookFn<Loaded<T, H>, C>): void;
   beforeCreate(fn: HookFn<T, C>): void;
   beforeCreate(ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>): void {
-    this.addHook("beforeCreate", ruleOrHint, maybeFn);
+    this.#addHook("beforeCreate", ruleOrHint, maybeFn);
   }
 
   beforeUpdate<H extends LoadHint<T>>(populate: H, fn: HookFn<Loaded<T, H>, C>): void;
   beforeUpdate(fn: HookFn<T, C>): void;
   beforeUpdate(ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>): void {
-    this.addHook("beforeUpdate", ruleOrHint, maybeFn);
+    this.#addHook("beforeUpdate", ruleOrHint, maybeFn);
   }
 
   afterValidation<H extends LoadHint<T>>(populate: H, fn: HookFn<Loaded<T, H>, C>): void;
   afterValidation(fn: HookFn<T, C>): void;
   afterValidation(ruleOrHint: HookFn<T, C> | any, maybeFn?: HookFn<Loaded<T, any>, C>): void {
-    this.addHook("afterValidation", ruleOrHint, maybeFn);
+    this.#addHook("afterValidation", ruleOrHint, maybeFn);
   }
 
   beforeCommit(fn: HookFn<T, C>): void {
-    this.addHook("beforeCommit", fn);
+    this.#addHook("beforeCommit", fn);
   }
 
   afterCommit(fn: HookFn<T, C>): void {
-    this.addHook("afterCommit", fn);
+    this.#addHook("afterCommit", fn);
   }
 
   /**
@@ -349,8 +349,8 @@ export class ConfigApi<T extends Entity, C> {
         : (nameOrOptsOrHint as AddReactionOpts)
       : {};
     const { name = getCallerName(), runOnce = false } = opts;
-    this.ensurePreBoot(name, "addReaction");
-    this.ensureUniqueReactionName(name, "addReaction");
+    this.#ensurePreBoot(name, "addReaction");
+    this.#ensureUniqueReactionName(name, "addReaction");
     // Cache load hints per-meta because CTI subtypes may resolve `hint` to different
     // load hints (e.g. an AsyncProperty overridden in the subtype with subtype-only relations).
     const loadHints = new Map<EntityMetadata, { hint: LoadHint<T>; evaluation: EvaluationSlot }>();
@@ -387,8 +387,8 @@ export class ConfigApi<T extends Entity, C> {
    */
   setTransitions<K extends Settable<T>>(fieldName: K, table: TransitionTable<TransitionStates<T, K>>): void {
     const name = `setTransitions(${getCallerName()})`;
-    this.ensurePreBoot(name, "setTransitions");
-    const config = this.fieldTransitions(fieldName);
+    this.#ensurePreBoot(name, "setTransitions");
+    const config = this.#fieldTransitions(fieldName);
     // Subtypes add their own tables on their own configs, so a 2nd table on this config is a mistake
     if (config.table) fail(`config.setTransitions was already called for ${fieldName}, use one table per field`);
     // Accessors are converted to codes after boot, see `buildFieldTransitions`
@@ -419,11 +419,11 @@ export class ConfigApi<T extends Entity, C> {
   ): void;
   addTransitionRule(fieldName: string, match: GuardTransitionMatch<any>, hintOrRule: any, maybeRule?: any): void {
     const name = `addTransitionRule(${getCallerName()})`;
-    this.ensurePreBoot(name, "addTransitionRule");
+    this.#ensurePreBoot(name, "addTransitionRule");
     const rule: TransitionGuardFn<T, any> = maybeRule ?? hintOrRule;
     const hint: LoadHint<T> | undefined = maybeRule ? hintOrRule : undefined;
     // The dispatcher evaluates matching guards once before invoking any callbacks for the transition.
-    this.fieldTransitions(fieldName).guards.push({
+    this.#fieldTransitions(fieldName).guards.push({
       match,
       run(entity, step) {
         const transition = toTransition(step);
@@ -488,8 +488,8 @@ export class ConfigApi<T extends Entity, C> {
   ): void {
     const named = typeof fieldNameOrMatch === "string";
     const name = named ? nameOrFieldName : `addTransitionReaction(${getCallerName()})`;
-    this.ensurePreBoot(name, "addTransitionReaction");
-    this.ensureUniqueReactionName(name, "addTransitionReaction");
+    this.#ensurePreBoot(name, "addTransitionReaction");
+    this.#ensureUniqueReactionName(name, "addTransitionReaction");
 
     // Resolve the overloads
     const fieldName = named ? fieldNameOrMatch : nameOrFieldName;
@@ -500,7 +500,7 @@ export class ConfigApi<T extends Entity, C> {
     const hint: LoadHint<T> | undefined = callback ? hintOrCallback : undefined;
 
     // Transition queues trigger callbacks; hinted data is only loaded, not watched for changes.
-    this.fieldTransitions(fieldName).callbacks.push({
+    this.#fieldTransitions(fieldName).callbacks.push({
       name,
       match,
       run(entity, ctx, step, evaluation) {
@@ -543,7 +543,7 @@ export class ConfigApi<T extends Entity, C> {
         : never,
   ): void;
   setDefault<K extends keyof SettableFields<FieldsOf<T>> & string>(fieldName: K, hintOrFnOrValue: any, fn?: any): void {
-    this.ensurePreBoot(getCallerName(), "setDefault");
+    this.#ensurePreBoot(getCallerName(), "setDefault");
     if (fn) {
       // If we're called once by the codegen, and again by the user, override the syncDefault
       delete this.__data.syncDefaults[fieldName];
@@ -559,12 +559,12 @@ export class ConfigApi<T extends Entity, C> {
   placeholder(): void {}
 
   /** Returns `fieldName`'s transition config, creating it on first use. */
-  private fieldTransitions(fieldName: string): FieldTransitionsConfig<T, C> {
+  #fieldTransitions(fieldName: string): FieldTransitionsConfig<T, C> {
     return (this.__data.transitions[fieldName] ??= { guards: [], callbacks: [] });
   }
 
   /** Requires unique names across ordinary reactions and transition callbacks. */
-  private ensureUniqueReactionName(name: string, op: string): void {
+  #ensureUniqueReactionName(name: string, op: string): void {
     if (this.__data.reactionNames.has(name)) {
       throw new Error(
         `Duplicate reaction name "${name}" in config.${op}. Pass a unique name when registering reactions from a shared helper or loop.`,
@@ -573,7 +573,7 @@ export class ConfigApi<T extends Entity, C> {
     this.__data.reactionNames.add(name);
   }
 
-  private ensurePreBoot(name: string, op: string): void {
+  #ensurePreBoot(name: string, op: string): void {
     if (booted) {
       // Detect if this is NextJS and we're in a hot-reload situation
       if (isRunningInNextJs()) {

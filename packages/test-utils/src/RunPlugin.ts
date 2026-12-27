@@ -281,7 +281,7 @@ function preloadReference(em: EntityManager, fieldName: string, entity: Entity, 
   // owner's data to have the correct key then we can call preload since all entities should already be in the original
   // em
   const reference = (entity as any)[fieldName] as ConcreteReference;
-  (reference as any).unload();
+  reference.unload();
   const { data } = getInstanceData(entity);
   data[fieldName] = reference instanceof PolymorphicReferenceImpl ? other?.idTagged : other?.idDbMaybe;
   if (!entity.isDeletedEntity) reference.preload();

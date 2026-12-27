@@ -72,11 +72,11 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get get(): U | N {
-    return this.doGet({ withDeleted: false });
+    return this._doGet({ withDeleted: false });
   }
 
   get getWithDeleted(): U | N {
-    return this.doGet({ withDeleted: true });
+    return this._doGet({ withDeleted: true });
   }
 
   get isLoaded(): boolean {
@@ -110,7 +110,7 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
         await this.loadPromise;
       }
     }
-    return this.doGet(opts);
+    return this._doGet(opts);
   }
 
   get isPreloaded(): boolean {
@@ -142,7 +142,7 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get isSet(): boolean {
-    this.ensureNewOrLoaded();
+    this._ensureNewOrLoaded();
     const { get } = this.opts;
     return get(this.entity) !== undefined;
   }
@@ -150,7 +150,7 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   set(value: U): void {
     // We allow setting CustomReferences on new entities w/o being loaded
     if (!this.entity.isNewEntity) {
-      this.ensureNewOrLoaded();
+      this._ensureNewOrLoaded();
     }
     const { set } = this.opts;
     if (set === undefined) {
@@ -183,17 +183,17 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     return `CustomReference(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
 
-  private doGet(opts?: { withDeleted?: boolean }): U | N {
+  private _doGet(opts?: { withDeleted?: boolean }): U | N {
     ensureNotDeleted(this.entity, "pending");
-    this.ensureNewOrLoaded();
-    return this.filterDeleted(this.opts.get(this.entity), opts);
+    this._ensureNewOrLoaded();
+    return this._filterDeleted(this.opts.get(this.entity), opts);
   }
 
-  private filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
+  private _filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
     return opts?.withDeleted === true || entity === undefined || !entity.isDeletedEntity ? entity : (undefined as N);
   }
 
-  private ensureNewOrLoaded() {
+  private _ensureNewOrLoaded() {
     // This should only be callable in the type system if we've already resolved this to an instance
     if (this.isLoaded) {
       return;
@@ -217,16 +217,16 @@ class PluginCustomReference<T extends Entity, U extends Entity, N extends never 
   }
 
   override get get(): U | N {
-    // Custom business logic needs complete dependencies; check applies access checks back in the caller's context.
-    return this.check(runInTrustedContext(() => super.get));
+    // Custom business logic needs complete dependencies, so `_check` verifies access back in the caller's context.
+    return this._check(runInTrustedContext(() => super.get));
   }
 
   override get getWithDeleted(): U | N {
-    return this.check(runInTrustedContext(() => super.getWithDeleted));
+    return this._check(runInTrustedContext(() => super.getWithDeleted));
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
-    return this.check(await runInTrustedContext(() => super.load(opts)));
+    return this._check(await runInTrustedContext(() => super.load(opts)));
   }
 
   override get isSet(): boolean {
@@ -235,7 +235,7 @@ class PluginCustomReference<T extends Entity, U extends Entity, N extends never 
   }
 
   /** Keeps the plugin call in the caller's context, outside the business callback. */
-  private check(value: U | N): U | N {
+  private _check(value: U | N): U | N {
     return checkVisibleReference(this.entity, this.fieldName, value);
   }
 }

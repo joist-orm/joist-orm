@@ -77,8 +77,8 @@ export function loadBatchLoader(
     const { preloader } = api;
     const preloadHydrator =
       preloader && hintedLoads ? preloader.addPreloading(meta, buildHintTree(hintedLoads), query) : undefined;
-    const rowData = await em["executeFindRowData"](meta, loadOperation, query, {});
-    em["hydrateAndFinalize"](meta.cstr, rowData, {
+    const rowData = await api.executeFindRowData(meta, loadOperation, query, {});
+    api.hydrateAndFinalize(meta.cstr, rowData, {
       overwriteExisting,
       sidecars: (entities) => {
         preloadHydrator && preloadHydrator(rowData, entities);

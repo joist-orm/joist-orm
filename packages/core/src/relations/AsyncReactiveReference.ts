@@ -181,25 +181,25 @@ class PluginAsyncReactiveReference<
   override get get(): U | N {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = runInTrustedContext(() => super.get);
-    return this.check(target);
+    return this._check(target);
   }
 
   override get getWithDeleted(): U | N {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = runInTrustedContext(() => super.getWithDeleted);
-    return this.check(target);
+    return this._check(target);
   }
 
   override async load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = await runInTrustedContext(() => super.load(opts));
-    return this.check(target);
+    return this._check(target);
   }
 
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = await runInTrustedContext(() => super.recalc(opts));
-    return this.check(target);
+    return this._check(target);
   }
 
   override get isLoaded(): boolean {
@@ -207,7 +207,7 @@ class PluginAsyncReactiveReference<
   }
 
   /** Checks visibility when returning the target entity. */
-  private check<V extends Entity | undefined>(value: V): V {
+  private _check<V extends Entity | undefined>(value: V): V {
     if (value !== undefined && !isInTrustedContext()) checkVisibleTarget(this.entity, this.fieldName, value);
     return value;
   }

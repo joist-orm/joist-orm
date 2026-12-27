@@ -6,7 +6,7 @@ import {
   queryFilterHash,
 } from "src/dataloaders/prepareFind.ts";
 import type { Entity } from "src/Entity.ts";
-import type { EntityManager, MaybeAbstractEntityConstructor } from "src/EntityManager.ts";
+import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
 import { keyToTaggedId } from "src/keys.ts";
 import type {
@@ -55,7 +55,13 @@ export function findIdsDataLoader<T extends Entity>(
           const primary = query.tables.find((t) => t.join === "primary") ?? fail("No primary");
           query.selects = [`${kq(primary.alias)}.id as id`];
           query.orderBys = [{ alias: primary.alias, column: "id", order: "ASC" }];
-          const rows = await em["executePreparedFind"](meta, findIdsOperation, query, findSettings, false);
+          const rows = await getEmInternalApi(em).executePreparedFind(
+            meta,
+            findIdsOperation,
+            query,
+            findSettings,
+            false,
+          );
           return [rows.map((row: any) => keyToTaggedId(meta, row.id)!)];
         }
 
@@ -89,7 +95,13 @@ export function findIdsDataLoader<T extends Entity>(
           orderBys: [],
         };
 
-        const rows = await em["executePreparedFind"](meta, findIdsOperation, query2, findSettings, false);
+        const rows = await getEmInternalApi(em).executePreparedFind(
+          meta,
+          findIdsOperation,
+          query2,
+          findSettings,
+          false,
+        );
 
         // Make an empty array for each batched query, per the dataloader contract
         const results: string[][] = entries.map(() => []);

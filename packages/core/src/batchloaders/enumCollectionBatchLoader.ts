@@ -16,7 +16,8 @@ export function enumCollectionBatchLoader(em: EntityManager, collection: ManyToM
 
 async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities: Entity[]): Promise<void> {
   const { meta, columnName, otherColumnName, joinTableName, hasJoinTableId, otherEnum, fieldName } = collection;
-  const joinRows = getEmInternalApi(em).joinRows(collection);
+  const api = getEmInternalApi(em);
+  const joinRows = api.joinRows(collection);
 
   const alias = abbreviation(joinTableName);
   const query: ParsedFindQuery = {
@@ -44,13 +45,12 @@ async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities
         ],
   };
 
-  const rows = await em["executeFind"](meta, enumCollectionLoadOperation, query, { limit: undefined });
+  const rows = await api.executeFind(meta, enumCollectionLoadOperation, query, { limit: undefined });
   await joinRows.loadRows(
     entities.map((entity) => [columnName, entity]),
     rows,
   );
 
-  const api = getEmInternalApi(em);
   for (const entity of entities) {
     const codes = (joinRows.getOthers(columnName, entity) as number[])
       .sort((a, b) => a - b)

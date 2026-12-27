@@ -96,7 +96,7 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
     this.onInvalidate?.(this.entity);
   }
 
-  private get loadHint() {
+  get loadHint() {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }

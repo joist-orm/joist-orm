@@ -274,7 +274,7 @@ export class InstanceData {
     if (deletedOp === Operation.Pending || deletedOp === Operation.Flushed) {
       stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Complete << 2);
     }
-    this.unmarkMaybePending();
+    this._unmarkMaybePending();
   }
 
   /** Our public-facing `isNewEntity`. */
@@ -350,7 +350,7 @@ export class InstanceData {
     // Ideally we could do this via `resetAfterFlushed`?
     // Set the deleted bits to `Complete`
     stateOf(this.entity).__flags = (stateOf(this.entity).__flags & ~0b1100) | (Operation.Complete << 2);
-    this.unmarkMaybePending();
+    this._unmarkMaybePending();
   }
 
   /** Marks this entity as needing a flush even if no fields changed. */
@@ -377,8 +377,13 @@ export class InstanceData {
     getEmInternalApi(this.em).markMaybePending(this.entity);
   }
 
-  /** Removes this entity from the possible flush candidate set. */
-  private unmarkMaybePending(): void {
+  /**
+   * Removes this entity from the set of possible flush candidates.
+   *
+   * Uses `private _...` instead of a `#` method so V8 doesn't add an 8-byte private-brand slot
+   * to every entity's `InstanceData`.
+   */
+  private _unmarkMaybePending(): void {
     getEmInternalApi(this.em).unmarkMaybePending(this.entity);
   }
 

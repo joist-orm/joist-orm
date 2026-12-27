@@ -59,7 +59,8 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
       ],
     };
 
-    const joinTableRows = await em["executeFind"](
+    const api = getEmInternalApi(em);
+    const joinTableRows = await api.executeFind(
       meta,
       recursiveM2mOperation,
       query,
@@ -67,10 +68,10 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
       { limit: undefined },
     );
 
-    // Collect every `DbId` from both sides of the join rows. Entities that only appear
-    // on otherColumn (not thisColumn) are leaf nodes with no outgoing connections — since
-    // the CTE transitively discovers everything reachable, we know their m2m is empty and
-    // can mark it loaded here, avoiding a separate load via findUnloadedCollections.
+    // Collect every `DbId` from both sides of the join rows. Entities that appear only on
+    // `otherColumn` are leaf nodes with no outgoing connections. Because the CTE finds every
+    // reachable node, we can preload each leaf's m2m as empty below. Otherwise,
+    // `RecursiveCollection._findUnloadedCollections` triggers another load.
     const uniqueIds = new Set<DbId>(seedIds);
     for (const row of joinTableRows) {
       uniqueIds.add(row[thisColumn] as DbId);
@@ -78,10 +79,9 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
     }
 
     const m2mCollection = (entities[0] as any)[collection.m2mFieldName];
-    const joinRows = getEmInternalApi(em).joinRows(m2mCollection);
+    const joinRows = api.joinRows(m2mCollection);
 
     // Load all referenced entities first because `joinRows.loadRows` takes `[column, Entity]` tuples.
-    const api = getEmInternalApi(em);
     const loadedEntities = await api.loadAllByDbId(meta.cstr, [...uniqueIds]);
     const tuples: [string, Entity][] = loadedEntities.map((entity) => [thisColumn, entity]);
     await joinRows.loadRows(tuples, joinTableRows);

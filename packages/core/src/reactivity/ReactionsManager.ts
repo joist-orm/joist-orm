@@ -143,7 +143,7 @@ export class ReactionsManager {
   queueDownstreamReactables(entity: Entity, field: Field): void {
     if (!field.downstream) return;
     for (const r of field.downstream) {
-      if (this.skipReadOnly(entity, r)) continue;
+      if (this.#skipReadOnly(entity, r)) continue;
       // We always queue the reactable/entity, even if we're mid-flush or even mid-recalc, to avoid:
       // - firstName is changed from a1 to a2
       // - this triggers firstName's reactable to `Author.initials` to be queued
@@ -153,7 +153,7 @@ export class ReactionsManager {
       //   its `.load()` called again so that it's `setField` marks `initials` as
       //   dirty, otherwise it will be left out of any INSERTs/UPDATEs.
       // Setters stay synchronous because recalcPendingReactables finds the affected entities later.
-      this.getPending(r).todo.add(entity);
+      this.#getPending(r).todo.add(entity);
       this.#needsRecalc[r.kind] = true;
       this.logger.logQueued(entity, field.fieldName, r);
     }
@@ -166,8 +166,8 @@ export class ReactionsManager {
   dequeueDownstreamReactables(entity: Entity, field: Field): void {
     if (!field.downstream) return;
     for (const r of field.downstream) {
-      if (this.skipReadOnly(entity, r)) continue;
-      const pending = this.getPending(r);
+      if (this.#skipReadOnly(entity, r)) continue;
+      const pending = this.#getPending(r);
       if (pending.done.has(entity)) {
         // Ironically, if we've already run this reactable, asking to dequeue probably means
         // we need to run it again (to recalc its value), b/c this could be a mid-flush change, i.e.:
@@ -190,8 +190,8 @@ export class ReactionsManager {
 
   /** Queue all downstream reactive fields that depend on this entity being created or deleted. */
   queueAllDownstreamFields(entity: Entity, reason: "created" | "deleted"): void {
-    for (const r of this.getReactables(entity)) {
-      this.getPending(r).todo.add(entity);
+    for (const r of this.#getReactables(entity)) {
+      this.#getPending(r).todo.add(entity);
       this.#needsRecalc[r.kind] = true;
       this.logger.logQueuedAll(entity, reason, r);
     }
@@ -210,7 +210,7 @@ export class ReactionsManager {
    * I.e. this might return false positives, but should never return false negatives.
    */
   isMaybePendingRecalc(entity: Entity, fieldName: string): boolean {
-    return this.getDirtyFields(getMetadata(entity)).has(fieldName);
+    return this.#getDirtyFields(getMetadata(entity)).has(fieldName);
   }
 
   hasPendingReactiveQueries(): boolean {
@@ -230,7 +230,7 @@ export class ReactionsManager {
     let loops = 0;
     while (this.needsRecalc(kind)) {
       // Reactions are about to see every new entity so far, so later assignments to them are transitions
-      this.endTransitionCreations();
+      this.#endTransitionCreations();
       // ...we probably should only loop for `kind=reactables` Reactables, and `kind=reactiveQueries`
       // AsyncReactiveFields should probably only have a single loop, after which we return and
       // let `em.flush` push the latest values to the db, so our 2nd-order AsyncReactiveFields
@@ -293,7 +293,7 @@ export class ReactionsManager {
           if (result.reason instanceof NoIdError) {
             actionsPendingAssignedIds.push(actions[i]);
           } else if (result.reason instanceof TypeError) {
-            this.addPendingTypeError(actions[i]);
+            this.#addPendingTypeError(actions[i]);
           } else {
             failures.push(result.reason);
           }
@@ -314,7 +314,7 @@ export class ReactionsManager {
         results.forEach((result, i) => {
           if (result.status === "rejected") {
             if (result.reason instanceof TypeError) {
-              this.addPendingTypeError(actionsPendingAssignedIds[i]);
+              this.#addPendingTypeError(actionsPendingAssignedIds[i]);
             } else {
               failures.push(result.reason);
             }
@@ -324,7 +324,7 @@ export class ReactionsManager {
 
       if (failures.length > 0) throw failures[0];
       if (kind === "reactables") {
-        await runInTrustedContext(() => this.processPendingTransitions(validateOnly));
+        await runInTrustedContext(() => this.#processPendingTransitions(validateOnly));
       }
       // Record any successful actions that should only run once so we don't run them again
       for (const action of actions) {
@@ -400,8 +400,8 @@ export class ReactionsManager {
     this.pendingCommitTransitions.length = 0;
     this.#needsRecalc = { populate: false, query: false, reaction: false };
     // The flush recalculated every pending field, so nothing is maybe-dirty until the next mutation.
-    // This also keeps `dirtyFields` in sync with `pendingReactables`, b/c `getPending` only marks
-    // a field dirty when it creates that field's pending entry.
+    // This also keeps `dirtyFields` in sync with `pendingReactables`, because `#getPending` only
+    // marks a field dirty when it creates that field's pending entry.
     this.dirtyFields.clear();
   }
 
@@ -428,7 +428,7 @@ export class ReactionsManager {
   }
 
   /** Remembers a TypeError'd action to retry post-hooks, deduped by (target field name, entity). */
-  private addPendingTypeError(action: ReactiveAction): void {
+  #addPendingTypeError(action: ReactiveAction): void {
     let byEntity = this.actionsPendingTypeErrors.get(action.r.name);
     if (!byEntity) this.actionsPendingTypeErrors.set(action.r.name, (byEntity = new Map()));
     byEntity.set(action.entity, action);
@@ -446,7 +446,7 @@ export class ReactionsManager {
    * After this, assignments to those entities are transitions, i.e. an Approval created as `Requested`
    * that a reaction then auto-approves records `Requested -> Approved`.
    */
-  private endTransitionCreations(): void {
+  #endTransitionCreations(): void {
     for (const entity of this.transitionCreations.keys()) this.postCreationWindowEntities.add(entity);
     this.transitionCreations.clear();
   }
@@ -462,15 +462,15 @@ export class ReactionsManager {
    * We might eventually treat A -> B -> A as an undo and ignore both transitions before reactions
    * have seen them. For now, each transition is meaningful, even when the final state is unchanged.
    */
-  private async processPendingTransitions(validateOnly: boolean): Promise<void> {
+  async #processPendingTransitions(validateOnly: boolean): Promise<void> {
     // Ordinary reactions may have created more entities during this pass.
-    this.endTransitionCreations();
+    this.#endTransitionCreations();
     if (this.pendingTransitions.length === 0) return;
     const batch = this.pendingTransitions.splice(0);
     const waves = groupIntoEntityWaves(batch);
     for (let i = 0; i < waves.length; i++) {
       const wave = waves[i];
-      const guardResults = await Promise.allSettled(wave.map((pending) => this.evaluateTransitionGuards(pending)));
+      const guardResults = await Promise.allSettled(wave.map((pending) => this.#evaluateTransitionGuards(pending)));
       const errors = failIfAnyRejected(guardResults).flat();
       if (errors.length > 0) {
         // Only a validate-only flush can retry on this EM, so other flushes skip rebuilding the queue.
@@ -485,13 +485,13 @@ export class ReactionsManager {
         this.pendingTransitions = batch;
         throw new TransitionGuardErrors(errors);
       }
-      const callbackResults = await Promise.allSettled(wave.map((pending) => this.runTransitionCallbacks(pending)));
+      const callbackResults = await Promise.allSettled(wave.map((pending) => this.#runTransitionCallbacks(pending)));
       failIfAnyRejected(callbackResults);
     }
   }
 
   /** Evaluates one transition's matching guards before any callbacks in its wave run. */
-  private async evaluateTransitionGuards(pending: PendingTransition): Promise<ValidationError[]> {
+  async #evaluateTransitionGuards(pending: PendingTransition): Promise<ValidationError[]> {
     const { entity, fieldName, step } = pending;
     if (entity.isDeletedEntity || step.from === created) return [];
     const guards = getMetadata(entity)
@@ -502,7 +502,7 @@ export class ReactionsManager {
   }
 
   /** Runs one entity's callbacks in registration order after all guards in the wave have passed. */
-  private async runTransitionCallbacks(pending: PendingTransition): Promise<void> {
+  async #runTransitionCallbacks(pending: PendingTransition): Promise<void> {
     const { entity, fieldName, step } = pending;
     if (entity.isDeletedEntity) return;
     for (const callback of getMetadata(entity).transitions!.get(fieldName)!.callbacks) {
@@ -516,19 +516,19 @@ export class ReactionsManager {
     }
   }
 
-  private getPending(r: Reactable): { todo: Set<Entity>; done: Set<Entity> } {
+  #getPending(r: Reactable): { todo: Set<Entity>; done: Set<Entity> } {
     let pending = this.pendingReactables.get(r);
     if (!pending) {
       pending = { todo: new Set(), done: new Set() };
       this.pendingReactables.set(r, pending);
       // The dirty field name is constant per reactable, so mark it once on the first
       // queue instead of paying the `getMetadata` + map lookup on every queued entity.
-      this.getDirtyFields(getMetadata(r.cstr)).add(r.name);
+      this.#getDirtyFields(getMetadata(r.cstr)).add(r.name);
     }
     return pending;
   }
 
-  private getDirtyFields(meta: EntityMetadata): Set<string> {
+  #getDirtyFields(meta: EntityMetadata): Set<string> {
     let dirty = this.dirtyFields.get(meta.tagName);
     if (!dirty) {
       dirty = new Set();
@@ -537,15 +537,18 @@ export class ReactionsManager {
     return dirty;
   }
 
-  private getReactables(entity: Entity): Reactable[] {
+  #getReactables(entity: Entity): Reactable[] {
     // If two books are getting merged, and so a normally-immutable `BookReview.book` is being changed,
     // then even normally-immutable fields need to be recalculated.
     const meta = getMetadata(entity);
     return getEmInternalApi(this.em).isMerging(entity) ? meta.reactablesIncludingReadOnly! : meta.reactables!;
   }
 
-  /** Skips read-only dependencies outside merges. See `getReactables` for the merge exception. */
-  private skipReadOnly(entity: Entity, r: Reactable): boolean {
+  /**
+   * Returns true when `r` is read-only and Joist is not merging `entity`. See `#getReactables`
+   * for the merge exception.
+   */
+  #skipReadOnly(entity: Entity, r: Reactable): boolean {
     return r.isReadOnly && !getEmInternalApi(this.em).isMerging(entity);
   }
 }

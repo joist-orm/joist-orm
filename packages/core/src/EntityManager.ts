@@ -712,100 +712,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
   }
 
-  /** Runs the post-parse find pipeline: plugins mutate the logical AST, then Joist optimizes/prunes before SQL. */
-  private async executeFind(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    parsed: ParsedFindQuery,
-    settings: FindSettings & { checkLimit?: boolean },
-  ) {
-    const { checkLimit, findSettings } = this.prepareFind(meta, operation, parsed, settings);
-    return this.executePreparedFind(meta, operation, parsed, findSettings, checkLimit);
-  }
-
-  /** Like {@link executeFind}, but returns a {@link RowData}; see {@link executePreparedFindRowData}. */
-  private async executeFindRowData(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    parsed: ParsedFindQuery,
-    settings: FindSettings & { checkLimit?: boolean },
-  ): Promise<RowData> {
-    const { checkLimit, findSettings } = this.prepareFind(meta, operation, parsed, settings);
-    return this.executePreparedFindRowData(meta, operation, parsed, findSettings, checkLimit);
-  }
-
-  /** Executes a query that has already had find hooks and optimizations applied. */
-  private async executePreparedFind(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    parsed: ParsedFindQuery,
-    findSettings: FindSettings,
-    checkLimit: boolean | undefined,
-  ) {
-    const { pluginManager } = getEmInternalApi(this);
-    const rows = await this.driver.executeFind(this, parsed, findSettings);
-    // Check by default unless explicitly disabled or the caller removed the LIMIT via `limit: undefined`
-    const shouldCheck = checkLimit ?? !("limit" in findSettings && findSettings.limit === undefined);
-    if (shouldCheck && rows.length >= this.entityLimit) {
-      throw new Error(`Query returned more than ${this.entityLimit} entityLimit rows`);
-    }
-    if (pluginManager.hasHook("afterFind")) {
-      pluginManager.afterFind(meta, operation, new PojoRowData(rows));
-    }
-    return rows;
-  }
-
-  /**
-   * Like {@link executePreparedFind}, but returns a {@link RowData}: lazy wire rows when the
-   * driver has `lazyRows` enabled, else classic POJO rows wrapped in a `PojoRowData` — so
-   * loaders can hydrate from one shape without caring which the driver provides.
-   */
-  private async executePreparedFindRowData(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    parsed: ParsedFindQuery,
-    findSettings: FindSettings,
-    checkLimit: boolean | undefined,
-  ): Promise<RowData> {
-    const { executeFindRowData } = this.driver;
-    if (executeFindRowData === undefined) {
-      return new PojoRowData(await this.executePreparedFind(meta, operation, parsed, findSettings, checkLimit));
-    }
-    const { pluginManager } = getEmInternalApi(this);
-    const rowData = await executeFindRowData.call(this.driver, this, parsed, findSettings);
-    // Check by default unless explicitly disabled or the caller removed the LIMIT via `limit: undefined`
-    const shouldCheck = checkLimit ?? !("limit" in findSettings && findSettings.limit === undefined);
-    if (shouldCheck && rowData.rowCount >= this.entityLimit) {
-      throw new Error(`Query returned more than ${this.entityLimit} entityLimit rows`);
-    }
-    // The hook receives the lazy RowData view directly, so observe-only hooks (i.e. metrics
-    // reading `rowCount`) never materialize cells; hooks call `toRows()` if they want POJOs
-    pluginManager.afterFind(meta, operation, rowData);
-    return rowData;
-  }
-
-  /**
-   * Runs `beforeFind` hooks and `optimizeCollectionJoins` on a parsed query before `executeFind`
-   * or `executeFindRowData` executes it.
-   *
-   * Separating preparation from `executePreparedFind` lets plugins see "pre-batched" / "logical"
-   * query ASTs instead of our more complicated `_find` batched queries (batched find loaders run
-   * the same step via `prepareFindForBatch` so they can cache prepared queries).
-   */
-  private prepareFind(
-    meta: EntityMetadata,
-    operation: FindOperation,
-    parsed: ParsedFindQuery,
-    settings: FindSettings & { checkLimit?: boolean },
-  ): { checkLimit: boolean | undefined; findSettings: FindSettings } {
-    const { checkLimit, ...findSettings } = settings;
-    const { pluginManager } = getEmInternalApi(this);
-    // Plugins may mutate `findSettings`, so return the updated object instead of letting callers reuse `settings`.
-    pluginManager.beforeFind(meta, operation, parsed, findSettings);
-    optimizeCollectionJoins(parsed, findSettings);
-    return { checkLimit, findSettings };
-  }
-
   /**
    * Works exactly like `find` but accepts "less than greatly typed" GraphQL filters.
    *
@@ -2134,7 +2040,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // Also do this before calling `recalcPendingReactables` to avoid recalculating
         // fields on entities that will be deleted (and probably have unset/invalid FKs
         // that would NPE their logic anyway).
-        await this.flushDeletes();
+        await this.#flushDeletes();
         // Load collections and lazy fields that were set before they were loaded, so reactions see
         // everything those sets changed, and don't react to sets that didn't change anything.
         await this.#resolveSetsBeforeLoad();
@@ -2206,7 +2112,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             // Reactions (the recalc below) can themselves `em.delete` entities, or set unloaded
             // collections/lazy fields, so keep draining until deletes, sets, and recalcs have settled.
             do {
-              await this.flushDeletes();
+              await this.#flushDeletes();
               // The hooks could have set collections or lazy fields before loading them, so resolve them before reacting
               await this.#resolveSetsBeforeLoad();
               // The hooks could have changed fields, so recalc again.
@@ -2740,36 +2646,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   /**
-   * Hydrates a query's `RowData`, running any sidecar reads, and always `finalize`s the result.
+   * Like {@link hydrate}, but reads rows from a {@link RowData} (a lazy query result from the
+   * driver) instead of an array of POJO rows.
    *
-   * This is the internal API for Joist's find/load loaders: `sidecars` is where reads of
-   * non-entity columns (preload aggregates, `_tags`, found-id checks) belong — they must run
-   * before `finalize`, because compaction drops unretained rows — and the `try/finally`
-   * guarantees a failed hydration or sidecar read still releases the result's unretained
-   * buffers instead of pinning them.
-   */
-  private hydrateAndFinalize<T extends EntityW>(
-    type: MaybeAbstractEntityConstructor<T>,
-    rowData: RowData,
-    opts?: { overwriteExisting?: boolean; sidecars?: (entities: T[]) => void },
-  ): T[] {
-    try {
-      const entities = this.hydrateFromRowData(type, rowData, opts);
-      opts?.sidecars?.(entities);
-      return entities;
-    } finally {
-      rowData.finalize?.();
-    }
-  }
-
-  /**
-   * Like {@link hydrate}, but reads rows from a {@link RowData}, i.e. a driver-produced
-   * lazy query result, instead of an array of POJO rows.
-   *
-   * This is an internal API used by Joist's own find loaders (usually via
-   * {@link hydrateAndFinalize}); rows whose entities are kept (newly created or
-   * overwrite-refreshed) are `retain`-ed on the `RowData` so the caller can later `finalize`
-   * (trim/compact) the result.
+   * Joist's find loaders call this internally, usually through
+   * `EntityManagerInternalApi.hydrateAndFinalize`. For each newly hydrated or overwritten entity,
+   * this method calls `rowData.retain` so the caller can later compact the result with `finalize`.
    */
   public hydrateFromRowData<T extends EntityW>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -3083,7 +2965,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   /** Recursively cascades any pending deletions. */
-  private async flushDeletes(): Promise<void> {
+  async #flushDeletes(): Promise<void> {
     let entities = this.#pendingDeletes;
     if (entities.length === 0) return;
     this.#pendingDeletes = [];
@@ -3643,6 +3525,103 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return this.#em.#hydrateCanonical(type, rows, options);
     }
 
+    hydrateAndFinalize<T extends EntityW>(
+      type: MaybeAbstractEntityConstructor<T>,
+      rowData: RowData,
+      opts?: { overwriteExisting?: boolean; sidecars?: (entities: T[]) => void },
+    ): T[] {
+      try {
+        const entities = this.#em.hydrateFromRowData(type, rowData, opts);
+        opts?.sidecars?.(entities);
+        return entities;
+      } finally {
+        rowData.finalize?.();
+      }
+    }
+
+    async executeFind(
+      meta: EntityMetadata,
+      operation: FindOperation,
+      parsed: ParsedFindQuery,
+      settings: FindSettings & { checkLimit?: boolean },
+    ): Promise<any[]> {
+      const { checkLimit, findSettings } = this.#prepareFind(meta, operation, parsed, settings);
+      return this.executePreparedFind(meta, operation, parsed, findSettings, checkLimit);
+    }
+
+    async executeFindRowData(
+      meta: EntityMetadata,
+      operation: FindOperation,
+      parsed: ParsedFindQuery,
+      settings: FindSettings & { checkLimit?: boolean },
+    ): Promise<RowData> {
+      const { checkLimit, findSettings } = this.#prepareFind(meta, operation, parsed, settings);
+      return this.executePreparedFindRowData(meta, operation, parsed, findSettings, checkLimit);
+    }
+
+    async executePreparedFind(
+      meta: EntityMetadata,
+      operation: FindOperation,
+      parsed: ParsedFindQuery,
+      findSettings: FindSettings,
+      checkLimit: boolean | undefined,
+    ): Promise<any[]> {
+      const rows = await this.#em.driver.executeFind(this.#em, parsed, findSettings);
+      // Enforce `entityLimit` unless the caller passes `checkLimit: false` or removes the LIMIT with `limit: undefined`.
+      const shouldCheck = checkLimit ?? !("limit" in findSettings && findSettings.limit === undefined);
+      if (shouldCheck && rows.length >= this.#em.entityLimit) {
+        throw new Error(`Query returned more than ${this.#em.entityLimit} entityLimit rows`);
+      }
+      if (this.pluginManager.hasHook("afterFind")) {
+        this.pluginManager.afterFind(meta, operation, new PojoRowData(rows));
+      }
+      return rows;
+    }
+
+    async executePreparedFindRowData(
+      meta: EntityMetadata,
+      operation: FindOperation,
+      parsed: ParsedFindQuery,
+      findSettings: FindSettings,
+      checkLimit: boolean | undefined,
+    ): Promise<RowData> {
+      const { executeFindRowData } = this.#em.driver;
+      if (executeFindRowData === undefined) {
+        return new PojoRowData(await this.executePreparedFind(meta, operation, parsed, findSettings, checkLimit));
+      }
+      const rowData = await executeFindRowData.call(this.#em.driver, this.#em, parsed, findSettings);
+      // Enforce `entityLimit` with the same opt-outs as `executePreparedFind`.
+      const shouldCheck = checkLimit ?? !("limit" in findSettings && findSettings.limit === undefined);
+      if (shouldCheck && rowData.rowCount >= this.#em.entityLimit) {
+        throw new Error(`Query returned more than ${this.#em.entityLimit} entityLimit rows`);
+      }
+      // Pass the lazy `RowData` directly so observe-only hooks (i.e. metrics reading `rowCount`)
+      // never materialize cells. Hooks can call `toRows()` when they need POJOs.
+      this.pluginManager.afterFind(meta, operation, rowData);
+      return rowData;
+    }
+
+    /**
+     * Runs `beforeFind` hooks and `optimizeCollectionJoins` on a parsed query before `executeFind`
+     * or `executeFindRowData` executes it.
+     *
+     * Separating preparation from `executePreparedFind` lets plugins see "pre-batched" / "logical"
+     * query ASTs instead of our more complicated `_find` batched queries (batched find loaders run
+     * the same step via `prepareFindForBatch` so they can cache prepared queries).
+     */
+    #prepareFind(
+      meta: EntityMetadata,
+      operation: FindOperation,
+      parsed: ParsedFindQuery,
+      settings: FindSettings & { checkLimit?: boolean },
+    ): { checkLimit: boolean | undefined; findSettings: FindSettings } {
+      const { checkLimit, ...findSettings } = settings;
+      // Plugins may mutate `findSettings`, so return the updated object instead of letting callers reuse `settings`.
+      this.pluginManager.beforeFind(meta, operation, parsed, findSettings);
+      optimizeCollectionJoins(parsed, findSettings);
+      return { checkLimit, findSettings };
+    }
+
     get entities() {
       return this.#em.#identityMap.entities;
     }
@@ -3851,6 +3830,59 @@ export interface EntityManagerInternalApi {
     rows: readonly unknown[],
     options?: { overwriteExisting?: boolean },
   ): T[];
+
+  /**
+   * Hydrates a query's `RowData`, runs any sidecar reads, and always calls `finalize`.
+   *
+   * Loaders read non-entity columns (preload aggregates, `_tags`, found-id checks) inside
+   * `sidecars` so those reads run before `finalize` drops unretained rows. It still calls
+   * `finalize` to release unretained buffers if hydration or `sidecars` throws.
+   */
+  hydrateAndFinalize<T extends Entity>(
+    type: MaybeAbstractEntityConstructor<T>,
+    rowData: RowData,
+    opts?: { overwriteExisting?: boolean; sidecars?: (entities: T[]) => void },
+  ): T[];
+
+  /** Runs `beforeFind` hooks and optimizes joins on a parsed query, then executes it via `executePreparedFind`. */
+  executeFind(
+    meta: EntityMetadata,
+    operation: FindOperation,
+    parsed: ParsedFindQuery,
+    settings: FindSettings & { checkLimit?: boolean },
+  ): Promise<any[]>;
+
+  /** Like `executeFind`, but returns a {@link RowData}; see `executePreparedFindRowData`. */
+  executeFindRowData(
+    meta: EntityMetadata,
+    operation: FindOperation,
+    parsed: ParsedFindQuery,
+    settings: FindSettings & { checkLimit?: boolean },
+  ): Promise<RowData>;
+
+  /** Executes a prepared find query and returns its POJO rows. Also enforces `entityLimit` and runs `afterFind` hooks. */
+  executePreparedFind(
+    meta: EntityMetadata,
+    operation: FindOperation,
+    parsed: ParsedFindQuery,
+    findSettings: FindSettings,
+    checkLimit: boolean | undefined,
+  ): Promise<any[]>;
+
+  /**
+   * Like `executePreparedFind`, but always returns a {@link RowData} so loaders hydrate from
+   * one shape.
+   *
+   * Uses the driver's lazy `executeFindRowData` when available, and otherwise wraps the POJO
+   * rows from `executePreparedFind` in a `PojoRowData`.
+   */
+  executePreparedFindRowData(
+    meta: EntityMetadata,
+    operation: FindOperation,
+    parsed: ParsedFindQuery,
+    findSettings: FindSettings,
+    checkLimit: boolean | undefined,
+  ): Promise<RowData>;
 
   /** Complete identity-map membership for ORM bookkeeping, independent of public visibility. */
   readonly entities: readonly Entity[];

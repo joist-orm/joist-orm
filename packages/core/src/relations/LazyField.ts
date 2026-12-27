@@ -59,7 +59,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
       this.#loaded = false;
       this.#loadPromise = undefined;
     }
-    if (this.isLoaded) return Promise.resolve(this.#value);
+    if (this.isLoaded) return Promise.resolve(this._value);
     const meta = getMetadata(entity);
     const loading = (this.#loadPromise ??= lazyColumnBatchLoader(entity.em, meta, this.#fieldName)
       .load(entity)
@@ -67,14 +67,14 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
         this.#loaded = true;
       }));
     // Share hydration, but authorize the returned value in each caller's context.
-    return loading.then(() => this.#value);
+    return loading.then(() => this._value);
   }
 
   get get(): V {
     if (!this.isLoaded) {
       throw new Error(`${this.#fieldName} has not been loaded yet, use '.load()' or an 'em.populate' hint`);
     }
-    return this.#value;
+    return this._value;
   }
 
   /** Sets the value in memory; the column is dirtied and written on the next `em.flush`. */
@@ -139,7 +139,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
   }
 
   /** The domain value, which `load`/`set` keep in the entity's `__orm.data` like any other column. */
-  get #value(): V {
+  private get _value(): V {
     return getField(this.entity, this.#fieldName) as V;
   }
 
@@ -173,9 +173,9 @@ function lazyColumnBatchLoader(em: EntityManager, meta: EntityMetadata, fieldNam
       },
       orderBys: [],
     };
-    const rows = await em["executeFind"](meta, lazyColumnLoadOperation, query, {});
-    const rowData = new PojoRowData(rows);
     const api = getEmInternalApi(em);
+    const rows = await api.executeFind(meta, lazyColumnLoadOperation, query, {});
+    const rowData = new PojoRowData(rows);
     for (let i = 0; i < rows.length; i++) {
       const entity = api.getEntityByDbId(meta, rows[i].id as DbId);
       if (!entity) continue;

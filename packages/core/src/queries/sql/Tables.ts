@@ -821,19 +821,19 @@ class EntityColumnImpl<T> extends TableColumn implements EntityColumn<T> {
   }
 
   gt(value: IdOf<T> | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
-    return this.compareId(">", "gt", value);
+    return this.#compareId(">", "gt", value);
   }
 
   gte(value: IdOf<T> | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
-    return this.compareId(">=", "gte", value);
+    return this.#compareId(">=", "gte", value);
   }
 
   lt(value: IdOf<T> | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
-    return this.compareId("<", "lt", value);
+    return this.#compareId("<", "lt", value);
   }
 
   lte(value: IdOf<T> | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
-    return this.compareId("<=", "lte", value);
+    return this.#compareId("<=", "lte", value);
   }
 
   raw(exp: string, bindings: readonly any[] | undefined): SqlCondition {
@@ -844,24 +844,24 @@ class EntityColumnImpl<T> extends TableColumn implements EntityColumn<T> {
   /** Joins via this FK, inheriting the source's LEFT join for otherwise required references. */
   as(other: object): object {
     return {
-      ...this.joinEntry(this.sqlNullable === false ? "inner" : "left", other),
+      ...this.#joinEntry(this.sqlNullable === false ? "inner" : "left", other),
       [referenceJoinSource]: this.mgmt,
     };
   }
 
   inner(other: object): object {
-    return this.joinEntry("inner", other);
+    return this.#joinEntry("inner", other);
   }
 
   left(other: object): object {
-    return this.joinEntry("left", other);
+    return this.#joinEntry("left", other);
   }
 
-  private joinEntry(kind: JoinKind, other: object): object {
+  #joinEntry(kind: JoinKind, other: object): object {
     return { [kind]: requireTable(other), on: this.eq(idColumnOf(other)) };
   }
 
-  private compareId(op: string, kind: "gt" | "gte" | "lt" | "lte", value: unknown): SqlCondition {
+  #compareId(op: string, kind: "gt" | "gte" | "lt" | "lte", value: unknown): SqlCondition {
     if (value === undefined) return skipCondition;
     if (value === null) throw new Error("Unsupported");
     if (isExpr(value)) return this.compareToExpr(op, value);
@@ -903,17 +903,17 @@ class PolyReferenceImpl<T extends Entity> {
 
   /** Compares to a tagged id, an entity, or another table's id column, which picks the component (`c.parent.eq(a.id)`). */
   eq(value: T | TaggedId | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
-    return this.addEqOrNe("eq", value);
+    return this.#addEqOrNe("eq", value);
   }
 
   ne(value: T | TaggedId | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
-    return this.addEqOrNe("ne", value);
+    return this.#addEqOrNe("ne", value);
   }
 
   // We required tagged ids for polys
   in(values: readonly (T | TaggedId)[] | ExprLike<IdOf<T> | null> | undefined): SqlCondition {
     if (values === undefined) return skipCondition;
-    if (isExpr(values)) return this.inSubquery(values);
+    if (isExpr(values)) return this.#inSubquery(values);
     // Split up the ids by constructor
     const idsByConstructor = groupBy(values, (id) => getConstructorFromValue(id).name);
     // Or together `parent_book_id in (1,2,3) OR parent_author_id IN (4,5,6)`
@@ -922,7 +922,7 @@ class PolyReferenceImpl<T extends Entity> {
         const comp =
           this.field.components.find((p) => p.otherMetadata().cstr.name === cstrName) ??
           fail(`No component for ${cstrName}`);
-        return this.componentColumn(comp).addCondition({ kind: "in", value: ids });
+        return this.#componentColumn(comp).addCondition({ kind: "in", value: ids });
       }),
     };
   }
@@ -934,18 +934,18 @@ class PolyReferenceImpl<T extends Entity> {
 
   /** Joins via this poly's component, inheriting the source's LEFT join when the poly is required. */
   as(other: object): object {
-    return { ...this.joinEntry(this.field.required ? "inner" : "left", other), [referenceJoinSource]: this.mgmt };
+    return { ...this.#joinEntry(this.field.required ? "inner" : "left", other), [referenceJoinSource]: this.mgmt };
   }
 
   inner(other: object): object {
-    return this.joinEntry("inner", other);
+    return this.#joinEntry("inner", other);
   }
 
   left(other: object): object {
-    return this.joinEntry("left", other);
+    return this.#joinEntry("left", other);
   }
 
-  private joinEntry(kind: JoinKind, other: object): object {
+  #joinEntry(kind: JoinKind, other: object): object {
     return { [kind]: requireTable(other), on: this.eq(idColumnOf(other) as any) };
   }
 
@@ -953,7 +953,7 @@ class PolyReferenceImpl<T extends Entity> {
    * i.e. `c.parent.in(query({ from: a, ..., select: a.id }))`: like `eq` against a table column, the
    * subquery's agreed ID domain picks the component, i.e. authors pick `parent_author_id`.
    */
-  private inSubquery(values: ExprLike<any>): SqlCondition {
+  #inSubquery(values: ExprLike<any>): SqlCondition {
     // Only actual subqueries expose this getter; importing query.ts would create a load-order cycle.
     const selected = asNode(values).subquerySelect;
     const outputType = selected?.outputType;
@@ -974,13 +974,10 @@ class PolyReferenceImpl<T extends Entity> {
     const comp =
       this.field.components.find((p) => getBaseAndSelfMetas(otherMeta).includes(p.otherMetadata())) ??
       fail(`${this.field.fieldName} has no component for ${otherMeta.type}`);
-    return this.componentColumn(comp).in(values);
+    return this.#componentColumn(comp).in(values);
   }
 
-  private addEqOrNe(
-    kind: "eq" | "ne",
-    value: T | TaggedId | ExprLike<IdOf<T> | null> | null | undefined,
-  ): SqlCondition {
+  #addEqOrNe(kind: "eq" | "ne", value: T | TaggedId | ExprLike<IdOf<T> | null> | null | undefined): SqlCondition {
     if (value === undefined) {
       return skipCondition;
     } else if (value instanceof TableColumn) {
@@ -989,7 +986,7 @@ class PolyReferenceImpl<T extends Entity> {
       const comp =
         this.field.components.find((p) => getBaseAndSelfMetas(otherMeta).includes(p.otherMetadata())) ??
         fail(`${this.field.fieldName} has no component for ${otherMeta.type}`);
-      return this.componentColumn(comp)[kind](value);
+      return this.#componentColumn(comp)[kind](value);
     } else if (isExpr(value)) {
       return fail(
         `${this.field.fieldName} is polymorphic, so it can only be compared to tagged ids or entity table columns`,
@@ -998,7 +995,7 @@ class PolyReferenceImpl<T extends Entity> {
       // We can AND each of the components as many conditions
       const value = kind === "eq" ? ({ kind: "is-null" } as const) : ({ kind: "not-null" } as const);
       return {
-        and: this.field.components.map((p) => this.componentColumn(p).addCondition(value)),
+        and: this.field.components.map((p) => this.#componentColumn(p).addCondition(value)),
       };
     } else {
       // If we have a value, we can find the component
@@ -1006,12 +1003,12 @@ class PolyReferenceImpl<T extends Entity> {
       const comp =
         this.field.components.find((p) => p.otherMetadata().cstr === cstr) ||
         fail(`Could not find component for ${value}`);
-      return this.componentColumn(comp)[kind](value);
+      return this.#componentColumn(comp)[kind](value);
     }
   }
 
   /** Returns the physical FK expression for one polymorphic target. */
-  private componentColumn(comp: PolymorphicFieldComponent): EntityColumnImpl<T> {
+  #componentColumn(comp: PolymorphicFieldComponent): EntityColumnImpl<T> {
     const descriptor = comp.column;
     return new EntityColumnImpl<T>(this.meta, descriptor, this.mgmt);
   }

@@ -72,14 +72,14 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
 
     addTablePerClassJoinsAndClassTag(query, meta, alias, true);
 
-    const rowData = await em["executeFindRowData"](meta, recursiveChildrenOperation, query, {});
-    const entities = em["hydrateAndFinalize"](meta.cstr, rowData);
+    const api = getEmInternalApi(em);
+    const rowData = await api.executeFindRowData(meta, recursiveChildrenOperation, query, {});
+    const entities = api.hydrateAndFinalize(meta.cstr, rowData);
 
     // Group the loaded entities by their parent's `DbId`, leaving root entities under `undefined`.
     const entitiesById = groupBy(entities, (entity) => getForeignKeyDbId(entity, meta, m2o.fieldName, columnName));
 
     // For each found parent, use the preloading infra to inject the children into the relation
-    const api = getEmInternalApi(em);
     for (const [parentId, children] of entitiesById) {
       if (parentId !== undefined) {
         const parent = api.getEntityByDbId(meta, parentId)!;

@@ -44,8 +44,9 @@ export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
     };
     addTablePerClassJoinsAndClassTag(query, otherMeta, alias, true);
 
-    const rowData = await em["executeFindRowData"](otherMeta, oneToOneLoadOperation, query, {});
-    const children = em["hydrateAndFinalize"](otherMeta.cstr, rowData);
+    const api = getEmInternalApi(em);
+    const rowData = await api.executeFindRowData(otherMeta, oneToOneLoadOperation, query, {});
+    const children = api.hydrateAndFinalize(otherMeta.cstr, rowData);
 
     const isPoly = other.kind === "poly";
     const childByOwnerId = new Map<DbId, U>();
@@ -55,7 +56,6 @@ export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
       if (ownerDbId !== undefined) childByOwnerId.set(ownerDbId, child);
     }
 
-    const api = getEmInternalApi(em);
     for (let i = 0; i < parents.length; i++) {
       const found = childByOwnerId.get(keys[i]);
       api.setPreloadedRelation(parents[i], reference.fieldName as string, found ? [found] : []);

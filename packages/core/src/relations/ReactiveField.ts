@@ -147,7 +147,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
           // - our `.get` sees we're not loaded, but calls `fieldValue` for the existing value, and dutifully sets `#isCached=true`
           // - finally our promise runs, and if we didn't immediately set `#isCached=false` here, our `.get` would again
           //   early return and keep using the stale fieldValue.
-          this.resetCacheUnlessFactoryPinned();
+          this._resetCacheUnlessFactoryPinned();
           // Go through `this.get` so that `setField` is called to set our latest value
           return this.get;
         })
@@ -155,7 +155,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
           this.#loadPromise = undefined;
         }));
     }
-    this.resetCacheUnlessFactoryPinned();
+    this._resetCacheUnlessFactoryPinned();
     return this.get;
   }
 
@@ -212,7 +212,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     // Even though we reset this on every mutation, `isLoaded` will still realize when the subgraph
     // is still loaded (as it did before we added caching), so users won't see false positive.
     this.#isLoaded = undefined;
-    this.resetCacheUnlessFactoryPinned();
+    this._resetCacheUnlessFactoryPinned();
     this.onInvalidate?.(this.entity);
   }
 
@@ -256,7 +256,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     return newValue;
   }
 
-  private resetCacheUnlessFactoryPinned(): void {
+  private _resetCacheUnlessFactoryPinned(): void {
     // If factories asked for a hard-coded value, don't reset the cached flag
     if (this.#isCached === "factory-value") return;
     this.#isCached = false;

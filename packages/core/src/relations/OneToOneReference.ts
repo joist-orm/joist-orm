@@ -153,7 +153,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
   }
 
-  private get idUntaggedMaybe(): string | undefined {
+  get idUntaggedMaybe(): string | undefined {
     ensureNotDeleted(this.entity, "pending");
     if (this._isLoaded) {
       const dbId = this.loaded ? getDbId(this.loaded) : undefined;
@@ -185,7 +185,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
       }
       this._isLoaded = true;
     }
-    return this.filterDeleted(this.loaded, opts);
+    return this._filterDeleted(this.loaded, opts);
   }
 
   set(other: U, opts: { percolating?: boolean } = {}): void {
@@ -197,7 +197,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     }
     if (this._isLoaded) {
       if (this.loaded && !opts.percolating) {
-        this.getOtherRelation(this.loaded).set(undefined);
+        this._getOtherRelation(this.loaded).set(undefined);
       }
     }
     const { fieldLogger } = getEmInternalApi(this.entity.em);
@@ -206,7 +206,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     this._isLoaded = true;
     // This will no-op and mark other dirty if necessary
     if (other && !opts.percolating) {
-      this.getOtherRelation(other).set(this.entity);
+      this._getOtherRelation(other).set(this.entity);
     }
   }
 
@@ -229,18 +229,18 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   }
 
   get getWithDeleted(): U | undefined {
-    return this.filterDeleted(this.doGet(), { withDeleted: true });
+    return this._filterDeleted(this._doGet(), { withDeleted: true });
   }
 
   get get(): U | undefined {
-    return this.filterDeleted(this.doGet(), { withDeleted: false });
+    return this._filterDeleted(this._doGet(), { withDeleted: false });
   }
 
   get otherMeta(): EntityMetadata {
     return this.#field.otherMetadata();
   }
 
-  private doGet(): U | undefined {
+  private _doGet(): U | undefined {
     ensureNotDeleted(this.entity, "pending");
     if (!this._isLoaded) {
       // This should only be callable in the type system if we've already resolved this to an instance
@@ -256,17 +256,17 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   }
 
   maybeCascadeDelete(): void {
-    if (this.isCascadeDelete && this.loaded) {
+    if (this._isCascadeDelete && this.loaded) {
       this.entity.em.delete(this.loaded);
     }
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
     // if we are going to delete this relation as well, then we don't need to clean it up
-    if (this.isCascadeDelete) return;
+    if (this._isCascadeDelete) return;
     const current = await this.load({ withDeleted: true });
     if (current !== undefined) {
-      const otherSide = this.getOtherRelation(current);
+      const otherSide = this._getOtherRelation(current);
       // Don't call `ReactiveReference.set` because it'll blow up
       if (!isReactiveReference(otherSide)) {
         otherSide.set(undefined as any);
@@ -285,16 +285,16 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     return `OneToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  private filterDeleted(entity: U | undefined, opts?: { withDeleted?: boolean }): U | undefined {
+  private _filterDeleted(entity: U | undefined, opts?: { withDeleted?: boolean }): U | undefined {
     return opts?.withDeleted === true || entity === undefined || !entity.isDeletedEntity ? entity : undefined;
   }
 
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
-  private getOtherRelation(other: U): ManyToOneReference<U, T, any> {
+  private _getOtherRelation(other: U): ManyToOneReference<U, T, any> {
     return (other as U)[this.otherFieldName] as any;
   }
 
-  private get isCascadeDelete(): boolean {
+  private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
   }
 
@@ -307,15 +307,15 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
 /** Applies policy to public reads of inverse references, including loaded ids. */
 class PluginOneToOneReference<T extends Entity, U extends Entity> extends OneToOneReferenceImpl<T, U> {
   override get get(): U | undefined {
-    return this.check(super.get);
+    return this._check(super.get);
   }
 
   override get getWithDeleted(): U | undefined {
-    return this.check(super.getWithDeleted);
+    return this._check(super.getWithDeleted);
   }
 
   override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | undefined> {
-    return this.check(await super.load(opts));
+    return this._check(await super.load(opts));
   }
 
   override get isSet(): boolean {
@@ -334,7 +334,7 @@ class PluginOneToOneReference<T extends Entity, U extends Entity> extends OneToO
   }
 
   /** Checks the target without making required references nullable. */
-  private check(value: U | undefined): U | undefined {
+  private _check(value: U | undefined): U | undefined {
     return checkVisibleReference(this.entity, this.fieldName, value);
   }
 }

@@ -195,7 +195,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
       // `existingGrandparent`, because if we `.load(entity)` (i.e. where we are the `grandchild`) then
       // recursiveParentsBatchLoader will try CTE query up from `grandchild[parent]`, but since that will
       // be `newlyCreatedParent`, it doesn't have an id yet.
-      const entityToLoad = opts.forceReload ? this.entity : this.findUnloadedReference()?.entity;
+      const entityToLoad = opts.forceReload ? this.entity : this._findUnloadedReference()?.entity;
       if (entityToLoad && !entityToLoad.isNewEntity) {
         await (this.#loadPromise ??= recursiveParentsBatchLoader(this.entity.em, this)
           .load(entityToLoad)
@@ -208,7 +208,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
         // See if there are any WIP changes, i.e. new parents, that the ^ SQL query didn't know to load.
         // We don't have to `while` loop this, because if parent itself has WIP changes above it, then
         // its own `RecursiveParentsCollectionImpl.load` will load it, before returning to this method.
-        const unloadedParent = this.findUnloadedReference();
+        const unloadedParent = this._findUnloadedReference();
         if (unloadedParent) {
           await recursiveParentsBatchLoader(this.entity.em, this)
             .load(unloadedParent.entity)
@@ -223,7 +223,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
   }
 
   protected isGraphLoaded(): boolean {
-    return this.findUnloadedReference() === undefined;
+    return this._findUnloadedReference() === undefined;
   }
 
   get fieldName(): string {
@@ -248,7 +248,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
 
   doGet(): U[] {
     ensureNotDeleted(this.entity, "pending");
-    const unloaded = this.findUnloadedReference();
+    const unloaded = this._findUnloadedReference();
     if (unloaded) {
       throw new Error(this.toString() + `.get was called but ${unloaded} was not loaded`);
     }
@@ -266,7 +266,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
     return parents;
   }
 
-  private findUnloadedReference(): Reference<any, any, any> | undefined {
+  private _findUnloadedReference(): Reference<any, any, any> | undefined {
     const visited = new Set<any>();
     for (let current = this.entity; current !== undefined; current = getLoadedReference(current[this.#m2oName])) {
       const relation = current[this.#m2oName];
@@ -311,7 +311,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
             this.#loadPromise = undefined;
           }));
       }
-      const unloaded = this.findUnloadedCollections();
+      const unloaded = this._findUnloadedCollections();
       if (unloaded.length > 0) {
         // Go through the entities own `fooRecursive` collection so that it's marked as loaded.
         // We don't have to `while` loop this, because if they children themselves have any WIP
@@ -324,7 +324,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
   }
 
   protected isGraphLoaded(): boolean {
-    return this.findUnloadedCollections().length === 0;
+    return this._findUnloadedCollections().length === 0;
   }
 
   get fieldName(): string {
@@ -369,7 +369,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
   }
 
   /** Finds any children/downstream o2m collections or o2o references. */
-  private findUnloadedCollections(): Relation<any, any>[] {
+  private _findUnloadedCollections(): Relation<any, any>[] {
     const visited = new Set<any>();
     const unloaded: Relation<any, any>[] = [];
     const todo: { relation: any; path: U[] }[] = [{ relation: this.entity[this.#o2mName], path: [this.entity as any] }];
@@ -424,7 +424,7 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
             this.#loadPromise = undefined;
           }));
       }
-      const unloaded = this.findUnloadedCollections();
+      const unloaded = this._findUnloadedCollections();
       if (unloaded.length > 0) {
         // Go through the entity's own `fooRecursive` collection so that it's marked as loaded.
         await Promise.all(unloaded.map((r) => (r.entity as any)[this.fieldName].load(opts)));
@@ -435,7 +435,7 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
   }
 
   protected isGraphLoaded(): boolean {
-    return this.findUnloadedCollections().length === 0;
+    return this._findUnloadedCollections().length === 0;
   }
 
   get fieldName(): string {
@@ -490,7 +490,7 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
   }
 
   /** Finds any m2m collections that are not yet loaded in the recursive tree. */
-  private findUnloadedCollections(): Relation<any, any>[] {
+  private _findUnloadedCollections(): Relation<any, any>[] {
     const visited = new Set<any>();
     visited.add(this.entity);
     const unloaded: Relation<any, any>[] = [];

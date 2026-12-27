@@ -73,11 +73,11 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get get(): readonly U[] {
-    return this.doGet(false);
+    return this._doGet(false);
   }
 
   get getWithDeleted(): readonly U[] {
-    return this.doGet(true);
+    return this._doGet(true);
   }
 
   get isLoaded(): boolean {
@@ -113,7 +113,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
         .then(() => {
           // Other custom collections can read this one, even when its data comes from outside Joist.
           // Skip the reset when this collection was neither loaded nor set, because other caches
-          // could not have read it yet. Reactive caches stay intact (see `resetAfterMutation`).
+          // could not have read it yet. Reactive caches stay intact (see `_resetAfterMutation`).
           if (opts.forceReload && (wasLoaded || this.#hasBeenSet)) {
             getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
           }
@@ -124,7 +124,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
           this.loadPromise = undefined;
         }));
     }
-    return this.doGet(opts.withDeleted === true);
+    return this._doGet(opts.withDeleted === true);
   }
 
   get isPreloaded(): boolean {
@@ -136,11 +136,11 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   set(values: U[]): void {
-    this.ensureNewOrLoaded();
+    this._ensureNewOrLoaded();
     const { set, add, remove } = this.opts;
     if (set !== undefined) {
       set(this.entity, values);
-      this.resetAfterMutation();
+      this._resetAfterMutation();
       this.#hasBeenSet = true;
     } else if (add !== undefined && remove !== undefined) {
       const current = this.get;
@@ -163,7 +163,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     }
     const { find } = this.opts;
     if (find === undefined) {
-      return this.doGet(false).find((other) => other.id === id);
+      return this._doGet(false).find((other) => other.id === id);
     } else {
       return find(this.entity, id);
     }
@@ -174,23 +174,23 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   add(other: U): void {
-    this.ensureNewOrLoaded();
+    this._ensureNewOrLoaded();
     const { add } = this.opts;
     if (add === undefined) {
       fail(`'add' not implemented on ${this}`);
     }
     add(this.entity, other);
-    this.resetAfterMutation();
+    this._resetAfterMutation();
   }
 
   remove(other: U): void {
-    this.ensureNewOrLoaded();
+    this._ensureNewOrLoaded();
     const { remove } = this.opts;
     if (remove === undefined) {
       fail(`'add' not implemented on ${this}`);
     }
     remove(this.entity, other);
-    this.resetAfterMutation();
+    this._resetAfterMutation();
   }
 
   /**
@@ -199,7 +199,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
    * When a callback writes a Joist field or reloads a relation, Joist clears its reactive caches.
    * Reactive hints cannot watch a custom collection directly, so other reactive caches stay intact.
    */
-  private resetAfterMutation(): void {
+  private _resetAfterMutation(): void {
     getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
   }
 
@@ -221,10 +221,10 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return `CustomCollection(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
 
-  private doGet(withDeleted: boolean): readonly U[] {
+  private _doGet(withDeleted: boolean): readonly U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#getWithDeleted) {
-      this.ensureNewOrLoaded();
+      this._ensureNewOrLoaded();
       // The callback owns its array. Take one snapshot for both getters, even if it returns a mutable list.
       this.#getWithDeleted = Object.freeze([...this.opts.get(this.entity)]);
       getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
@@ -234,7 +234,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return (this.#get ??= Object.freeze(this.#getWithDeleted.filter((entity) => !entity.isDeletedEntity)));
   }
 
-  private ensureNewOrLoaded() {
+  private _ensureNewOrLoaded() {
     // This should only be callable in the type system if we've already resolved this to an instance
     if (this.isLoaded) {
       return;
@@ -273,7 +273,7 @@ class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomC
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
     const value = await runInTrustedContext(() => super.find(id));
-    return this.filter(value ? [value] : [])[0];
+    return this._filter(value ? [value] : [])[0];
   }
 
   override set(values: U[]): void {
@@ -282,7 +282,7 @@ class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomC
   }
 
   /** Projects public results without changing the business getter's complete result. */
-  private filter(values: readonly U[]): readonly U[] {
+  private _filter(values: readonly U[]): readonly U[] {
     return filterVisible(this.entity, this.fieldName, values);
   }
 }

@@ -35,7 +35,9 @@ export function pruneUnusedJoins(
   pruneIdOnlyJoins(parsed, keepAliases, visibleCtes, selectAliases);
   const dt = new DependencyTracker();
 
-  // First setup the alias -> alias dependencies...
+  // First setup the alias -> alias dependencies. Wait to mark any alias as required, because `markRequired`
+  // follows the dependencies we've added so far, and doesn't revisit an alias it has already marked.
+  const requiredTables: string[] = [];
   const todo = [...parsed.tables];
   while (todo.length > 0) {
     const t = todo.pop()!;
@@ -43,19 +45,18 @@ export function pruneUnusedJoins(
       dt.addAlias(t.alias, [t.fromAlias]);
       // Recurse into lateral joins...
       todo.push(...t.query.tables);
-    } else if (t.join === "cross") {
-      dt.markRequired(t.alias);
-    } else if (t.join === "primary") {
-      dt.markRequired(t.alias);
+    } else if (t.join === "cross" || t.join === "primary") {
+      requiredTables.push(t.alias);
     } else if (parsed.ctes?.some((cte) => cte.alias === t.table)) {
       dt.addAlias(t.alias, joinDependencies(t));
-      dt.markRequired(t.alias);
+      requiredTables.push(t.alias);
     } else {
       dt.addAlias(t.alias, joinDependencies(t));
     }
   }
 
   // Mark all terminal usages
+  for (const alias of requiredTables) dt.markRequired(alias);
   for (const alias of selectAliases) dt.markRequired(alias);
   parsed.orderBys.forEach((o) => dt.markRequired(o.alias));
   if (parsed.groupBys?.length) {

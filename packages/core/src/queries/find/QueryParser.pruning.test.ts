@@ -51,6 +51,32 @@ describe("QueryParser.pruning", () => {
       expect(query.tables.map((table) => table.alias)).toEqual(["a", "b", "c"]);
     });
 
+    it("keeps every join between the primary table and a CTE join", () => {
+      // Given a CTE join that reaches the primary table through two other joins, i.e. `_ratings r -> br -> b -> a`
+      const query: ParsedFindQuery = {
+        selects: ["a.*"],
+        tables: [
+          { join: "primary", alias: "a", table: "authors" },
+          { join: "outer", alias: "b", table: "books", col1: "a.id", col2: "b.author_id" },
+          { join: "outer", alias: "br", table: "book_reviews", col1: "b.id", col2: "br.book_id" },
+          { join: "outer", alias: "r", table: "_ratings", col1: "br.id", col2: "r.book_review_id" },
+        ],
+        condition: undefined,
+        orderBys: [],
+        ctes: [
+          {
+            alias: "_ratings",
+            columns: [{ columnName: "book_review_id", dbType: "int" }],
+            query: { kind: "raw", sql: "SELECT id AS book_review_id FROM book_reviews", bindings: [] },
+          },
+        ],
+      };
+      // When we prune the unused joins
+      pruneUnusedJoins(query, []);
+      // Then we keep them all, because the CTE join needs `br`, and `br` needs `b`
+      expect(query.tables.map((table) => table.alias)).toEqual(["a", "b", "br", "r"]);
+    });
+
     it("keeps aliases referenced by raw select SQL when alias metadata is empty", () => {
       const query: ParsedFindQuery = {
         selects: ["a.*", { sql: "array_agg(br.rating::text) as review_ratings", bindings: [], aliases: [] }],

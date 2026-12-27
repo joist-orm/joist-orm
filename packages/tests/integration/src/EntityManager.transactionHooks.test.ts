@@ -395,6 +395,23 @@ describe("EntityManager.transactionHooks", () => {
     expect(afterCommits).toBe(0);
   });
 
+  it("throws the original error when the connection closes before the ROLLBACK", async () => {
+    // Given a transaction
+    const em = newEntityManager();
+    const result = em.transaction(async () => {
+      // And Postgres closes its connection, so that the ROLLBACK will fail
+      await em.driver.executeQuery(em, "select pg_terminate_backend(pg_backend_pid())", []).catch(() => {});
+      // When the callback fails
+      throw new Error("callback failed");
+    });
+    // Then we get the callback's error, and not the ROLLBACK's
+    await expect(result).rejects.toThrow("callback failed");
+    // And the next flush gets a working connection
+    em.create(Tag, { name: "t1" });
+    await em.flush();
+    expect(await select("tags")).toMatchObject([{ name: "t1" }]);
+  });
+
   it("throws the hook error that happened first", async () => {
     // Given a hook that runs SQL after a delay
     const em = newEntityManager();

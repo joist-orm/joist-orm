@@ -1,5 +1,5 @@
-import { Author, Book, BookReview, newBookReview } from "src/entities";
-import { insertAuthor, insertBook, insertBookReview, insertPublisher } from "src/entities/inserts";
+import { Author, Book, BookReview, newBook, newBookReview } from "src/entities";
+import { insertAuthor, insertBook, insertBookReview, insertPublisher, update } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("hasOneDerived", () => {
@@ -63,5 +63,21 @@ describe("hasOneDerived", () => {
 
     // And I can re-load the relation to get the new value
     expect(await br1.publisher.load()).toMatchEntity({ name: "p2" });
+  });
+
+  it("reads a ReactiveReference's stored entity until em.flush recalculates it", async () => {
+    // Given an author whose derived reference loaded their stored favorite book, but not their books collection
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1", "favoriteBookCopy");
+    // When the author gains a second book with a better review
+    newBook(em, { author, title: "b2", reviews: [{ rating: 5 }] });
+    // Then we can still read the stored favorite
+    expect(author.favoriteBookCopy.get).toMatchEntity({ title: "b1" });
+    // And after we flush, we read the new favorite
+    await em.flush();
+    expect(author.favoriteBookCopy.get).toMatchEntity({ title: "b2" });
   });
 });

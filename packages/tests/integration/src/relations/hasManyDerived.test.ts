@@ -1,7 +1,7 @@
-import { insertAuthor, insertBook, insertBookReview } from "src/entities/inserts";
+import { insertAuthor, insertAuthorToBestReview, insertBook, insertBookReview } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
-import { Author, Book, BookReview, newAuthor } from "../entities";
+import { Author, Book, BookReview, newAuthor, newBook } from "../entities";
 
 describe("hasManyDerived", () => {
   it("can load a collection", async () => {
@@ -131,5 +131,22 @@ describe("hasManyDerived", () => {
 
     // Then the collection is no longer loaded
     expect(author.reviewedBooks.isLoaded).toEqual(false);
+  });
+
+  it("reads a ReactiveManyToMany's stored members until em.flush recalculates them", async () => {
+    // Given an author whose derived collection loaded their stored best reviews, but not their books
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ rating: 5, book_id: 1 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "1", "bestReviewsCopy");
+    // When the author gains a second book with another five-star review
+    newBook(em, { author, reviews: [{ rating: 5 }] });
+    // Then we can still read the stored reviews
+    expect(author.bestReviewsCopy.get).toMatchEntity([{ rating: 5 }]);
+    // And after we flush, we read both reviews
+    await em.flush();
+    expect(author.bestReviewsCopy.get).toMatchEntity([{ rating: 5 }, { rating: 5 }]);
   });
 });

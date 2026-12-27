@@ -178,6 +178,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this.#isLoaded;
   }
 
+  /** Whether `.get` can return our stored members, even if they're stale (see `allowStored` in `isLoaded`). */
+  get hasStoredValue(): boolean {
+    // Don't check `#loadedMode`. After a mutation, `isLoaded` sets it to "full" even if we never loaded our members,
+    // and `.get` would return `[]`.
+    return this.#loaded !== undefined;
+  }
+
   resetCache(): void {
     this.#isLoaded = undefined;
     this.#isCached = false;

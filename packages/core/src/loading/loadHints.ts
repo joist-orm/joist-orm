@@ -254,13 +254,26 @@ export type Loaded<T extends Entity, H> = T & {
     : MarkLoaded<T, T[K], NormalizeHint<H>[K]>;
 };
 
-/** Recursively checks if the relations from a load hint are loaded on an entity. */
-export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H): entity is Loaded<T, H> {
+/**
+ * Recursively checks if the relations from a load hint are loaded on an entity.
+ *
+ * With `allowStored`, a ReactiveField, (Async)ReactiveReference, or ReactiveManyToMany also counts as loaded when
+ * `.get` can return its stored value, even if that value is stale. Properties, derived relations, and async methods
+ * pass it because `em.populate` loads only the stored values that they read.
+ *
+ * Without it, a ReactiveField's own hint can still reach a stale value through a property. I.e. a field that reads
+ * `commentParentInfo` recalculates from the stored `numberOfBooks`, and `em.flush` then recalculates both.
+ */
+export function isLoaded<T extends Entity, H extends LoadHint<T>>(
+  entity: T,
+  hint: H,
+  allowStored: boolean = false,
+): entity is Loaded<T, H> {
   if (typeof hint === "string") {
-    return (entity as any)[hint].isLoaded;
+    return isRelationLoaded((entity as any)[hint], allowStored);
   } else if (Array.isArray(hint)) {
     for (const key of hint as string[]) {
-      if (!(entity as any)[key].isLoaded) return false;
+      if (!isRelationLoaded((entity as any)[key], allowStored)) return false;
     }
     return true;
   } else if (typeof hint === "object") {
@@ -268,16 +281,16 @@ export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hin
       const [key, nestedHint] = entry;
       const relation = getRelationFromMaybePolyKey(entity, key);
       if (!relation || typeof relation.load !== "function") continue;
-      if (relation.isLoaded) {
+      if (isRelationLoaded(relation, allowStored)) {
         // Skip calling .get if we wouldn't have any additional loading to do anyway
         if (isProperty(relation) && isEmptyHint(nestedHint)) continue;
         const result = relation.get;
         if (Array.isArray(result)) {
           if (isEmptyHint(nestedHint)) continue;
           for (const entity of result) {
-            if (!isLoaded(entity, nestedHint)) return false;
+            if (!isLoaded(entity, nestedHint, allowStored)) return false;
           }
-        } else if (result && !isLoaded(result, nestedHint)) {
+        } else if (result && !isLoaded(result, nestedHint, allowStored)) {
           return false;
         }
       } else {
@@ -393,4 +406,9 @@ type SubType<T, C> = Pick<T, { [K in keyof T]: T[K] extends C ? K : never }[keyo
 function isEmptyHint(hint: unknown): boolean {
   if (Array.isArray(hint)) return hint.length === 0;
   return typeof hint === "object" && hint !== null && !hasAnyKey(hint);
+}
+
+/** Returns true if `relation` is loaded or, with `allowStored`, has a stored value that `.get` can return. */
+function isRelationLoaded(relation: any, allowStored: boolean): boolean {
+  return relation.isLoaded || (allowStored && relation.hasStoredValue === true);
 }

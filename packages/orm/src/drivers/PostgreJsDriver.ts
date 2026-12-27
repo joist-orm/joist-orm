@@ -97,15 +97,12 @@ export class PostgreJsDriver implements Driver<Connection> {
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
       const writes = buildWrites(entityTodos, joinRows);
-      const statements = writes.map((write) => ({ sql: write.sql, params: write.bindings }));
-      for (const { sql } of statements) this.onQuery?.(sql);
-      if (commit) {
-        this.onQuery?.("COMMIT;");
-        statements.push({ sql: "COMMIT", params: [] });
-      }
+      for (const { sql } of writes) this.onQuery?.(sql);
+      if (commit) this.onQuery?.("COMMIT;");
       // If a value can't be encoded, `sendPipeline` doesn't send anything. If a write fails, Postgres skips the rest of
       // the pipeline, so it doesn't run the `COMMIT`.
-      await finishWrites(writes, sendPipeline(client, statements), joinRows);
+      const sent = sendPipeline(client, commit ? [...writes, { sql: "COMMIT" }] : writes);
+      await finishWrites(writes, sent, joinRows);
       if (commit) em.txn = undefined;
     } finally {
       if (!txn) await client.close();
@@ -158,7 +155,7 @@ export class PostgreJsDriver implements Driver<Connection> {
       const statements = hooks.map((hook) => {
         const sql = toPgParams(hook.sql);
         this.onQuery?.(sql);
-        return { sql, params: hook.bindings };
+        return { sql, bindings: hook.bindings };
       });
       // Don't wait for the replies (see `PostgresDriver.transaction`). Use `sendPipeline` instead of `query`, because it
       // always sends its SQL right away. PostgreJS's `query` may prepare the SQL first, and then our writes, or a
@@ -174,7 +171,7 @@ export class PostgreJsDriver implements Driver<Connection> {
       try {
         // If an `afterBeginSql` value can't be encoded, PostgreJS doesn't send any of those statements, and Postgres never
         // knows, so an early `COMMIT` would still save the writes. If that's possible, i.e. for JSON, wait to find out.
-        if (!statements.every(({ params }) => params.every(alwaysEncodes))) await begun;
+        if (!statements.every(({ bindings }) => bindings.every(alwaysEncodes))) await begun;
         await driverAfterBeginAsync(em, client, begun);
         result = await fn(client, begun);
         // `fn` may not have waited for this. If `BEGIN` failed, throw its error instead of committing.
@@ -329,14 +326,14 @@ async function executeNativeQuery(
  */
 async function sendPipeline(
   client: Connection,
-  statements: { sql: string; params?: unknown[] }[],
+  statements: { sql: string; bindings?: unknown[] }[],
   options?: QueryOptions,
 ): Promise<DriverQueryResult[]> {
-  const requests = statements.map(({ sql, params }) => ({
+  const requests = statements.map(({ sql, bindings }) => ({
     sql,
-    params,
+    params: bindings,
     // PostgreJS writes parameters without a type as text, which works for everything except an array of `Buffer`s
-    paramTypes: params?.map((value) =>
+    paramTypes: bindings?.map((value) =>
       Array.isArray(value) && value.some((v) => ArrayBuffer.isView(v)) ? native.DataTypeOIDs._bytea : undefined,
     ),
   }));

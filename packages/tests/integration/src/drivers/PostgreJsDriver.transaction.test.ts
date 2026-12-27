@@ -1,7 +1,7 @@
 import { fail, newPgConnectionConfig, sql } from "joist-orm";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
 import { DataTypeOIDs, GlobalTypeMap, Pool } from "postgrejs";
-import { Child, EntityManager } from "src/entities";
+import { Child, EntityManager, SmallPublisher, SmallPublisherGroup } from "src/entities";
 import { insertChild, select, update } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
@@ -103,6 +103,18 @@ describe("PostgreJsDriver.transaction", () => {
     await expect(em.flush()).rejects.toThrow("cannot encode");
     // Then the child isn't renamed
     expect(await select("children")).toMatchObject([{ name: "c1" }]);
+  });
+
+  it("creates a child before its parent without a transaction", async () => {
+    // Given a new publisher, and then a new publisher group for it
+    const em = newSingleConnectionEm();
+    const publisher = em.create(SmallPublisher, { name: "p1", city: "c1" });
+    publisher.group.set(em.create(SmallPublisherGroup, { name: "pg1" }));
+    // When we flush them without a transaction
+    await em.flush({ transaction: false });
+    // Then both are saved, because Postgres checks the foreign key after all of the writes
+    expect(await select("publishers")).toMatchObject([{ name: "p1", group_id: 1 }]);
+    expect(await select("publisher_groups")).toMatchObject([{ id: 1, name: "pg1" }]);
   });
 
   it("saves all or none of a flush's writes without a transaction", async () => {

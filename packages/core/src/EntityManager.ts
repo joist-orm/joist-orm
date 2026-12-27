@@ -249,6 +249,12 @@ export function isId(value: any): value is IdOf<unknown> {
   return value && typeof value === "string";
 }
 
+/**
+ * The transaction hooks whose functions we call with the driver's connection, and then await.
+ *
+ * `afterBeginSql` isn't in this list, because its functions don't get a connection. They return SQL, and the driver sends
+ * it together with `BEGIN`.
+ */
 export type EntityManagerHook = "beforeBegin" | "afterBeginAsync" | "beforeCommit" | "afterCommit";
 
 /** Options for EntityManager transaction hooks. */
@@ -267,7 +273,7 @@ type HookFn<TX> = (em: EntityManager, txn: TX) => MaybePromise<any>;
 /** Returns the SQL statements to run when a transaction begins, i.e. ``[sql`select set_config(...)`]``. */
 type AfterBeginSqlFn = (em: EntityManager) => ExprLike<unknown>[];
 
-/** Every hook, by name. `afterBeginSql` isn't an `EntityManagerHook`, because its functions return SQL. */
+/** The functions that are registered for each hook, including `afterBeginSql` (see `EntityManagerHook`). */
 type Hooks = Record<EntityManagerHook, HookFn<any>[]> & { afterBeginSql: AfterBeginSqlFn[] };
 
 export type LoaderCache = Record<string, DataLoader<any, any>>;

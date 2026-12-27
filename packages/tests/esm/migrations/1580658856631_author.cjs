@@ -1,7 +1,8 @@
-const { createEnumTable, enumArrayColumn, createUnnestArraysFunction } = require("joist-migration-utils");
+const { createEnumTable, enumArrayColumn, createOplockFailureFunction, createUnnestArraysFunction } = require("joist-migration-utils");
 
 exports.up = (b) => {
   createUnnestArraysFunction(b);
+  createOplockFailureFunction(b);
 
   createEnumTable(b, "color", [
     ["RED", "Red"],

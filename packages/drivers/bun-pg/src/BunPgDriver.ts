@@ -10,7 +10,8 @@ import {
   type Todo,
   buildCteSql,
   buildUnnestCte,
-  driverAfterBegin,
+  driverAfterBeginAsync,
+  driverAfterBeginSql,
   driverAfterCommit,
   driverApi,
   driverBeforeBegin,
@@ -56,7 +57,9 @@ export class BunPgDriver implements Driver<TransactionSQL> {
       const result = await this.#sql.begin(async (txn) => {
         em.txn = txn;
         try {
-          await driverAfterBegin(em, txn);
+          // This incomplete driver doesn't pipeline yet, so wait here instead of passing `begun` to `fn`
+          await Promise.all(driverAfterBeginSql(em).map(({ sql, bindings }) => convertToSql(txn, sql, bindings)));
+          await driverAfterBeginAsync(em, txn);
           const result = await fn(txn);
           await driverBeforeCommit(em, txn);
           return result;

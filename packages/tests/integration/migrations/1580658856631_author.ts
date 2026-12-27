@@ -4,6 +4,7 @@ import {
   createEntityTable,
   createEnumTable,
   createManyToManyTable,
+  createOplockFailureFunction,
   createSubTable,
   createUnnestArraysFunction,
   createUpdatedAtFunction,
@@ -18,6 +19,7 @@ export function up(b: MigrationBuilder): void {
   createUpdatedAtFunction(b);
   createCreatedAtFunction(b);
   createUnnestArraysFunction(b);
+  createOplockFailureFunction(b);
 
   createEnumTable(b, "publisher_size", [
     ["SMALL", "Small"],

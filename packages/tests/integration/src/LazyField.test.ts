@@ -339,7 +339,7 @@ describe("LazyField", () => {
      [
        "SELECT pg.id as id, pg.bulk_data FROM parent_groups AS pg WHERE pg.id = ANY($1) LIMIT $2",
        "BEGIN;",
-       "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::text[]) as name, unnest($3::timestamp with time zone[]) as updated_at, unnest($4::timestamptz[]) as __original_updated_at) UPDATE parent_groups SET name = data.name, updated_at = data.updated_at FROM data WHERE parent_groups.id = data.id AND date_trunc('milliseconds', parent_groups.updated_at) = data.__original_updated_at RETURNING parent_groups.id",
+       "WITH data AS (SELECT unnest($1::int[]) as id, unnest($2::text[]) as name, unnest($3::timestamp with time zone[]) as updated_at, unnest($4::timestamptz[]) as __original_updated_at), updated AS (UPDATE parent_groups SET name = data.name, updated_at = data.updated_at FROM data WHERE parent_groups.id = data.id AND date_trunc('milliseconds', parent_groups.updated_at) = data.__original_updated_at RETURNING parent_groups.id) SELECT joist_oplock_failure('parent_groups', $1::int[], array_agg(id)) FROM updated HAVING count(*) <> cardinality($1::int[])",
        "COMMIT;",
      ]
     `);

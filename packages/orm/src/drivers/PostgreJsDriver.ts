@@ -10,7 +10,8 @@ import {
   SequenceIdAssigner,
   type Todo,
   buildRawQuery,
-  driverAfterBegin,
+  driverAfterBeginAsync,
+  driverAfterBeginSql,
   driverAfterCommit,
   driverBeforeBegin,
   driverBeforeCommit,
@@ -28,7 +29,7 @@ import type {
   QueryResult,
 } from "postgrejs";
 
-import { flushPostgres, toPgParams } from "./postgresSql.ts";
+import { buildWrites, finishWrites, toPgParams } from "./postgresSql.ts";
 import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgreJsDriverOpts {
@@ -88,13 +89,21 @@ export class PostgreJsDriver implements Driver<Connection> {
     em: EntityManager,
     entityTodos: Record<string, Todo>,
     joinRows: Record<string, JoinRowTodo>,
+    commit: boolean = false,
   ): Promise<void> {
     const txn = em.txn as Connection | undefined;
-    // For `transaction: false`, still use one connection, so that we can pipeline the statements and keep their order
+    // For `transaction: false`, still use one connection, so that we can send the writes together
     const client = txn ?? (await this.pool.acquire());
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
-      await flushPostgres((sql, bindings) => this.query(client, sql, bindings), entityTodos, joinRows);
+      const writes = buildWrites(entityTodos, joinRows);
+      for (const { sql } of writes) this.onQuery?.(sql);
+      if (commit) this.onQuery?.("COMMIT;");
+      // If a value can't be encoded, `sendPipeline` doesn't send anything. If a write fails, Postgres skips the rest of
+      // the pipeline, so it doesn't run the `COMMIT`.
+      const sent = sendPipeline(client, commit ? [...writes, { sql: "COMMIT" }] : writes);
+      await finishWrites(writes, sent, joinRows);
+      if (commit) em.txn = undefined;
     } finally {
       if (!txn) await client.close();
     }
@@ -134,23 +143,48 @@ export class PostgreJsDriver implements Driver<Connection> {
    *
    * The callback and all ORM queries share this Connection; close returns it to its pool.
    */
-  async transaction<T>(em: EntityManager, fn: (txn: Connection) => Promise<T>): Promise<T> {
+  async transaction<T>(em: EntityManager, fn: (txn: Connection, begun?: Promise<unknown>) => Promise<T>): Promise<T> {
     if (em.txn) return fn(em.txn as Connection);
     const client = await this.pool.acquire();
     let result: T;
     try {
       await driverBeforeBegin(em, client);
+      // Create these before we send `BEGIN`, in case a hook throws (see `PostgresDriver.transaction`)
+      const beginSqlStatements = driverAfterBeginSql(em).map(({ sql, bindings }) => ({
+        sql: toPgParams(sql),
+        bindings,
+      }));
       this.onQuery?.("BEGIN;");
-      await executeNativeQuery(client, "BEGIN", []);
+      for (const { sql } of beginSqlStatements) this.onQuery?.(sql);
+      // Don't wait for the replies (see `PostgresDriver.transaction`). Use `sendPipeline` instead of `query`, because it
+      // always sends its SQL right away. PostgreJS's `query` may prepare the SQL first, and then our writes, or a
+      // `txn.execute` in `fn`, would run before the `BEGIN`.
+      const begun = Promise.all([
+        sendPipeline(client, [{ sql: "BEGIN" }]),
+        // Nobody reads these statements' rows, so don't decode them (see `PostgresDriver.transaction`)
+        sendPipeline(client, beginSqlStatements, { typeMap: noTypes }),
+      ]);
+      // Don't let Node exit if this fails before we await it
+      begun.catch(() => {});
       em.txn = client;
       try {
-        await driverAfterBegin(em, client);
-        result = await fn(client);
-        await driverBeforeCommit(em, client);
-        this.onQuery?.("COMMIT;");
-        await executeNativeQuery(client, "COMMIT", []);
+        // If an `afterBeginSql` value can't be encoded, PostgreJS doesn't send any of those statements, and Postgres never
+        // knows, so an early `COMMIT` would still save the writes. If that's possible, i.e. for JSON, wait to find out.
+        if (!beginSqlStatements.every(({ bindings }) => bindings.every(alwaysEncodes))) await begun;
+        await driverAfterBeginAsync(em, client, begun);
+        result = await fn(client, begun);
+        // `fn` may not have waited for this. If `BEGIN` failed, throw its error instead of committing.
+        await begun;
+        // If `em.txn` is unset, `flush` has already committed (see `PostgresDriver.transaction`)
+        if (em.txn) {
+          await driverBeforeCommit(em, client);
+          this.onQuery?.("COMMIT;");
+          await executeNativeQuery(client, "COMMIT", []);
+        }
       } catch (error) {
         await executeNativeQuery(client, "ROLLBACK", []);
+        // Prefer the first error, because it has the actual cause (see `PostgresDriver.transaction`)
+        await begun;
         throw error;
       } finally {
         em.txn = undefined;
@@ -281,6 +315,42 @@ async function executeNativeQuery(
       params: params as unknown[],
     })
     .then(toDriverResult);
+}
+
+/**
+ * Sends all of the `statements` right away, and returns their results.
+ *
+ * PostgreJS encodes every value before it sends any of the statements. It sends one `Sync` message, at the end, so if a
+ * statement fails, Postgres skips the ones after it. Outside of a transaction, Postgres saves all of them or none.
+ */
+async function sendPipeline(
+  client: Connection,
+  statements: { sql: string; bindings?: unknown[] }[],
+  options?: QueryOptions,
+): Promise<DriverQueryResult[]> {
+  const requests = statements.map(({ sql, bindings }) => ({
+    sql,
+    params: bindings,
+    // PostgreJS writes parameters without a type as text, which works for everything except an array of `Buffer`s
+    paramTypes: bindings?.some(isBufferArray)
+      ? bindings.map((value) => (isBufferArray(value) ? native.DataTypeOIDs._bytea : undefined))
+      : undefined,
+  }));
+  return (await client.pipeline(requests, { ...mappingOptions(), ...options })).map(toDriverResult);
+}
+
+/** Returns whether `value` is an array of `Buffer`s, i.e. the values of a `bytea` column. */
+function isBufferArray(value: unknown): boolean {
+  // Only check the first value that isn't null, because all of a column's values have the same type
+  return Array.isArray(value) && ArrayBuffer.isView(value.find((v) => v !== null && v !== undefined));
+}
+
+/** Has no decoders, so PostgreJS returns every value as the text that Postgres sent. */
+const noTypes = new native.DataTypeMap();
+
+/** Returns whether PostgreJS can always encode `value`. Others may throw, i.e. an object whose `toJSON` throws. */
+function alwaysEncodes(value: unknown): boolean {
+  return value === null || value === undefined || ["string", "number", "bigint", "boolean"].includes(typeof value);
 }
 
 /** Uses rowsAffected for writes and rows.length for SELECTs, which PostgreJS does not count in rowsAffected. */

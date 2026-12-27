@@ -26,6 +26,7 @@
     "jest-junit": "^17.0.0",
     "joist-codegen": "workspace:*",
     "joist-core": "workspace:*",
+    "joist-migration-utils": "workspace:*",
     "joist-test-utils": "workspace:*",
     "joist-utils": "workspace:*",
     "superstruct": "^2.0.2",

@@ -383,7 +383,7 @@ describe("em.execute / execution", () => {
       const a = table(Author);
       // And the native client is observed after BEGIN so rollback is visible even though onQuery does not log it
       let native: jest.SpyInstance | undefined;
-      em.afterBegin((_, txn) => {
+      em.afterBeginAsync((_, txn) => {
         native = jest.spyOn(txn, "query");
       });
       resetQueryCount();

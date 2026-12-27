@@ -57,6 +57,8 @@ If you do use `node-pg-migrate` as well, you can install Joist's `node-pg-migrat
 npm add --save-dev joist-migration-utils
 ```
 
+Your first migration should also call `createOplockFailureFunction(b)`, because Joist needs [this function](/getting-started/schema-assumptions#oplock-function) to update entities.
+
 And add `joist-migrate` and `joist-new-migration` commands to your `package.json`:
 
 ```json

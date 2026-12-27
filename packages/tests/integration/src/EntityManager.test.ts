@@ -976,7 +976,7 @@ describe("EntityManager", () => {
     const em = newEntityManager();
     const counts: Record<EntityManagerHook, number> = {
       beforeBegin: 0,
-      afterBegin: 0,
+      afterBeginAsync: 0,
       beforeCommit: 0,
       afterCommit: 0,
     };
@@ -987,7 +987,7 @@ describe("EntityManager", () => {
     await em.flush();
     expect(counts).toEqual({
       beforeBegin: 1,
-      afterBegin: 1,
+      afterBeginAsync: 1,
       beforeCommit: 1,
       afterCommit: 1,
     });
@@ -997,7 +997,7 @@ describe("EntityManager", () => {
     const em = newEntityManager();
     const counts: Record<EntityManagerHook, number> = {
       beforeBegin: 0,
-      afterBegin: 0,
+      afterBeginAsync: 0,
       beforeCommit: 0,
       afterCommit: 0,
     };
@@ -1013,7 +1013,7 @@ describe("EntityManager", () => {
     });
     expect(counts).toEqual({
       beforeBegin: 1,
-      afterBegin: 1,
+      afterBeginAsync: 1,
       beforeCommit: 1,
       afterCommit: 1,
     });

@@ -1,4 +1,8 @@
+const { createOplockFailureFunction } = require("joist-migration-utils");
+
 exports.up = (b) => {
+  createOplockFailureFunction(b);
+
   // Create a table with createAt and updatedAt
   b.createTable("authors", {
     id: { type: "id", primaryKey: true },

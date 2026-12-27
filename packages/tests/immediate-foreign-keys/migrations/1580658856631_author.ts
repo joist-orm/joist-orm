@@ -1,6 +1,9 @@
+import { createOplockFailureFunction } from "joist-migration-utils";
 import { MigrationBuilder } from "node-pg-migrate";
 
 export function up(b: MigrationBuilder): void {
+  createOplockFailureFunction(b);
+
   // case 1, no cycles
   b.createTable("t1_authors", {
     id: { type: "int", primaryKey: true, sequenceGenerated: { precedence: "BY DEFAULT" } },

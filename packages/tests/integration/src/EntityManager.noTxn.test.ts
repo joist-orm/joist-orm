@@ -1,12 +1,5 @@
-import {
-  Author,
-  SmallPublisher,
-  SmallPublisherGroup,
-  newSmallPublisher,
-  newSmallPublisherGroup,
-  newTag,
-} from "src/entities";
-import { insertAuthor, select, update } from "src/entities/inserts";
+import { newSmallPublisher, newSmallPublisherGroup, newTag } from "src/entities";
+import { select } from "src/entities/inserts";
 import { newEntityManager, queries } from "src/testEm";
 
 describe("EntityManager.noTxn", () => {
@@ -38,33 +31,6 @@ describe("EntityManager.noTxn", () => {
     // Then both are saved
     expect(await select("publisher_groups")).toMatchObject([{ id: 1, name: "pg1" }]);
     expect(await select("publishers")).toMatchObject([{ name: "p1", group_id: 1 }]);
-  });
-
-  it("fails when a child is created before its parent", async () => {
-    // Given a new publisher, and then a new publisher group for it
-    const em = newEntityManager();
-    const publisher = em.create(SmallPublisher, { name: "p1", city: "c1" });
-    publisher.group.set(em.create(SmallPublisherGroup, { name: "pg1" }));
-    // When we flush them without a transaction
-    const result = em.flush({ transaction: false });
-    // Then Postgres rejects the publisher, because its group isn't saved yet
-    await expect(result).rejects.toThrow("publishers_group_id_fkey");
-  });
-
-  it("keeps the new entities when a later UPDATE fails", async () => {
-    // Given an author that we loaded and renamed
-    await insertAuthor({ first_name: "a1" });
-    const em = newEntityManager();
-    const author = await em.load(Author, "a:1");
-    author.firstName = "a2";
-    // And another request updated the author since then
-    await update("authors", { id: 1, updated_at: new Date("2050-01-01T00:00:00Z") });
-    // And a new tag
-    newTag(em, { name: "t1" });
-    // When we flush them without a transaction
-    await expect(em.flush({ transaction: false })).rejects.toThrow("Oplock failure");
-    // Then the tag is saved
-    expect(await select("tags")).toMatchObject([{ name: "t1" }]);
   });
 
   it("rejects a dry run instead of saving its changes", async () => {

@@ -103,6 +103,10 @@ export function insertBookAdvance(row: { id?: number; book_id: number; publisher
   });
 }
 
+export function insertChild(row: { name: string }) {
+  return testDriver.insert("children", row);
+}
+
 export function insertComment(row: {
   id?: number;
   text: string;

@@ -15,7 +15,8 @@ import {
   SequenceIdAssigner,
   type Todo,
   buildRawQuery,
-  driverAfterBegin,
+  driverAfterBeginAsync,
+  driverAfterBeginSql,
   driverAfterCommit,
   driverBeforeBegin,
   driverBeforeCommit,
@@ -27,7 +28,7 @@ import array from "postgres-array";
 
 import { getBinaryTypeParser, registerDatabaseBinaryParsers, registerTemporalBinaryParsers } from "./binaryParsers.ts";
 import { ensureLazyDataRows } from "./patchPgProtocol.ts";
-import { flushPostgres, toPgParams } from "./postgresSql.ts";
+import { type Write, buildWrites, finishWrites, toPgParams } from "./postgresSql.ts";
 import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgresDriverOpts {
@@ -74,6 +75,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     readonly pool: pg.Pool,
     opts?: PostgresDriverOpts,
   ) {
+    failIfQueryTimeout(pool);
     this.onQuery = opts?.onQuery;
     this.#preloadPlugin = opts?.preloadPlugin;
     this.#statementNames = opts?.preparedStatements === false ? undefined : new StatementNames();
@@ -96,21 +98,30 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     setupLatestPgTypes(getRuntimeConfig().temporal);
   }
 
-  /**
-   * Runs `sql` in the `txn` transaction, or on any of the pool's connections if `txn` is undefined.
-   *
-   * By default, we don't prepare SQL in a transaction, because it may be a `SELECT a.*`. If a migration adds a column,
-   * a prepared `SELECT a.*` fails, and Postgres then rejects a retry in the same transaction. Flushes can pass
-   * `prepare` as true, because they list their columns by name.
-   */
+  /** Logs and runs `sql` in the `txn` transaction, or on any of the pool's connections if `txn` is undefined. */
   private async query(
     txn: pg.PoolClient | undefined,
     sql: string,
-    _bindings: readonly unknown[],
-    prepare: boolean = !txn,
+    bindings: readonly unknown[],
   ): Promise<pg.QueryResult> {
     this.onQuery?.(sql);
-    const bindings = encodeArrays(_bindings);
+    // Don't prepare SQL in a transaction, because it may be a `SELECT a.*`. If a migration adds a column, a prepared
+    // `SELECT a.*` fails, and Postgres then rejects a retry in the same transaction.
+    return this.send(txn, sql, encodeArrays(bindings), !txn);
+  }
+
+  /**
+   * Sends `sql` without logging it, for callers that already called `onQuery`.
+   *
+   * If `prepare` is true, Postgres can reuse the SQL's plan. Only pass true in a transaction if the SQL lists its
+   * columns by name (see `query`).
+   */
+  private async send(
+    txn: pg.PoolClient | undefined,
+    sql: string,
+    bindings: unknown[],
+    prepare: boolean,
+  ): Promise<pg.QueryResult> {
     const client = txn ?? this.pool;
     // Don't prepare SQL without bindings, because it may have several statements, i.e. `SET ...; SELECT ...`, and
     // Postgres can only prepare one
@@ -152,16 +163,47 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     em: EntityManager,
     entityTodos: Record<string, Todo>,
     joinRows: Record<string, JoinRowTodo>,
+    commit: boolean = false,
   ): Promise<void> {
     const txn = em.txn as pg.PoolClient | undefined;
     // For `transaction: false`, still use one connection, so that we can pipeline the statements and keep their order
     const client = txn ?? (await this.pool.connect());
     try {
       await this.#idAssigner.assignNewIds(entityTodos, client);
-      await flushPostgres((sql, bindings) => this.query(client, sql, bindings, true), entityTodos, joinRows);
+      // Build, log, and encode every write before we send any. If one fails, i.e. because a value can't be converted to
+      // JSON, we throw here instead of sending a `COMMIT` for the other writes.
+      const writes = buildWrites(entityTodos, joinRows).map((write) => {
+        this.onQuery?.(write.sql);
+        return { ...write, bindings: encodeBindings(write.bindings) };
+      });
+      if (commit) this.onQuery?.("COMMIT;");
+
+      const sent = finishWrites(writes, this.sendWrites(client, writes), joinRows);
+      if (commit) {
+        // Send an early `COMMIT`, i.e. without waiting for the writes. If a write fails, i.e. with an oplock failure,
+        // Postgres aborts the transaction, and turns this `COMMIT` into a rollback. The `COMMIT` itself doesn't return
+        // an error, so we also await `sent`, which throws the write's error.
+        await Promise.all([sent, client.query("COMMIT")]);
+        em.txn = undefined;
+      } else {
+        await sent;
+      }
     } finally {
       if (!txn) client.release();
     }
+  }
+
+  /** Sends all of the `writes` right away, and returns their results once they have all finished. */
+  private async sendWrites(client: pg.PoolClient, writes: Write[]): Promise<DriverQueryResult[]> {
+    const sent = writes.map((write) => this.send(client, write.sql, write.bindings, true));
+    // The other statements may still be running after one fails, so wait for them all. With `transaction: false`,
+    // `flush` releases the connection next, and it shouldn't go back to the pool while it's busy.
+    await Promise.allSettled(sent);
+    // Throw the first failure, because it has the actual cause. After a statement fails in a transaction, Postgres
+    // rejects the later ones too, saying only that the transaction is aborted.
+    const results: DriverQueryResult[] = [];
+    for (const result of sent) results.push(await result);
+    return results;
   }
 
   get defaultPlugins() {
@@ -207,23 +249,58 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
    *
    * Nested calls reuse the active transaction rather than starting a second one.
    */
-  async transaction<T>(em: EntityManager, fn: (txn: pg.PoolClient) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    em: EntityManager,
+    fn: (txn: pg.PoolClient, begun?: Promise<unknown>) => Promise<T>,
+  ): Promise<T> {
     if (em.txn) return fn(em.txn as pg.PoolClient);
     const client = await this.pool.connect();
     let result: T;
     try {
       await driverBeforeBegin(em, client);
+      // Create the `afterBeginSql` statements before we send `BEGIN`. If a hook throws, we skip the `ROLLBACK` below,
+      // and return the connection to the pool. After a `BEGIN`, the next user of the connection would join our
+      // transaction.
+      //
+      // Log and encode their SQL now too, because we can't stop an early `COMMIT` if that fails later (see `flush`).
+      const beginSqlStatements = driverAfterBeginSql(em).map(({ sql, bindings }) => ({
+        sql: toPgParams(sql),
+        bindings: encodeBindings(bindings),
+      }));
       this.onQuery?.("BEGIN;");
-      await client.query("BEGIN");
+      for (const { sql } of beginSqlStatements) this.onQuery?.(sql);
+      // Don't wait for the replies. Postgres runs a connection's statements in order, so `fn` can already send more.
+      const begun = Promise.all([
+        client.query("BEGIN"),
+        // Nobody reads these statements' rows, so don't parse them. If a parser threw, `em.flush` would fail, but
+        // Postgres wouldn't know, and an early `COMMIT` would still save the writes.
+        ...beginSqlStatements.map(({ sql, bindings }) =>
+          client.query({ text: sql, values: bindings, types: rawTypes }),
+        ),
+      ]);
+      // If `begun` fails before we await it, Node exits because of the unhandled rejection. This only prevents the
+      // exit: when we do await `begun`, it still throws.
+      begun.catch(() => {});
       em.txn = client;
       try {
-        await driverAfterBegin(em, client);
-        result = await fn(client);
-        await driverBeforeCommit(em, client);
-        this.onQuery?.("COMMIT;");
-        await client.query("COMMIT");
+        await driverAfterBeginAsync(em, client, begun);
+        result = await fn(client, begun);
+        // `fn` may not have waited for `begun`, i.e. when a flush has no writes. If an `afterBeginSql` statement
+        // failed, throw its error here. Postgres would turn our `COMMIT` into a rollback without returning an error.
+        await begun;
+        // If `em.txn` is unset, `flush` has already committed. `em.flush` only allows that when there aren't any
+        // `beforeCommit` hooks, so we don't skip any here.
+        if (em.txn) {
+          await driverBeforeCommit(em, client);
+          this.onQuery?.("COMMIT;");
+          await client.query("COMMIT");
+        }
       } catch (e) {
+        // If `flush` sent a `COMMIT` that failed, Postgres has already rolled back, and this does nothing
         await client.query("ROLLBACK");
+        // If an `afterBeginSql` statement failed, Postgres rejected every later statement too, saying only that the
+        // transaction is aborted. Throw the first error instead, because it has the actual cause.
+        await begun;
         throw e;
       } finally {
         em.txn = undefined;
@@ -356,6 +433,28 @@ const runtimeRequire = createRequire(import.meta.url);
 // submit/bind logic while letting us intercept row handling (the same seam pg-cursor uses).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PgQuery: any = runtimeRequire("pg/lib/query");
+/**
+ * Throws if the `pool` sets `query_timeout`, because a flush that times out could still be saved.
+ *
+ * `query_timeout` is a timer inside node-pg, so Postgres doesn't know when it fires. If `flush` has already sent the
+ * `COMMIT`, Postgres finishes the slow write, and then commits it, even though `em.flush` threw.
+ */
+function failIfQueryTimeout(pool: pg.Pool): void {
+  // Ask a new, unconnected client, because `query_timeout` can also come from the connection string or `pg.defaults`
+  const client = new pg.Client(pool.options) as pg.Client & { connectionParameters: pg.ClientConfig };
+  if (!client.connectionParameters.query_timeout) return;
+  throw new Error(
+    "Joist doesn't support pg's `query_timeout`, because a flush that times out could still be saved. " +
+      "Use `statement_timeout` instead. If you need `query_timeout`, please upvote or comment on " +
+      "https://github.com/joist-orm/joist-orm/issues/2315",
+  );
+}
+
+/** Returns each value as the text that Postgres sent, without calling the application's type parsers. */
+const rawTypes = { getTypeParser: () => (value: unknown) => value };
+
+/** node-pg's own encoder, which turns a value into a string, a `Buffer`, or null before node-pg sends it. */
+const prepareValue: (value: unknown) => unknown = runtimeRequire("pg/lib/utils").prepareValue;
 
 // The prototype escape hatch for binary results, i.e. for A/B benchmarking; read once at load.
 const BINARY_BY_DEFAULT = process.env.JOIST_LAZY_BINARY !== "0";
@@ -523,14 +622,41 @@ function warnUnsupportedClientOnce(): void {
 }
 
 /**
- * Encodes arrays in `bindings` as Postgres array literals, i.e. `["a", null]` as `{"a",NULL}`.
+ * Encodes only the arrays in `bindings`. We use this for reads, i.e. finds and loads, and for `executeQuery`.
+ *
+ * This is just an optimization. node-pg encodes the other values when it sends the query.
+ *
+ * `bindings` has one entry per parameter, so creating a new array is cheap. I.e. loading 1,000 authors has one binding,
+ * which is an array of 1,000 ids.
+ */
+function encodeArrays(bindings: readonly unknown[]): unknown[] {
+  return bindings.map((value) => encodeIfArray(value));
+}
+
+/**
+ * Encodes every value in `bindings`. We use this for a flush's writes, and for the `afterBeginSql` statements.
+ *
+ * If a value can't be encoded, this throws before we send anything. node-pg would encode the values itself, but only as
+ * it sends each statement, which is too late to stop an early `COMMIT`. Encoding a value again doesn't change it, so we
+ * can still pass the result to node-pg.
+ *
+ * As with `encodeArrays`, `bindings` is small. I.e. inserting 1,000 authors has one binding per column, not per author.
+ */
+function encodeBindings(bindings: readonly unknown[]): unknown[] {
+  return bindings.map((value) => prepareValue(encodeIfArray(value)));
+}
+
+/**
+ * Encodes an array as a Postgres array literal, i.e. `["a", null]` as `{"a",NULL}`, and returns other values as they
+ * are.
  *
  * Joist's batching sends a lot of arrays. An `INSERT` or `UPDATE` writes many rows by sending one array per column,
  * i.e. `unnest($1::int[], $2::text[])`, and a load sends one array with all of the ids.
  *
- * node-pg can encode these arrays too, but it turns each element into a string, runs two regexes on it to escape `\` and
- * `"`, and then creates another string to add the quotes. We use a simpler algorithm: check that nothing in the array
- * needs escaping, then quote only the strings and join. This takes about half the time for strings, and less for ids.
+ * node-pg can encode these arrays too, but it turns each element into a string, runs two regexes on it to escape `\`
+ * and `"`, and then creates another string to add the quotes. We use a simpler algorithm: check that nothing in the
+ * array needs escaping, then quote only the strings and join. This takes about half the time for strings, and less for
+ * ids.
  *
  * node-pg's encoder has to handle any value, i.e. nested arrays, `Buffer`s, and objects with a `toPostgres` method,
  * so it works on one element at a time. When an array has more than simple values, we let node-pg encode it.
@@ -539,8 +665,8 @@ function warnUnsupportedClientOnce(): void {
  * string, and it sends strings to Postgres as they are. Postgres then parses the text as the parameter's type, i.e.
  * `int[]`.
  */
-function encodeArrays(bindings: readonly unknown[]): unknown[] {
-  return bindings.map((value) => (Array.isArray(value) ? (encodeArray(value) ?? value) : value));
+function encodeIfArray(value: unknown): unknown {
+  return Array.isArray(value) ? (encodeArray(value) ?? value) : value;
 }
 
 /** Returns `values` as a Postgres array literal, i.e. `{"a",NULL}`, or undefined if node-pg should encode them. */
@@ -558,7 +684,7 @@ function encodeArray(values: readonly unknown[]): string | undefined {
   }
   // Quote strings, because Postgres reads an unquoted `b,c` as two elements, and an unquoted `NULL` as a null
   const elements = values.map((value) => (value === null ? "NULL" : typeof value === "string" ? `"${value}"` : value));
-  // We tried `+=` in a single loop, but `join` creates less garbage for 10+ elements, and is much faster on Bun. I.e. for
-  // 1,000 numbers, Bun took 6us with `join` and 30us with `+=`. On Node, `+=` was 10-20% faster.
+  // We tried `+=` in a single loop, but `join` creates less garbage for 10+ elements, and is much faster on Bun. I.e.
+  // for 1,000 numbers, Bun took 6us with `join` and 30us with `+=`. On Node, `+=` was 10-20% faster.
   return `{${elements.join(",")}}`;
 }

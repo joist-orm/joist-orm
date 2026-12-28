@@ -1,3 +1,4 @@
+import { withLoaded } from "joist-orm";
 import {
   insertAuthor,
   insertBook,
@@ -181,5 +182,17 @@ describe("AsyncReactiveField", () => {
     em.create(SmallPublisherGroup, { name: "spg1" });
     await em.flush();
     expect((await select("publisher_groups"))[0]).toMatchObject({ number_of_book_reviews_formatted: "count=0" });
+  });
+
+  it("reports itself as loaded when a stored value is set even if its load hint is unloaded", async () => {
+    // Given a persisted publisher group with a stored formatted review count and unloaded `publishers`
+    await insertSmallPublisherGroup({ id: 1, name: "pg1" });
+    const em = newEntityManager();
+    const group = await em.load(SmallPublisherGroup, "pg:1");
+    // When we check `isLoaded` and read `numberOfBookReviewsFormatted` through `withLoaded`
+    // Then `numberOfBookReviewsFormatted` reports itself as loaded and returns the stored count
+    expect(group.publishers.isLoaded).toBe(false);
+    expect(group.numberOfBookReviewsFormatted.isLoaded).toBe(true);
+    expect(withLoaded(group).numberOfBookReviewsFormatted).toBe("count=0");
   });
 });

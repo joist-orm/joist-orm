@@ -16,7 +16,7 @@ export class PublisherGroup extends PublisherGroupCodegen {
   );
 
   readonly numberOfBookReviewsFormatted: ReactiveField<PublisherGroup, string> = hasAsyncReactiveField(
-    {},
+    "publishers",
     { publishers: { authors: { books: "reviews" } } },
     async (pg) => {
       const count = await pg.em.findCount(BookReview, {

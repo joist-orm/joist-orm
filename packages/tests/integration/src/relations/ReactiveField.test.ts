@@ -96,6 +96,22 @@ describe("ReactiveField", () => {
     expect(a1.transientFields.numberOfBooksCalcInvoked).toBe(2);
   });
 
+  it("skips recalculating on load or flush after get calculates a dirty field", async () => {
+    // Given an author whose books are loaded
+    await insertAuthor({ first_name: "a1", number_of_books: 0 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "books");
+    // And the author gains a book, so `numberOfBooks` recalculates on `.get`
+    newBook(em, { author });
+    expect(author.numberOfBooks.get).toBe(1);
+    expect(author.transientFields.numberOfBooksCalcInvoked).toBe(1);
+    // When we explicitly load `numberOfBooks` and then flush
+    expect(await author.numberOfBooks.load()).toBe(1);
+    await em.flush();
+    // Then Joist reuses the calculated value instead of running the callback again
+    expect(author.transientFields.numberOfBooksCalcInvoked).toBe(1);
+  });
+
   it("can access reactive fields immediately without loading", async () => {
     const em = newEntityManager();
     const a1 = em.create(Author, { firstName: "a1" });
@@ -799,6 +815,21 @@ describe("ReactiveField", () => {
     // Then Joist loads `copiedFrom` and calculates the derived value instead of returning the default
     expect(task.asyncDerived.isLoaded).toBe(true);
     expect((task.asyncDerived as any).isLoadedForRecalc).toBe(true);
+    expect(task.asyncDerived.get).toBe("SyncDerivedThird AsyncDerived (7)");
+  });
+
+  it("populates and calculates a new entity's field with a default even after reading the default", async () => {
+    // Given an existing task in the database
+    await insertTask({ type: "THIRD", duration_in_days: 7 });
+    const em = newEntityManager();
+    // And a new task referencing that existing task by id whose `asyncDerived` default is read before populating
+    const task = em.create(TaskThird, { durationInDays: 1, copiedFrom: "task:1" });
+    expect(task.asyncDerived.get).toBe("not calculated yet");
+    // When we check `isLoaded` and then populate `asyncDerived`
+    expect(task.asyncDerived.isLoaded).toBe(false);
+    await em.populate(task, "asyncDerived");
+    // Then Joist still loads `copiedFrom` and calculates the derived value instead of keeping the default
+    expect(task.asyncDerived.isLoaded).toBe(true);
     expect(task.asyncDerived.get).toBe("SyncDerivedThird AsyncDerived (7)");
   });
 

@@ -438,6 +438,16 @@ To turn off prepared statements, pass `preparedStatements: false`:
 const driver = new PostgresDriver(pool, { preparedStatements: false });
 ```
 
+#### Lazy Rows
+
+`PostgresDriver` enables `lazyRows` by default, keeping query results as raw wire bytes and decoding each column only when an entity reads that field.
+
+To turn off lazy rows and decode every column eagerly with classic node-pg rows, pass `lazyRows: false`:
+
+```typescript
+const driver = new PostgresDriver(pool, { lazyRows: false });
+```
+
 ### EntityManager
 
 With the global connection pool and `Driver` instance, you can create per-request `EntityManager` instances:

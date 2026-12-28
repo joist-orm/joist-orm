@@ -471,8 +471,9 @@ describe("WireRowData", () => {
   });
 
   describe("entity loader lifecycle", () => {
-    // These go through the real em.load/em.find loaders, so they only apply when lazyRows is enabled (the default)
-    const itLazy = process.env.JOIST_ROW_DATA !== "0" ? it : it.skip;
+    // These tests go through `em.load` and `em.find`, so skip them when `lazyRows` is off or on `PostgresJsDriver`
+    // (which does not use `WireRowData`).
+    const itLazy = process.env.JOIST_ROW_DATA !== "0" && process.env.JOIST_DRIVER !== "postgres" ? it : it.skip;
 
     it("enables lazyRows by default and allows opting out", () => {
       // Given a pg connection pool

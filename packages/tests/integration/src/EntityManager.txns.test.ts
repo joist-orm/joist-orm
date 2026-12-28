@@ -1,5 +1,7 @@
 import { newPgConnectionConfig } from "joist-orm";
+import { PostgresJsDriver } from "joist-orm/postgres.js";
 import { Pool } from "pg";
+import { type ReservedSql } from "postgres";
 import { Publisher, SmallPublisher } from "src/entities";
 import { select } from "src/entities/inserts";
 import { Stepper } from "src/Stepper.test";
@@ -9,7 +11,13 @@ describe("EntityManager", () => {
   it("has a typed txn parameter", async () => {
     const em = newEntityManager();
     await em.transaction(async (txn) => {
-      await txn.query("select 1");
+      if (em.driver instanceof PostgresJsDriver) {
+        // The integration suite's generated `EntityManager` types `txn` as `pg.PoolClient`, even when
+        // `JOIST_DRIVER=postgres` swaps in `PostgresJsDriver` at runtime.
+        await (txn as unknown as ReservedSql)`select 1`;
+      } else {
+        await txn.query("select 1");
+      }
     });
   });
 

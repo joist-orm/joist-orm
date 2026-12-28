@@ -1,6 +1,7 @@
 import { Deferred, ReadOnlyError, query, table, tables } from "joist-orm";
 import { PostgresDriver } from "joist-orm/pg";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
+import { PostgresJsDriver } from "joist-orm/postgres.js";
 import { Author, AuthorSchedule, Book, Tag, newAuthorSchedule } from "src/entities";
 import { insertAuthor, insertBook, insertTag, select } from "src/entities/inserts";
 import { newEntityManager, pool, queries, recordQuery, resetQueryCount } from "src/testEm";
@@ -263,8 +264,7 @@ describe("em.execute / execution", () => {
       const em = newEntityManager();
       const t = table(Tag);
       // And the native pool and transaction entry point are observed without replacing their behavior
-      const nativePool = em.driver instanceof PostgreJsDriver ? em.driver.pool : pool;
-      const native = jest.spyOn(nativePool, "query");
+      const native = spyNativePool(em);
       const transaction = jest.spyOn(em.driver, "transaction");
       resetQueryCount();
 
@@ -316,9 +316,8 @@ describe("em.execute / execution", () => {
       // When a transaction updates the Tag and immediately reads its own write
       const result = await em.transaction(async (txn) => {
         // And native routing is observed only after the explicit transaction has begun
-        const native = jest.spyOn(txn, "query");
-        const nativePool = em.driver instanceof PostgreJsDriver ? em.driver.pool : pool;
-        const autocommit = jest.spyOn(nativePool, "query");
+        const native = spyNativeClient(em, txn);
+        const autocommit = spyNativePool(em);
         try {
           const updated = await em.execute({
             update: t,
@@ -384,7 +383,7 @@ describe("em.execute / execution", () => {
       // And the native client is observed after BEGIN so rollback is visible even though onQuery does not log it
       let native: jest.SpyInstance | undefined;
       em.afterBeginAsync((_, txn) => {
-        native = jest.spyOn(txn, "query");
+        native = spyNativeClient(em, txn);
       });
       resetQueryCount();
 
@@ -600,11 +599,25 @@ describe("em.execute / execution", () => {
   });
 });
 
-/** Returns the SQL and bindings of each call, for pg's positional and prepared queries, and PostgreJS's options. */
+/** Spies on the pool's query method for pg, PostgreJS, and postgres.js. */
+function spyNativePool(em: { driver: unknown }): jest.SpyInstance {
+  if (em.driver instanceof PostgresJsDriver) return jest.spyOn(em.driver.sql, "unsafe");
+  const nativePool = em.driver instanceof PostgreJsDriver ? em.driver.pool : pool;
+  return jest.spyOn(nativePool, "query");
+}
+
+/** Spies on the transaction client's query method for pg, PostgreJS, and postgres.js. */
+function spyNativeClient(em: { driver: unknown }, txn: any): jest.SpyInstance {
+  return jest.spyOn(txn, em.driver instanceof PostgresJsDriver ? "unsafe" : "query");
+}
+
+/** Returns the SQL and bindings of each call, for pg, PostgreJS, and postgres.js. */
 function nativeQueryCalls(spy: jest.SpyInstance): unknown[][] {
   return spy.mock.calls.map((call) => {
     // `PostgresDriver` passes one object for a prepared query, i.e. if earlier tests already ran the same SQL four times
     if (typeof call[0] === "object") return [call[0].text, call[0].values];
-    return [call[0], Array.isArray(call[1]) ? call[1] : (call[1]?.params ?? [])];
+    const params = Array.isArray(call[1]) ? call[1] : (call[1]?.params ?? []);
+    // Unwrap postgres.js `Parameter` objects so all three drivers produce the same inline snapshot
+    return [call[0], params.map((p: any) => (p && typeof p === "object" && "type" in p && "value" in p ? p.value : p))];
   });
 }

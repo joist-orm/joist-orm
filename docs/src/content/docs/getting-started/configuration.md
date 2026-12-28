@@ -403,7 +403,7 @@ const knex = createKnex({
 
 ### Driver
 
-Joist has a `Driver` interface to support multiple different databases, like Postgres or MySQL or even an experimental in-memory driver. Currently only Postgres is supported.
+Joist has a `Driver` interface to support multiple different databases, like Postgres or MySQL or even an experimental in-memory driver. Currently only Postgres is supported, with `PostgresDriver` (`node-pg`, default), [`PostgresJsDriver`](/advanced/postgres-js/) (`postgres.js`), and [`PostgreJsDriver`](/advanced/postgrejs/) (`postgrejs`).
 
 Similar to the knex connection pool, you can create a single global instance of this driver:
 

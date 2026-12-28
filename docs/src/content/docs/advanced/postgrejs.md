@@ -13,9 +13,9 @@ The biggest reason for using PostgreJS is that it has native support for Joist's
 
 This optimization is that, when data arrives off the wire from postgres, we _avoid parsing the values into JavaScript primitives on the heap_ until the entity for that database row needs each specific cell of data.
 
-Joist applications can technically achieve this same performance optimization with node-pg, by setting the `lazyRows` flag of `PostgresDriver`, but Joist's internals end up monkey-patching node-pg to make the optimization work.
+Joist enables this same performance optimization by default in `PostgresDriver`, by monkey-patching node-pg's wire protocol internals.
 
-With PostgreJS, our optimization is supported as a first-class feature. 🎉
+With PostgreJS, our optimization is supported natively without monkey-patching. 🎉
 
 ## Setup
 

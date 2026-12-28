@@ -60,8 +60,9 @@ export class PostgresTestDriver implements TestDriver {
     } else {
       this.driver = new PostgresDriver(this.pool, {
         ...opts,
-        // Allows running node-pg against lazy/columnar RowData results, i.e. `JOIST_ROW_DATA=1 yarn test`
-        lazyRows: process.env.JOIST_ROW_DATA === "1",
+        // Leave `lazyRows` undefined when unset so tests exercise the driver's default (`true`).
+        // `JOIST_ROW_DATA=0` forces classic rows for the `test-stock` variant.
+        lazyRows: process.env.JOIST_ROW_DATA === undefined ? undefined : process.env.JOIST_ROW_DATA === "1",
       });
     }
   }

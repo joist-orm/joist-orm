@@ -38,7 +38,7 @@ export interface PostgresDriverOpts {
   /** Observes SQL before submission; node-pg does not expose a query event. */
   onQuery?: (sql: string) => void;
   /**
-   * Keeps entity find results as raw wire bytes and decodes cells on field access. Defaults to false.
+   * Keeps entity find results as raw wire bytes and decodes cells on field access. Defaults to true.
    *
    * Applies to em.find, em.load and o2m/o2o/recursive relation loads.
    * Other loaders deliberately stay classic: m2m join-table
@@ -59,7 +59,7 @@ export interface PostgresDriverOpts {
   preparedStatements?: boolean;
 }
 
-/** PostgreSQL over node-pg, with optional patched lazy row decoding. */
+/** PostgreSQL over node-pg, with patched lazy row decoding enabled by default. */
 export class PostgresDriver implements Driver<pg.PoolClient> {
   #databaseBinaryParsers: Promise<void> | undefined;
   readonly #idAssigner: IdAssigner;
@@ -85,15 +85,16 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       opts?.idAssigner ??
       new SequenceIdAssigner(async (sql, txn) => (await this.#query(txn as pg.PoolClient | undefined, sql, [])).rows);
 
-    this.lazyRows = !!opts?.lazyRows && ensureLazyDataRows();
+    const wantLazyRows = opts?.lazyRows !== false;
+    this.lazyRows = wantLazyRows && ensureLazyDataRows();
     this.executeFindRowData = this.lazyRows
       ? (em, parsed, settings) => this.#findRowData(em, parsed, settings)
       : undefined;
 
     // Set the option before pg creates clients, but preserve an explicit consumer opt-out.
     pool.options.pipeline ??= true;
-    if (opts?.lazyRows && !this.lazyRows) {
-      console.warn("joist-orm: lazyRows was requested, but patching pg-protocol failed; using classic rows.");
+    if (wantLazyRows && !this.lazyRows) {
+      console.warn("joist-orm: lazyRows is enabled, but patching pg-protocol failed; using classic rows.");
     }
     setupLatestPgTypes(getRuntimeConfig().temporal);
   }

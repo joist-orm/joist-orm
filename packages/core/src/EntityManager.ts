@@ -2463,9 +2463,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // node-pg keeps the DETAIL line (i.e. "Key (identity_id, final_id)=(102591, null) already exists")
       // on a separate `detail` field, so keep it to suffix onto messages to help debugging.
       const detail = e && typeof e === "object" && "detail" in e && typeof e.detail === "string" ? e.detail : undefined;
-      if (e && typeof e === "object" && "constraint" in e && typeof e.constraint === "string") {
-        // node-pg errors use `constraint` to indicate the constraint name
-        const message = constraintNameToValidationError[e.constraint];
+      // node-pg and PostgreJS put the constraint name on `constraint`; postgres.js uses `constraint_name`.
+      const constraint =
+        e && typeof e === "object"
+          ? "constraint" in e && typeof e.constraint === "string"
+            ? e.constraint
+            : "constraint_name" in e && typeof e.constraint_name === "string"
+              ? e.constraint_name
+              : undefined
+          : undefined;
+      if (constraint) {
+        const message = constraintNameToValidationError[constraint];
         if (message) {
           const errors = new ValidationErrors(message);
           // Keep the user-facing `errors[].message` pretty, but suffix the DETAIL onto the top-level

@@ -184,7 +184,7 @@ const a = await em.loadAllIfExists(Author, ["a:1", "a:2"]);
 
 With the `node-pg` driver, if a statement fails while using `transaction: false`, the statements before and after it in the pipeline will still be committed, so use at your own risk.
 
-The PostgreJS driver is safer here, because of an implementation detail where it sends only one `Sync` message after all writes in a pipeline, so they all execute as a mini-transaction.
+The `PostgreJsDriver` and `PostgresJsDriver` drivers are safer here, because each sends only one `Sync` message after all writes in a pipeline, so they execute as a mini-transaction.
 
 ## Timeouts and Lost Connections
 
@@ -192,4 +192,4 @@ If the connection drops while `em.flush()` is waiting for Postgres, the flush th
 
 To limit how long a write can take, set `statement_timeout` on your pool, because Postgres enforces this setting on the server side, so the whole flush rolls back atomically.
 
-Specifically, Joist's `PostgresDriver` does not support `pg`'s `query_timeout`, which is a client-side version of the timeout implemented by `node-pg`. Because it's client-side, it cannot ensure that the pipeline of statements was rolled back. If you need this capability, please upvote or comment on [this issue](https://github.com/joist-orm/joist-orm/issues/2315).
+Specifically, Joist's `PostgresDriver` and `PostgresJsDriver` do not support client-side `query_timeout` (in `node-pg` or `postgres.js`). Because it's client-side, it cannot ensure that the pipeline of statements was rolled back. If you need this capability, please upvote or comment on [this issue](https://github.com/joist-orm/joist-orm/issues/2315).

@@ -1,13 +1,14 @@
 import { PrimitiveField, Temporal, alias, getMetadata } from "joist-orm";
 import { PostgresDriver, registerDatabaseBinaryParsers } from "joist-orm/pg";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
+import { PostgresJsDriver } from "joist-orm/postgres.js";
 import { newPgConnectionConfig } from "joist-utils";
 import pg from "pg";
 import { Pool } from "postgrejs";
 import { knex, newEntityManager, pool } from "src/setupDbTests";
 import { jan1DateTime, jan1at10am, jan2DateTime, jan3DateTime } from "src/utils";
 
-import { Author, Book, BookFilter, EntityManager, newBook } from "./entities";
+import { Author, Book, BookFilter, EntityManager, newAuthor, newBook } from "./entities";
 
 describe("zonedDateTime", () => {
   it("has the correct type for a zoned date time field", () => {
@@ -96,6 +97,44 @@ describe("zonedDateTime", () => {
       expect(lazyBook.publishedAt.add({ months: 6 }).toString()).toBe("2026-07-15T12:00:00-04:00[America/New_York]");
     } finally {
       await postgreJsPool.close();
+    }
+  });
+
+  it("saves and reloads Temporal fields and arrays unchanged through PostgresJsDriver", async () => {
+    // Given a postgres.js pool configured for the temporal test database.
+    // This suite runs Jest with `--experimental-vm-modules`, which double-wraps the default export after `@swc/jest`
+    // transforms the ESM module, so unwrap `default` dynamically.
+    const mod = (await import("postgres")) as any;
+    const postgres = typeof mod.default === "function" ? mod.default : mod.default.default;
+    const { ssl, ...config } = newPgConnectionConfig();
+    const pgSql = postgres({ ...config, ssl: ssl ? "require" : false, onnotice: false });
+    try {
+      const driver = new PostgresJsDriver(pgSql);
+      const em = newEntityManager();
+      em.driver = driver;
+      // When we create and flush an author and book with Temporal fields and arrays
+      const a = newAuthor(em, {
+        firstName: "a1",
+        birthday: Temporal.PlainDate.from("2020-01-01"),
+        timestamp: jan1at10am,
+      });
+      newBook(em, {
+        author: a,
+        title: "b1",
+        publishedAt: jan1DateTime,
+        timestampTzs: [jan1DateTime, jan2DateTime],
+      });
+      await em.flush();
+      // Then a fresh EntityManager loads all Temporal values unchanged
+      const reloadEm = newEntityManager();
+      reloadEm.driver = driver;
+      const reloaded = await reloadEm.load(Book, "b:1", "author");
+      expect(reloaded.publishedAt).toEqual(jan1DateTime);
+      expect(reloaded.timestampTzs).toEqual([jan1DateTime, jan2DateTime]);
+      expect(reloaded.author.get.birthday).toEqual(Temporal.PlainDate.from("2020-01-01"));
+      expect(reloaded.author.get.timestamp).toEqual(jan1at10am);
+    } finally {
+      await pgSql.end();
     }
   });
 

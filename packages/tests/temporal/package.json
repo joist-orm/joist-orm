@@ -31,6 +31,7 @@
     "joist-test-utils": "workspace:*",
     "joist-utils": "workspace:*",
     "postgrejs": "3.18.2",
+    "postgres": "^4.3.0",
     "superstruct": "^2.0.2",
     "tsconfig-paths": "^4.2.0",
     "typescript": "7.1.2"

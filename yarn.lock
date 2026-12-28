@@ -12145,6 +12145,7 @@ __metadata:
     joist-test-utils: "workspace:*"
     joist-utils: "workspace:*"
     postgrejs: "npm:3.18.2"
+    postgres: "npm:^4.3.0"
     tsconfig-paths: "npm:^4.2.0"
     typescript: "npm:7.1.2"
   peerDependencies:
@@ -12153,6 +12154,7 @@ __metadata:
     pg: ^8.23.0
     pg-types: ^4.1.0
     postgrejs: ^3.14.1
+    postgres: ^4.3.0
     postgres-array: ^3.0.4
   peerDependenciesMeta:
     knex:
@@ -12162,6 +12164,8 @@ __metadata:
     pg:
       optional: true
     postgrejs:
+      optional: true
+    postgres:
       optional: true
     postgres-array:
       optional: true
@@ -12408,6 +12412,7 @@ __metadata:
     joist-utils: "workspace:*"
     node-pg-migrate: "npm:^9.0.1"
     postgrejs: "npm:3.18.2"
+    postgres: "npm:^4.3.0"
     superstruct: "npm:^2.0.2"
     temporal-polyfill: "npm:^1.0.9"
     tsconfig-paths: "npm:^4.2.0"

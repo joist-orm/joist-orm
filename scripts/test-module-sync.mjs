@@ -19,6 +19,7 @@ const entryPoints = [
   "joist-orm/knex",
   "joist-orm/pg",
   "joist-orm/pg-migrate",
+  "joist-orm/postgres.js",
   "joist-orm/tests",
   "joist-test-utils",
   "joist-utils",

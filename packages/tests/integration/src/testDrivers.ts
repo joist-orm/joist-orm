@@ -2,10 +2,12 @@ import { Driver, JsonAggregatePreloader } from "joist-orm";
 import { createKnex } from "joist-orm/knex";
 import { PostgresDriver } from "joist-orm/pg";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
+import { PostgresJsDriver } from "joist-orm/postgres.js";
 import { newPgConnectionConfig } from "joist-utils";
 import { Knex } from "knex";
 import pg from "pg";
 import { Pool } from "postgrejs";
+import postgres, { type Sql } from "postgres";
 import { recordQuery } from "src/testEm";
 
 /**
@@ -36,6 +38,7 @@ export class PostgresTestDriver implements TestDriver {
   public pool: pg.Pool;
   public isInMemory = false;
   readonly postgreJsPool: Pool | undefined;
+  readonly postgresSql: Sql | undefined;
 
   constructor(isPreloadingEnabled: boolean) {
     // Fixture helpers and explicit pg-protocol tests keep their own pg connection.
@@ -57,6 +60,18 @@ export class PostgresTestDriver implements TestDriver {
         asyncErrorHandling: false,
       });
       this.driver = new PostgreJsDriver(this.postgreJsPool, opts);
+    } else if (process.env.JOIST_DRIVER === "postgres") {
+      const { ssl, ...config } = newPgConnectionConfig();
+      // Capture `performance.now` before tests run so postgres.js's internal timer calls don't advance mocked
+      // clocks (i.e. in `EntityMetrics.test.ts`).
+      const now = performance.now.bind(performance);
+      this.postgresSql = postgres({
+        ...config,
+        ssl: ssl ? "require" : false,
+        onnotice: false,
+        timers: { setTimeout, clearTimeout, setImmediate, clearImmediate, now },
+      } as any);
+      this.driver = new PostgresJsDriver(this.postgresSql, opts);
     } else {
       this.driver = new PostgresDriver(this.pool, {
         ...opts,
@@ -74,6 +89,7 @@ export class PostgresTestDriver implements TestDriver {
   async destroy() {
     await this.pool.end();
     await this.postgreJsPool?.close();
+    await this.postgresSql?.end();
   }
 
   select(tableName: string): Promise<readonly any[]> {

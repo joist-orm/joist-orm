@@ -12,9 +12,10 @@ export class TaskThird extends TaskThirdCodegen {
   }
 
   readonly asyncDerived: ReactiveField<TaskThird, string | undefined> = hasReactiveField(
-    { syncDerived: [] },
-    (t) => `${t.syncDerived} AsyncDerived`,
+    { syncDerived: [], copiedFrom: "durationInDays" },
+    (t) => `${t.syncDerived} AsyncDerived${t.copiedFrom.get ? ` (${t.copiedFrom.get.durationInDays})` : ""}`,
   );
 }
 
-config.placeholder();
+/** For testing that a new entity calculates a ReactiveField instead of returning the field's default. */
+config.setDefault("asyncDerived", "not calculated yet");

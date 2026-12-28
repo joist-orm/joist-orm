@@ -10,6 +10,7 @@ import {
   insertPublisher,
   insertSmallPublisherGroup,
   insertTag,
+  insertTask,
   select,
   update,
 } from "src/entities/inserts";
@@ -24,6 +25,7 @@ import {
   Image,
   Publisher,
   Tag,
+  TaskThird,
   newAuthor,
   newBook,
   newBookAdvance,
@@ -772,6 +774,32 @@ describe("ReactiveField", () => {
     // having books loaded doesn't trigger a recalc
     expect(comment.parentTags.isLoaded).toBe(true);
     expect(comment.parentTags.get).toBe("books=1-t1");
+  });
+
+  it("calculates its value on a new entity, even if the field has a default", async () => {
+    // Given a task type that sets a default for `asyncDerived`, and only calculates `asyncDerived` from a getter
+    const em = newEntityManager();
+    // When we create a task without setting any fields that `asyncDerived` depends on
+    const task = em.create(TaskThird, { durationInDays: 1 });
+    // Then `asyncDerived` returns the calculated value instead of the default
+    expect(task.asyncDerived.get).toBe("SyncDerivedThird AsyncDerived");
+  });
+
+  it("populates and calculates a new entity's field with a default when its dependencies are unloaded", async () => {
+    // Given an existing task in the database
+    await insertTask({ type: "THIRD", duration_in_days: 7 });
+    const em = newEntityManager();
+    // And a new task referencing that existing task by id, so `copiedFrom` is unloaded while `asyncDerived` has a sync default
+    const task = em.create(TaskThird, { durationInDays: 1, copiedFrom: "task:1" });
+    // Then `asyncDerived` does not treat the uncalculated default as loaded or fresh
+    expect(task.asyncDerived.isLoaded).toBe(false);
+    expect((task.asyncDerived as any).isLoadedForRecalc).toBe(false);
+    // When we populate `asyncDerived`
+    await em.populate(task, "asyncDerived");
+    // Then Joist loads `copiedFrom` and calculates the derived value instead of returning the default
+    expect(task.asyncDerived.isLoaded).toBe(true);
+    expect((task.asyncDerived as any).isLoadedForRecalc).toBe(true);
+    expect(task.asyncDerived.get).toBe("SyncDerivedThird AsyncDerived (7)");
   });
 
   it("recalculates a stale value once we set an unloaded one-to-one reference to its existing target", async () => {

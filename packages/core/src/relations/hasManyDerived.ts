@@ -33,7 +33,7 @@ export function hasManyDerived<T extends Entity, U extends Entity, H extends Loa
           return entity.em.populate(entity, { hint: loadHint, ...opts });
         }
       },
-      isLoaded: () => isLoaded(entity, loadHint, true),
+      isLoaded: () => isLoaded(entity, loadHint),
       loadHint,
       ...(rest as any),
     });

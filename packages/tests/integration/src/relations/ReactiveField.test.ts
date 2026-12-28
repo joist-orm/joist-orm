@@ -568,21 +568,22 @@ describe("ReactiveField", () => {
     it("recalculates once we load the missing data for an upstream reactive field", async () => {
       // Given an author with a stored public review count, and a review whose comment isn't loaded
       await insertAuthor({ first_name: "a1", age: 30, graduated: new Date() });
-      await update("authors", { id: 1, numberOfPublicReviews2: 0 });
+      await update("authors", { id: 1, numberOfPublicReviews2: 1 });
       await insertBook({ author_id: 1, title: "b1" });
-      await insertBookReview({ book_id: 1, rating: 0, is_public: true, is_test: false });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true, is_test: false });
       await insertComment({ parent_book_review_id: 1, text: "great book" });
       const em = newEntityManager();
       const author = await em.load(Author, "a:1", { books: "reviews" });
       const review = author.books.get[0].reviews.get[0];
-      // And we raise the review's rating, so the author's count is stale while the review's own fields stay clean
-      review.rating = 5;
-      // And we read the stored count, which checks the review's unloaded reactive fields
-      expect(author.numberOfPublicReviews2.get).toBe(0);
+      const comment = await em.load(Comment, "comment:1");
+      // And we mark the comment as a test comment, making `review.isTest` dirty while `review.comment` is unloaded
+      comment.text = "Test";
+      // And we read the stored count while the upstream `review.isTest` is stale
+      expect(author.numberOfPublicReviews2.get).toBe(1);
       // When we load the review's missing comment
       await review.comment.load();
-      // Then the author counts the public review
-      expect(author.numberOfPublicReviews2.get).toBe(1);
+      // Then the author recalculates and excludes the test review
+      expect(author.numberOfPublicReviews2.get).toBe(0);
     });
 
     it("recalculates a dependent field even if onInvalidate reads it while a ReactiveReference loads", async () => {
@@ -750,34 +751,55 @@ describe("ReactiveField", () => {
     });
   });
 
-  it("reports itself as loaded once we load its dependencies directly", async () => {
-    // Given an author whose books aren't loaded
+  it("is loaded when it has a stored value, and on a new entity once its dependencies load", async () => {
+    // Given an existing author with a stored book count and unloaded books/tags
     await insertAuthor({ first_name: "a1", number_of_books: 1 });
-    await insertBook({ author_id: 1, title: "b1" });
+    await insertTag({ name: "t1" });
+    await insertAuthorToTag({ author_id: 1, tag_id: 1 });
     const em = newEntityManager();
     const author = await em.load(Author, "a:1");
-    // And we already checked that the book count isn't loaded
-    expect(author.numberOfBooks.isLoaded).toBe(false);
-    // When we load the author's books directly
-    await author.books.load();
-    // Then the book count reports itself as loaded
+    // Then the author's stored book count already reports itself as loaded because `.get` can return it
     expect(author.numberOfBooks.isLoaded).toBe(true);
+    // Given a new comment whose parentTags depends on the author's unloaded books and tags
+    const comment = newComment(em, { parent: author, text: "c1" });
+    expect(comment.parentTags.isLoaded).toBe(false);
+    // When we load the author's books and tags directly
+    await author.populate(["books", "tags"]);
+    // Then the new comment's derived field reports itself as loaded and calculates its value
+    expect(comment.parentTags.isLoaded).toBe(true);
+    expect(comment.parentTags.get).toBe("books=0-t1");
   });
 
-  it("reports itself as loaded once we set an unloaded one-to-one reference to its existing target", async () => {
+  it("recalculates a stale value once we set an unloaded one-to-one reference to its existing target", async () => {
     // Given an author and their existing image loaded separately, so the author's image reference isn't loaded
     await insertAuthor({ first_name: "a1" });
     await insertImage({ type_id: 2, author_id: 1, file_name: "f1" });
     const em = newEntityManager();
     const author = await em.load(Author, "a:1");
     const image = await em.load(Image, "i:1");
-    // And we already checked that the derived image file name isn't loaded
-    expect(author.imageFileName.isLoaded).toBe(false);
+    // And we rename the image and read the stale stored file name while author.image is still unloaded
+    image.fileName = "f2";
+    expect(author.imageFileName.get).toBeUndefined();
     // When we assign the existing image back onto the unloaded one-to-one reference
     author.image.set(image);
-    // Then the derived image file name reports itself as loaded
-    expect(author.imageFileName.isLoaded).toBe(true);
-    expect(author.imageFileName.get).toBe("f1");
+    // Then `author.imageFileName` recalculates to the new name
+    expect(author.imageFileName.get).toBe("f2");
+  });
+
+  it("recalculates from a clean upstream reactive field whose own dependencies are unloaded", async () => {
+    // Given an author with one public, non-test review whose comment is unloaded
+    await insertAuthor({ first_name: "a1", age: 21, graduated: new Date() });
+    await update("authors", { id: 1, numberOfPublicReviews2: 1 });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5, is_public: true, is_test: false });
+    await insertComment({ parent_book_review_id: 1, text: "great" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", { books: "reviews" });
+    const review = author.books.get[0].reviews.get[0];
+    // When we change the review's rating without touching its comment or public status
+    review.rating = 0;
+    // Then `author.numberOfPublicReviews2` treats the clean stored `isPublic` and `isTest` as fresh and recalculates
+    expect(author.numberOfPublicReviews2.get).toBe(0);
   });
 
   describe("dirty tracking", () => {

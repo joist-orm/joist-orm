@@ -1,3 +1,4 @@
+import { ensureLoaded, isLoaded, withLoaded } from "joist-orm";
 import { Author, Book, BookReview, Entity, EntityManager, newAuthor, newBook, newBookReview } from "src/entities";
 import {
   del,
@@ -250,7 +251,7 @@ describe("ReactiveManyToMany", () => {
     expect(loaded.bestReviews.get.length).toBe(2);
   });
 
-  it("reports itself as loaded again after a no-op flush clears a pending mutation", async () => {
+  it("stays loaded during a pending mutation and after a no-op flush", async () => {
     // Given an author whose stored best reviews are loaded while their books aren't loaded, and a second author
     await insertAuthor({ first_name: "a1" });
     await insertAuthor({ id: 2, first_name: "a2" });
@@ -260,15 +261,37 @@ describe("ReactiveManyToMany", () => {
     const em = newEntityManager();
     const a1 = await em.load(Author, "a:1", "bestReviews");
     const a2 = await em.load(Author, "a:2");
-    // And a2 gains and immediately deletes a book, marking Author.bestReviews dirty without recalculating a1 on flush
+    // When a2 gains and immediately deletes a book, marking Author.bestReviews dirty without recalculating a1 on flush
     const tempBook = newBook(em, { author: a2, reviews: [{ rating: 5 }] });
     em.delete(tempBook);
-    expect(a1.bestReviews.isLoaded).toBe(false);
+    // Then a1's best reviews stay loaded and readable via withLoaded and ensureLoaded
+    expect(a1.bestReviews.isLoaded).toBe(true);
+    expect(withLoaded(a1).bestReviews.length).toBe(1);
+    expect(ensureLoaded(a1, "bestReviews").bestReviews.get.length).toBe(1);
     // When we flush with no database writes
     await em.flush();
-    // Then a1's best reviews report themselves as loaded and return the stored review without crashing
+    // Then a1's best reviews still report themselves as loaded and return the stored review without crashing
     expect(a1.bestReviews.isLoaded).toBe(true);
     expect(a1.bestReviews.get.length).toBe(1);
+  });
+
+  it("stays loaded for withLoaded and ensureLoaded when we populate it after a mutation", async () => {
+    // Given an author who has a stored best review and unloaded books
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And the author gains a second five-star review, which might change bestReviews
+    newBook(em, { author, reviews: [{ rating: 5 }] });
+    // When we populate bestReviews
+    const { bestReviews } = await withLoaded(author.populate("bestReviews"));
+    // Then it reports itself as loaded and we can read the stored review
+    expect(author.bestReviews.isLoaded).toBe(true);
+    expect(isLoaded(author, "bestReviews")).toBe(true);
+    expect(bestReviews.length).toBe(1);
+    expect(ensureLoaded(author, "bestReviews").bestReviews.get.length).toBe(1);
   });
 
   it("updates the inverse side before onInvalidate runs during recalc", async () => {

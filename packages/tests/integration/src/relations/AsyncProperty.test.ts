@@ -5,18 +5,18 @@ import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
 import { newEntityManager } from "src/testEm";
 
 describe("AsyncProperty", () => {
-  it("caches isLoaded", () => {
+  it("reuses a cached isLoaded check without rechecking its dependencies", () => {
     // Given two books by the same author
     const em = newEntityManager();
     const author = newAuthor(em);
     const first = newBook(em, { author });
     const second = newBook(em, { author });
-    const readComments = jest.spyOn(author.comments, "get", "get");
+    const checkCommentsLoaded = jest.spyOn(author.comments, "isLoaded", "get");
     // When both books check whether the author can list the latest comments
     isLoaded(first, { author: { latestComments: {} } });
     isLoaded(second, { author: { latestComments: {} } });
-    // Then Joist reads the collection once for the load check and skips building the list for each book
-    expect(readComments).toHaveBeenCalledTimes(1);
+    // Then Joist checks whether the author's comments are loaded only once
+    expect(checkCommentsLoaded).toHaveBeenCalledTimes(1);
   });
 
   it("rechecks a property when a reference changes", async () => {

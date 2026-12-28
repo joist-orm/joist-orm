@@ -64,6 +64,17 @@ describe("isLoaded", () => {
       },
     );
 
+    it("skips evaluating a leaf reactive field for an empty hint", async () => {
+      // Given Ann has a stored book count and her books are already loaded
+      await insertAuthor({ first_name: "Ann", number_of_books: 1 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      // When we check `isLoaded` on Ann's `numberOfBooks` with an empty nested hint
+      expect(isLoaded(author, { numberOfBooks: {} })).toBe(true);
+      // Then Joist doesn't recalculate Ann's book count
+      expect(author.transientFields.numberOfBooksCalcInvoked).toBe(0);
+    });
+
     it("returns true if all relations are loaded", async () => {
       await insertAuthor({ first_name: "a" });
       await insertBook({ author_id: 1, title: "t" });

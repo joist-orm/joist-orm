@@ -2437,8 +2437,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
       // Clear reactivity before invalidating caches so `onInvalidate` callbacks see `isMaybePendingRecalc === false`.
       this.#rm.clear();
-      // Drop stale-read tracking, increment `epoch` (so `ReactiveReference`/`ReactiveManyToMany` with stored values
-      // report `isLoaded === true` even on a no-op flush), and invalidate any ORM-managed fields updated during flush.
+      // Drop stale-read tracking, increment `epoch` (so downstream fields re-check `isLoadedForRecalc` even on a no-op
+      // flush), and invalidate any ORM-managed fields updated during flush.
       this.#cacheManager.onFlush(ormManagedChangedFields);
       return [...allFlushedEntities].sort((a, b) => getInstanceData(a).entityIndex - getInstanceData(b).entityIndex);
     } catch (e) {

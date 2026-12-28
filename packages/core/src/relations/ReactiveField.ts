@@ -3,7 +3,7 @@ import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
-import { isLoaded } from "src/index.ts";
+import { isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
@@ -20,11 +20,9 @@ import { hasReactiveReadHook } from "./relationVisibility.ts";
  * This allows callers (or SQL queries) to access the value without first calling
  * `await load()` on the property.
  *
- * So, unlike `Property`, `.get` is always available; if the property is unloaded,
- * then `.get` will return the last-calculated value, but if the property is loaded,
- * then it will go ahead and invoke function to calculate the latest value (i.e. so
- * that you can observe the latest & greatest value w/o waiting for `em.flush` to
- * re-calc the value while persisting to the database.
+ * Unlike `Property`, `.get` works on any existing entity without being explicitly loaded. When the field's
+ * dependencies are unloaded, `.get` returns the last-calculated value from the database. When those dependencies
+ * are loaded, `.get` invokes the lambda to calculate the latest value without waiting for `em.flush`.
  */
 export interface ReactiveField<T extends Entity, V> {
   [PropertyT]: T;
@@ -49,7 +47,7 @@ export interface ReactiveField<T extends Entity, V> {
    */
   load(opts?: { forceReload?: boolean }): Promise<V>;
 
-  /** If loaded, returns the latest derived value, or if unload returns the previously-calculated value. */
+  /** Returns the latest derived value when dependencies are loaded, or the stored value otherwise. */
   get: V;
 
   /**
@@ -91,8 +89,8 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   readonly #field: PrimitiveField;
   readonly #reactiveHint: H;
   #loadPromise: any;
-  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
-  #isLoaded: true | number | undefined;
+  // Stores `true` when `loadHint` has fresh values, `cacheManager.epoch` when not, or `undefined` before checking.
+  #hintLoaded: true | number | undefined;
   #isCached: boolean | "factory-value" = false;
 
   constructor(
@@ -135,11 +133,11 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
    * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
    */
   async recalc(opts?: { forceReload?: boolean }): Promise<V> {
-    if (!this.isLoaded || opts?.forceReload) {
+    if (!this.isHintLoaded() || opts?.forceReload) {
       return (this.#loadPromise ??= this.entity.em
         .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload } as any)
         .then(() => {
-          this.#isLoaded = true;
+          this.#hintLoaded = true;
           getEmInternalApi(this.entity.em).cacheManager.register(this);
           // Wait and reset `#isCached` until inside this `then`, so that we don't have a race condition where:
           // - two relations (us and someone else) are both passed to `em.calc`
@@ -171,9 +169,9 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     // Some ReactiveFields can have surprisingly expensive calculations, especially in loops
     // or those that invoke loops, so cache the value.
     if (this.#isCached) return this.fieldValue;
-    // `CacheManager` clears `#isLoaded` when a watched field changes, so `this.isLoaded` re-checks
-    // the subgraph before recalculating. If it is no longer loaded, fall back to the stored value or throw.
-    if (this.isLoaded) {
+    // `CacheManager` clears `#hintLoaded` when a watched field changes, so `isHintLoaded` re-checks
+    // the subgraph before recalculating. If the subgraph is unloaded or stale, fall back to the stored value or throw.
+    if (this.isHintLoaded()) {
       return this.calculate();
     } else if (this.isSet) {
       this.#isCached = true;
@@ -202,30 +200,39 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     return isFieldSet(this.entity, this.fieldName);
   }
 
-  /** Whether `.get` can return our stored value, even if it's stale (see `allowStored` in `isLoaded`). */
-  get hasStoredValue(): boolean {
-    return this.isSet;
+  /** Whether `.get` can return our stored value or calculate a fresh one without throwing. */
+  get isLoaded(): boolean {
+    return this.isSet || this.isHintLoaded();
   }
 
-  get isLoaded(): boolean {
-    // Cache the answer because `isLoaded(subgraph)` is expensive. `CacheManager` resets `true` when a watched
-    // field changes, and `cacheManager.epoch` lets us re-check `false` after any load or mutation.
-    if (this.#isLoaded === true) return true;
+  /** Whether `.get` will return a fresh (non-stale) value, so a downstream derived field can recalculate from us. */
+  get isLoadedForRecalc(): boolean {
+    if (getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
+      return this.isHintLoaded();
+    }
+    return this.isSet || this.isHintLoaded();
+  }
+
+  /** Whether `loadHint` has fresh values so we can recalculate synchronously. */
+  protected isHintLoaded(): boolean {
+    // Cache the answer because `isLoadedForRecalc(subgraph)` is expensive. `CacheManager` resets `true` when a
+    // watched field changes, and `cacheManager.epoch` lets us re-check `false` after any load or mutation.
+    if (this.#hintLoaded === true) return true;
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    if (this.#isLoaded === cacheManager.epoch) return false;
-    if (isLoaded(this.entity, this.loadHint)) {
-      this.#isLoaded = true;
+    if (this.#hintLoaded === cacheManager.epoch) return false;
+    if (isLoadedForRecalc(this.entity, this.loadHint)) {
+      this.#hintLoaded = true;
       cacheManager.register(this);
       return true;
     }
-    this.#isLoaded = cacheManager.epoch;
+    this.#hintLoaded = cacheManager.epoch;
     return false;
   }
 
   resetCache(): void {
-    // Even though we reset this on every mutation, `isLoaded` will still realize when the subgraph
-    // is still loaded (as it did before we added caching), so users won't see false positive.
-    this.#isLoaded = undefined;
+    // Clearing `#hintLoaded` forces the next check to re-walk `loadHint`.
+    // If `loadHint` still has fresh values in memory, `isHintLoaded` returns `true` again.
+    this.#hintLoaded = undefined;
     this._resetCacheUnlessFactoryPinned();
     this.onInvalidate?.(this.entity);
   }
@@ -262,7 +269,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     }
 
     if (!getEmInternalApi(this.entity.em).isValidating) {
-      // setField will immediately invalidate downstream #isLoaded/#isCached values
+      // `setField` immediately invalidates downstream cached load checks and values.
       setField(this.entity, this.fieldName, newValue);
       this.#isCached = true;
       getEmInternalApi(this.entity.em).cacheManager.register(this);
@@ -302,5 +309,13 @@ class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extend
 
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
+  }
+
+  override get isLoadedForRecalc(): boolean {
+    return runInTrustedContext(() => super.isLoadedForRecalc);
+  }
+
+  protected override isHintLoaded(): boolean {
+    return runInTrustedContext(() => super.isHintLoaded());
   }
 }

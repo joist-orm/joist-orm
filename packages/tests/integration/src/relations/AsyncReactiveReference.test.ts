@@ -133,4 +133,28 @@ describe("AsyncReactiveReference", () => {
     // Then it uses the stored tag, instead of finding or creating the new name's tag
     expect(c.transientFields.nameTagCalcInvoked).toBe(0);
   });
+
+  it("reports itself as not fresh while dirty, and recalculates again after a second rename", async () => {
+    // Given a critic pointing to their name's tag
+    await insertTag({ name: "c1" });
+    await insertCritic({ name: "c1", name_tag_id: 1 });
+    const em = newEntityManager();
+    const c = await em.load(Critic, "c:1", "nameTag");
+    // When the critic is renamed without loading nameTag yet
+    c.name = "c2";
+    // Then nameTag stays loaded with the stored tag, but reports itself as not fresh
+    expect(c.nameTag.isLoaded).toBe(true);
+    expect((c.nameTag as any).isLoadedForRecalc).toBe(false);
+    // When we load nameTag
+    await c.nameTag.load();
+    // Then nameTag reports itself as fresh with the new tag
+    expect((c.nameTag as any).isLoadedForRecalc).toBe(true);
+    expect(c.nameTag.get).toMatchEntity({ name: "c2" });
+    // When the critic is renamed a second time
+    c.name = "c3";
+    // Then CacheManager clears the cached recalc flag so load recalculates again
+    expect((c.nameTag as any).isLoadedForRecalc).toBe(false);
+    await c.nameTag.load();
+    expect(c.nameTag.get).toMatchEntity({ name: "c3" });
+  });
 });

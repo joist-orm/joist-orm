@@ -10,6 +10,7 @@ import {
   ParentItem,
   Publisher,
   SmallPublisher,
+  SmallPublisherGroup,
   Tag,
   User,
   newAuthor,
@@ -25,6 +26,7 @@ import {
   insertLargePublisher,
   insertPublisher,
   insertSmallPublisher,
+  insertSmallPublisherGroup,
   insertTag,
   insertUser,
   select,
@@ -98,7 +100,7 @@ describe("reactions", () => {
       },
     ]);
     // When SmallPublisher-specific hints are reversed
-    // Then its changes trigger the user's publisher reaction
+    // Then its changes trigger the user's publisher reaction, and its group's reaction
     expect(getReactions(SmallPublisher)).toMatchObject([
       {
         kind: "reaction",
@@ -108,6 +110,26 @@ describe("reactions", () => {
         source: SmallPublisher,
         reactivity: "update",
         name: "poly",
+        fn,
+      },
+      {
+        kind: "reaction",
+        cstr: SmallPublisherGroup,
+        fields: ["deletedAt"],
+        path: ["group"],
+        source: SmallPublisher,
+        reactivity: "update",
+        name: "observePublishers",
+        fn,
+      },
+      {
+        kind: "reaction",
+        cstr: SmallPublisherGroup,
+        fields: ["group"],
+        path: ["group"],
+        source: SmallPublisher,
+        reactivity: "immutable",
+        name: "observePublishers",
         fn,
       },
     ]);
@@ -478,6 +500,23 @@ describe("reactions", () => {
     // Then the reaction runs again
     expect(a.transientFields.reactions.immutable).toBe(2);
   });
+
+  it.withCtx(
+    "runs reactions on a parent when a child with an immutable foreign key is soft-deleted",
+    async ({ em }) => {
+      // Given an existing group with two publishers, whose `group` cannot be updated
+      await insertSmallPublisherGroup({ id: 1, name: "g1" });
+      await insertSmallPublisher({ id: 1, name: "p1", group_id: 1 });
+      await insertSmallPublisher({ id: 2, name: "p2", group_id: 1 });
+      const group = await em.load(SmallPublisherGroup, "pg:1");
+      const p1 = await em.load(SmallPublisher, "p:1");
+      // When we soft-delete one publisher
+      p1.deletedAt = new Date();
+      await em.flush();
+      // Then the group's reaction runs, and only sees the other publisher
+      expect(group.transientFields.observedPublishers).toEqual([["p2"]]);
+    },
+  );
 
   describe("m2o reactions", () => {
     it.withCtx("run on set", async ({ em }) => {

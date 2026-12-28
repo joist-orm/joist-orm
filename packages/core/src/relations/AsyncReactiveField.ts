@@ -2,7 +2,7 @@ import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField, getField, isFieldSet, setField } from "src/fields.ts";
-import { type ReactiveField, deepNormalizeHint, isLoaded } from "src/index.ts";
+import { type ReactiveField, deepNormalizeHint } from "src/index.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
@@ -45,7 +45,6 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   readonly #loadHint: H1;
   readonly #reactiveHint: H2;
   #loadPromise: any;
-  #loaded: boolean;
   #useFactoryValue = false;
 
   constructor(
@@ -59,7 +58,6 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
     super(entity);
     this.#loadHint = loadHint;
     this.#reactiveHint = reactiveHint;
-    this.#loaded = false;
   }
 
   /**
@@ -112,7 +110,6 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
       .then((newValue) => {
         setField(this.entity, this.fieldName, newValue);
         this.#loadPromise = undefined;
-        this.#loaded = true;
         return newValue;
       })
       .catch((e) => {
@@ -143,12 +140,9 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
     return isFieldSet(this.entity, this.fieldName);
   }
 
-  get isLoaded() {
-    const hintLoaded = isLoaded(this.entity, this.loadHint);
-    if (hintLoaded) {
-      this.#loaded = true;
-    }
-    return hintLoaded;
+  /** Whether `.get` can return a stored or calculated value without throwing. */
+  get isLoaded(): boolean {
+    return this.isSet;
   }
 
   get loadHint(): any {
@@ -171,14 +165,14 @@ class PluginAsyncReactiveField<
   H2 extends ReactiveHint<T>,
   V,
 > extends AsyncReactiveFieldImpl<T, H1, H2, V> {
+  override get isLoaded(): boolean {
+    return runInTrustedContext(() => super.isLoaded);
+  }
+
   // `load` delegates to `recalc`, so this checks both
   override async recalc(opts?: { forceReload?: boolean }): Promise<V> {
     checkBeforeGetField(this.entity, this.fieldName);
     return runInTrustedContext(() => super.recalc(opts));
-  }
-
-  override get isLoaded(): boolean {
-    return runInTrustedContext(() => super.isLoaded);
   }
 }
 

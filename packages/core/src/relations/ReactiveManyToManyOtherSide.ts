@@ -13,7 +13,6 @@ import {
   getMetadata,
   getMetadataForField,
 } from "src/index.ts";
-import { stateOf } from "src/InstanceData.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
@@ -54,7 +53,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   constructor(entity: T, field: ManyToManyField) {
     super(entity);
     this.#field = field;
-    (stateOf(entity).__relations ??= {})[field.fieldName] = this;
   }
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {

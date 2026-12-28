@@ -967,6 +967,18 @@ describe("relationAccess", () => {
         { operation: "find-count", trusted: true },
       ]);
     });
+
+    it("checks isLoaded in trusted context without exposing a protected count", async () => {
+      // Given a persisted publisher whose book review count the caller cannot read
+      await insertPublisher({ name: "publisher", number_of_book_reviews: 3 });
+      const em = newEntityManager();
+      em.addPlugin(new ProtectedFieldsHookPlugin(["numberOfBookReviews"]));
+      const publisher = await em.load(SmallPublisher, "p:1");
+      // When the caller checks whether the derived count is loaded
+      // Then `isLoaded` succeeds without throwing, while `.get` still enforces field access
+      expect(publisher.numberOfBookReviews.isLoaded).toBe(true);
+      expect(() => publisher.numberOfBookReviews.get).toThrow("Cannot read numberOfBookReviews");
+    });
   });
 });
 

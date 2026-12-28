@@ -1,5 +1,5 @@
 import { getEmInternalApi } from "joist-core";
-import { ReactionLogger, assertLoaded, setReactionLogging } from "joist-orm";
+import { ReactionLogger, assertLoaded, ensureLoaded, setReactionLogging, withLoaded } from "joist-orm";
 import { stripAnsi } from "joist-utils";
 import { Author, Book, BookReview, newAuthor, newBook, newPublisher, newSmallPublisher } from "src/entities";
 import { insertAuthor, insertBook, insertBookReview, insertPublisher, select, update } from "src/entities/inserts";
@@ -153,6 +153,22 @@ describe("ReactiveReference", () => {
     await author.populate({ books: "reviews" });
     // Then the hasProperty resets and returns the new favoriteBook title
     expect(author.favoriteBookTitle.get).toBe("b2");
+  });
+
+  it("can be read with withLoaded and ensureLoaded when we populate it after a mutation", async () => {
+    // Given an author with a stored favorite book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And the author gains a second book, which might change the favorite
+    newBook(em, { author });
+    // When we populate the favorite book
+    const { favoriteBook } = await withLoaded(author.populate("favoriteBook"));
+    // Then we can read the stored favorite
+    expect(favoriteBook).toMatchEntity({ title: "b1" });
+    expect(ensureLoaded(author, "favoriteBook").favoriteBook.get).toMatchEntity({ title: "b1" });
   });
 
   it("reports the initial value as changed", async () => {

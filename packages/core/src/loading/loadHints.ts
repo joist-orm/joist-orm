@@ -363,7 +363,8 @@ export function assertLoaded<T extends Entity, const H extends LoadHint<T>>(
   entity: T,
   hint: H & ValidLoadHint<T, H>,
 ): asserts entity is Loaded<T, H> {
-  if (!isLoaded(entity, hint)) fail(`${entity.id} is not loaded for ${JSON.stringify(hint)}`);
+  // Pass `allowStored` because `em.populate` only loads the stored values of derived fields
+  if (!isLoaded(entity, hint, true)) fail(`${entity.id} is not loaded for ${JSON.stringify(hint)}`);
 }
 
 /**

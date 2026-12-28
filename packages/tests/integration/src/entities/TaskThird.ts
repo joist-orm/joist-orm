@@ -17,4 +17,5 @@ export class TaskThird extends TaskThirdCodegen {
   );
 }
 
-config.placeholder();
+/** For testing that a new entity calculates a ReactiveField instead of returning the field's default. */
+config.setDefault("asyncDerived", "not calculated yet");

@@ -161,8 +161,9 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   /**
-   * Returns the cached value until `CacheManager` resets it. Otherwise, recalculates if this field is unset
-   * or might have changed while its dependencies are loaded. Falls back to the stored value, or throws if unset.
+   * Returns the cached value until `CacheManager` resets it. Otherwise, recalculates if its dependencies are
+   * loaded, and the entity is new or a mutation might have changed this field. Falls back to the stored value,
+   * or throws if unset.
    *
    * The field itself is read in the caller's context (trusted or untrusted). Its load check and
    * calculation read dependencies in trusted context, so a plugin can allow `employee.departmentName`
@@ -174,9 +175,12 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     if (this.#isCached) return this.fieldValue;
     const { cacheManager } = getEmInternalApi(this.entity.em);
     // Merely having `loadHint` loaded in memory does not trigger a recalculation: only recalculate when this
-    // field is unset on a new entity, or when a mutation might have changed us. Otherwise, return the stored
-    // value without walking `loadHint` or dirtying the entity on a read.
-    const shouldRecalc = !this.isSet || cacheManager.isPendingRecalc(this);
+    // entity is new, or when a mutation might have changed us. Otherwise, return the stored value without
+    // walking `loadHint` or dirtying the entity on a read.
+    //
+    // We can't trust a new entity's value, even if it's set, because `em.create` sets each field's default.
+    // I.e. `config.setDefault("isFunny", false)` sets `isFunny` to `false` before anything has calculated it.
+    const shouldRecalc = this.entity.isNewEntity || !this.isSet || cacheManager.isPendingRecalc(this);
     if (shouldRecalc && this.isHintLoaded()) {
       return this.calculate();
     } else if (this.isSet) {

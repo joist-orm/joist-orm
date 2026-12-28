@@ -24,6 +24,7 @@ import {
   Image,
   Publisher,
   Tag,
+  TaskThird,
   newAuthor,
   newBook,
   newBookAdvance,
@@ -772,6 +773,15 @@ describe("ReactiveField", () => {
     // having books loaded doesn't trigger a recalc
     expect(comment.parentTags.isLoaded).toBe(true);
     expect(comment.parentTags.get).toBe("books=1-t1");
+  });
+
+  it("calculates its value on a new entity, even if the field has a default", async () => {
+    // Given a task type that sets a default for `asyncDerived`, and only calculates `asyncDerived` from a getter
+    const em = newEntityManager();
+    // When we create a task without setting any fields that `asyncDerived` depends on
+    const task = em.create(TaskThird, { durationInDays: 1 });
+    // Then `asyncDerived` returns the calculated value instead of the default
+    expect(task.asyncDerived.get).toBe("SyncDerivedThird AsyncDerived");
   });
 
   it("recalculates a stale value once we set an unloaded one-to-one reference to its existing target", async () => {

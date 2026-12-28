@@ -3443,9 +3443,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     api?.fieldLogger.logCreate(entity);
 
-    // We call `trackCreated` before `setOpts` and `setSyncDefaults` so they do not queue immutable reactables for
-    // initial field values.
-    this.#rm.trackCreated(entity);
     setOpts(entity, fields, { partial, calledFromConstructor: true });
 
     // Apply any synchronous defaults, after the opts have been applied

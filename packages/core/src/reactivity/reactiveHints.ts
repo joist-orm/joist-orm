@@ -228,7 +228,7 @@ export function reverseReactiveHint<T extends Entity>(
     myTargets.push({ kind: "update", entity: entityType, fields, path: [] });
   }
   // We keep immutable fields separate from `_ro` fields so `ReactionsManager` still reacts when a hook sets
-  // them on a new entity (see `#skipReadOnly`).
+  // them on a new entity (see `#shouldReact`).
   if (immutableFields.length > 0) {
     myTargets.push({ kind: "immutable", entity: entityType, fields: immutableFields, path: [] });
   }
@@ -680,8 +680,8 @@ export interface ReactiveTarget {
    * Says when Joist reruns a reaction or reactive field after `fields` change:
    *
    * - `update`: every time `fields` change. Validation rules use only this kind.
-   * - `immutable`: only when a new entity's field changes after its first recalc pass, i.e. in a
-   *   `beforeCreate` hook or async default. A `cannotBeUpdated` rule stops callers from changing existing entities.
+   * - `immutable`: only while the entity is new, i.e. in `em.create`, a `beforeCreate` hook, or an async
+   *   default. A `cannotBeUpdated` rule stops callers from changing existing entities.
    * - `read-only`: never, because the hint used a `_ro` or `:ro` suffix.
    *
    * `em.merge` reacts to all three kinds, and `CacheManager` clears cached values for all three.

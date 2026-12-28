@@ -640,8 +640,10 @@ export interface ReactiveField {
   kind: "populate" | "query";
   /** The fields on this source entity that would trigger the downstream field's recalc. */
   fields: string[];
-  /** Read-only/immutable fields that are used in the derived field. */
+  /** True if we usually ignore changes to `fields`, due to a `_ro` suffix or a `cannotBeUpdated` rule. */
   isReadOnly: boolean;
+  /** True if `isReadOnly` comes from a `cannotBeUpdated` rule, so hooks can still set `fields` on a new entity. */
+  isImmutable: boolean;
   /** The constructor of downstream entity that owns the derived field. */
   cstr: MaybeAbstractEntityConstructor<any>;
   /** The path from this source entity to the downstream entity that needs recalced. */
@@ -657,8 +659,10 @@ export interface Reaction {
   source: MaybeAbstractEntityConstructor<any>;
   /** The fields on this source entity that would trigger the downstream hook's eval. */
   fields: string[];
-  /** Read-only/immutable fields that are used in the function. */
+  /** See `ReactiveField.isReadOnly`. */
   isReadOnly: boolean;
+  /** See `ReactiveField.isImmutable`. */
+  isImmutable: boolean;
   /** The constructor of downstream entity that owns the reaction. */
   cstr: MaybeAbstractEntityConstructor<any>;
   /** The name (source location) of the downstream reaction. */

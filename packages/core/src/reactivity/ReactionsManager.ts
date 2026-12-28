@@ -40,6 +40,8 @@ export class ReactionsManager {
   private transitionCreations: Map<Entity, PendingTransition[]> = new Map();
   /** New entities that reactions have seen, so their assignments are transitions. */
   private postCreationWindowEntities: Set<Entity> = new Set();
+  /** New entities still waiting for their first recalc; until then, `#skipReadOnly` skips their immutable fields. */
+  #uncalculatedEntities: Set<Entity> = new Set();
   /** Only matching callbacks are retained until SQL and final validation finish. */
   private pendingCommitTransitions: PendingCommitCallback[] = [];
   /** Failed actions to retry post-hooks, deduped by target field name -> entity (rare error path). */
@@ -168,7 +170,10 @@ export class ReactionsManager {
     for (const r of field.downstream) {
       if (this.#skipReadOnly(entity, r)) continue;
       const pending = this.#getPending(r);
-      if (pending.done.has(entity)) {
+      // An immutable reactable isn't in `done` if we skipped its initial value (see `#skipReadOnly`), but we've
+      // already used that value to calculate the downstream fields. I.e. `em.create` sets `age` to 30, we calculate
+      // `tagsOfAllBooks` from it, and then a hook clears `age`.
+      if (pending.done.has(entity) || (r.isImmutable && entity.isNewEntity)) {
         // Ironically, if we've already run this reactable, asking to dequeue probably means
         // we need to run it again (to recalc its value), b/c this could be a mid-flush change, i.e.:
         // - firstName = a1 from db
@@ -186,6 +191,11 @@ export class ReactionsManager {
         pending.todo.delete(entity);
       }
     }
+  }
+
+  /** Called by `em.create` before it sets any fields, so that we skip the initial values of immutable fields. */
+  trackCreated(entity: Entity): void {
+    this.#uncalculatedEntities.add(entity);
   }
 
   /** Queue all downstream reactive fields that depend on this entity being created or deleted. */
@@ -238,6 +248,9 @@ export class ReactionsManager {
       if (kind === "reactables") {
         this.#needsRecalc.populate = false;
         this.#needsRecalc.reaction = false;
+        // This pass calculates the downstream fields of the new entities so far. If a hook sets an immutable
+        // field after this, we need to react to it (see `#skipReadOnly`).
+        this.#uncalculatedEntities.clear();
       } else {
         this.#needsRecalc.query = false;
       }
@@ -397,6 +410,7 @@ export class ReactionsManager {
     this.pendingTransitions.length = 0;
     this.transitionCreations.clear();
     this.postCreationWindowEntities.clear();
+    this.#uncalculatedEntities.clear();
     this.pendingCommitTransitions.length = 0;
     this.#needsRecalc = { populate: false, query: false, reaction: false };
     // The flush recalculated every pending field, so nothing is maybe-dirty until the next mutation.
@@ -544,12 +558,18 @@ export class ReactionsManager {
     return getEmInternalApi(this.em).isMerging(entity) ? meta.reactablesIncludingReadOnly! : meta.reactables!;
   }
 
-  /**
-   * Returns true when `r` is read-only and Joist is not merging `entity`. See `#getReactables`
-   * for the merge exception.
-   */
+  /** Returns true when changing one of `r`'s fields on `entity` should not trigger `r`. */
   #skipReadOnly(entity: Entity, r: Reactable): boolean {
-    return r.isReadOnly && !getEmInternalApi(this.em).isMerging(entity);
+    if (!r.isReadOnly) return false;
+    // A `beforeCreate` hook or async default can set an immutable field after `em.flush` has already calculated
+    // the fields that depend on it. If we skipped the change, we'd save their old values.
+    //
+    // Before that calculation, we skip `r` to avoid queuing the same work twice, because other `Reactable`s run it:
+    // - `em.create` queues the new entity's other `Reactable`s (see `queueAllDownstreamFields`).
+    // - Linking another entity to `entity` queues that entity's fields, i.e. `book.author = newAuthor`.
+    if (r.isImmutable && entity.isNewEntity && !this.#uncalculatedEntities.has(entity)) return false;
+    // See `#getReactables` for the merge exception
+    return !getEmInternalApi(this.em).isMerging(entity);
   }
 }
 

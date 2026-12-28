@@ -180,15 +180,24 @@ export function reverseReactiveHint<T extends Entity>(
   isFirst: boolean = true,
 ): ReactiveTarget[] {
   const meta = getMetadata(entityType);
-  // This is the list of fields for this `entityType` that we will react to their changing values
+  // Sort this `entityType`'s fields by how we react to their changes (see `ReactiveTarget.kind`).
+  // I.e. for a `BookReview` hint, `comment` goes in `fields`, `book` in `immutableFields`, and `book_ro` in
+  // `readOnlyFields`.
   const fields: string[] = [];
+  const immutableFields: string[] = [];
   const readOnlyFields: string[] = [];
   const maybeRecursive: ReactiveTarget[] = [];
 
   // If the hint before us was a collection, i.e. { books: ["title"] }, besides just reacting
   // to our `title` changing, `reactForOtherSide` tells us to react to our `author` field as well.
   if (reactForOtherSide) {
-    const _fields = reactForOtherSideIsReadOnly ? readOnlyFields : fields;
+    // `hint-read-only` means the hint used `_ro`; `field-read-only` means our FK has a `cannotBeUpdated` rule
+    const _fields =
+      reactForOtherSideIsReadOnly === "hint-read-only"
+        ? readOnlyFields
+        : reactForOtherSideIsReadOnly === "field-read-only"
+          ? immutableFields
+          : fields;
     _fields.push(...membershipFields(meta, reactForOtherSide));
   }
 
@@ -199,8 +208,9 @@ export function reverseReactiveHint<T extends Entity>(
       entityType,
       hint,
       meta,
-      // Pass fields & readOnlyFields, so `reverseSubHint` can append any of our primitive fields it finds
+      // Pass all three field lists, so `reverseSubHint` can append any of our primitive fields it finds
       fields,
+      immutableFields,
       readOnlyFields,
       maybeRecursive,
       keyMaybeSuffix, // maybeSuffix = might end with `_ro` like `name_ro`
@@ -213,6 +223,11 @@ export function reverseReactiveHint<T extends Entity>(
   // that is initially empty (path: []) but will have paths layered on by upstream callers
   if (fields.length > 0 || isFirst || reactForOtherSideIsReadOnly === "field-read-only") {
     myTargets.push({ kind: "update", entity: entityType, fields, path: [] });
+  }
+  // Keep immutable fields separate from `_ro` fields, because a hook can still set them on a new entity.
+  // `ReactionsManager` reacts to those changes (see `#skipReadOnly`).
+  if (immutableFields.length > 0) {
+    myTargets.push({ kind: "immutable", entity: entityType, fields: immutableFields, path: [] });
   }
   // Read-only fields do not trigger async reactions, but `CacheManager` needs them
   // to clear cached values when those fields change in the same EM.
@@ -229,6 +244,7 @@ function reverseSubHint(
   hint: any,
   meta: EntityMetadata,
   fields: string[],
+  immutableFields: string[],
   readOnlyFields: string[],
   maybeRecursive: ReactiveTarget[],
   keyMaybeSuffix: string,
@@ -236,8 +252,10 @@ function reverseSubHint(
 ): ReactiveTarget[] {
   const key = keyMaybeSuffix.replace(suffixRe, "");
   const field = meta.allFields[key];
-  const isReadOnly = !!keyMaybeSuffix.match(suffixRe) || (field && field.immutable);
-  const _fields = isReadOnly ? readOnlyFields : fields;
+  const hasReadOnlySuffix = !!keyMaybeSuffix.match(suffixRe);
+  const isReadOnly = hasReadOnlySuffix || (field && field.immutable);
+  // If the hint uses `_ro` on an immutable field, `_ro` wins because the user asked us not to react
+  const _fields = hasReadOnlySuffix ? readOnlyFields : isReadOnly ? immutableFields : fields;
   if (field) {
     switch (field.kind) {
       case "m2o": {
@@ -302,11 +320,11 @@ function reverseSubHint(
           field.otherMetadata().cstr,
           subHint,
           // `CacheManager` watches `otherFieldName` to clear caches when that owning field changes.
-          // Always emit a `kind=update` or `kind=read-only` target that includes `otherFieldName`.
+          // Always emit a target that includes `otherFieldName`.
           field.otherFieldName,
           // We can have three outcomes:
           // - kind=update fields=[otherFieldName] (normal behavior)
-          // - kind=update fields=[] + kind=read-only fields=[otherFieldName] (isOtherReadOnly)
+          // - kind=update fields=[] + kind=immutable fields=[otherFieldName] (isOtherReadOnly)
           // - kind=read-only fields=[otherFieldName] (hint isReadOnly)
           isReadOnly ? "hint-read-only" : isOtherReadOnly ? "field-read-only" : false,
           false,
@@ -654,9 +672,19 @@ export function convertToLoadHint<T extends Entity>(
   return loadHint as any;
 }
 
-/** An entity that, when `fields` change, should trigger the reactive rule/field pointed to by `path`. */
+/** Connects `fields` on an entity to the reactive rule/field at the end of `path`; `kind` says how we react. */
 export interface ReactiveTarget {
-  kind: "read-only" | "update";
+  /**
+   * Says which changes to `fields` rerun the reaction or reactive field:
+   *
+   * - `update`: every change. Validation rules only use this kind.
+   * - `immutable`: only changes to a new entity after its first calculation, i.e. from a `beforeCreate` hook.
+   *   A `cannotBeUpdated` rule rejects changes to existing entities.
+   * - `read-only`: no changes, because the hint used a `_ro` or `:ro` suffix.
+   *
+   * `em.merge` reacts to all three kinds, and `CacheManager` clears cached values for all three.
+   */
+  kind: "read-only" | "immutable" | "update";
   /** The entity that contains a field our reactive rule/field accesses. */
   entity: MaybeAbstractEntityConstructor<any>;
   /** The field(s) that our reactive rule/field accesses, plus any implicit fields like FKs. */

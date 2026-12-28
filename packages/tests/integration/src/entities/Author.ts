@@ -179,6 +179,8 @@ export class Author extends AuthorCodegen {
     afterCommitIsNewEntity: false,
     afterCommitIsDeletedEntity: false,
     setGraduatedInFlush: false,
+    // For testing hooks that set or clear an immutable field
+    ageInBeforeCreate: undefined as { age: number | undefined } | undefined,
     setPublisherInFlush: undefined as Publisher | undefined,
     setTagsInFlush: undefined as Tag[] | undefined,
     deleteTagDuringReaction: undefined as Tag | undefined,
@@ -742,6 +744,7 @@ config.beforeFlush(async (author, { em }) => {
 
 config.beforeCreate((author) => {
   author.transientFields.beforeCreateRan = true;
+  if (author.transientFields.ageInBeforeCreate) author.set(author.transientFields.ageInBeforeCreate);
 });
 
 config.beforeCreate((author) => {

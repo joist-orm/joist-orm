@@ -991,6 +991,7 @@ function getReactables(cstr: MaybeAbstractEntityConstructor<any>): any[] {
     .map((rule) => {
       const { cstr, ...rest } = rule;
       delete (rest as any)["isReadOnly"];
+      delete (rest as any)["isImmutable"];
       return { cstr: cstr.name, ...rest };
     });
 }

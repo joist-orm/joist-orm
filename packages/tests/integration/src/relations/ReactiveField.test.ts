@@ -14,6 +14,7 @@ import {
   select,
   update,
 } from "src/entities/inserts";
+import { jan1 } from "src/testDates";
 import { knex, newEntityManager, queries, resetQueryCount } from "src/testEm";
 
 import {
@@ -1182,6 +1183,47 @@ describe("ReactiveField", () => {
     a.age = 20;
     // Then `CacheManager` clears the cached value so `.get` reflects the new age without flushing
     expect(a.tagsOfAllBooks.get).toBe("age-20");
+  });
+
+  it("saves the latest reactive value when a hook sets an immutable field on a new entity", async () => {
+    // Given a new author whose `tagsOfAllBooks` includes their age, which cannot be updated
+    const em = newEntityManager();
+    const a = newAuthor(em);
+    // And a `beforeCreate` hook sets the age, after `em.flush` has already calculated `tagsOfAllBooks`
+    a.transientFields.ageInBeforeCreate = { age: 30 };
+    // When we flush
+    await em.flush();
+    // Then we saved the value that includes the age
+    const [row] = await select("authors");
+    expect(row.tags_of_all_books).toBe("age-30");
+  });
+
+  it("saves the latest reactive value when a hook clears an immutable field on a new entity", async () => {
+    // Given a new author whose `tagsOfAllBooks` includes their age, which cannot be updated
+    const em = newEntityManager();
+    const a = newAuthor(em, { age: 30 });
+    // And a `beforeCreate` hook clears the age, after `em.flush` has already calculated `tagsOfAllBooks`
+    a.transientFields.ageInBeforeCreate = { age: undefined };
+    // When we flush
+    await em.flush();
+    // Then we saved the value without the age
+    const [row] = await select("authors");
+    expect(row.age).toBeNull();
+    expect(row.tags_of_all_books).toBeNull();
+  });
+
+  it("saves a related entity's reactive value when a hook sets an immutable field on a new entity", async () => {
+    // Given a review by a new, graduated author, which is public only once the author is at least 21
+    const em = newEntityManager();
+    const a = newAuthor(em, { graduated: jan1 });
+    newBookReview(em, { book: { author: a } });
+    // And a `beforeCreate` hook sets the author's age, after `em.flush` has already calculated `isPublic`
+    a.transientFields.ageInBeforeCreate = { age: 30 };
+    // When we flush
+    await em.flush();
+    // Then we saved the review as public
+    const [row] = await select("book_reviews");
+    expect(row.is_public).toBe(true);
   });
 
   it("preserves the sorted collection cache when recalculating an unchanged reactive field", async () => {

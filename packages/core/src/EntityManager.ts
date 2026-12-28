@@ -3443,6 +3443,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     api?.fieldLogger.logCreate(entity);
 
+    this.#rm.trackCreated(entity);
     setOpts(entity, fields, { partial, calledFromConstructor: true });
 
     // Apply any synchronous defaults, after the opts have been applied

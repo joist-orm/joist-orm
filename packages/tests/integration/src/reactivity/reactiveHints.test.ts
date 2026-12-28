@@ -47,7 +47,7 @@ describe("reactiveHints", () => {
   it("can do grand-parent primitive field names", () => {
     expect(reverse(BookReview, BookReview, { book: { author: ["firstName", "lastName"] } })).toEqual([
       { entity: "BookReview", fields: [], path: [] },
-      { entity: "BookReview", kind: "read-only", fields: ["book"], path: [] },
+      { entity: "BookReview", kind: "immutable", fields: ["book"], path: [] },
       { entity: "Book", fields: ["author"], path: ["reviews"] },
       { entity: "Author", fields: ["firstName", "lastName"], path: ["books", "reviews"] },
     ]);
@@ -56,7 +56,7 @@ describe("reactiveHints", () => {
   it("can do parent and grand-parent primitive field names", () => {
     expect(reverse(BookReview, BookReview, { book: { title: {}, author: ["firstName", "lastName"] } })).toEqual([
       { entity: "BookReview", fields: [], path: [] },
-      { entity: "BookReview", kind: "read-only", fields: ["book"], path: [] },
+      { entity: "BookReview", kind: "immutable", fields: ["book"], path: [] },
       { entity: "Book", fields: ["title", "author"], path: ["reviews"] },
       { entity: "Author", fields: ["firstName", "lastName"], path: ["books", "reviews"] },
     ]);
@@ -84,13 +84,13 @@ describe("reactiveHints", () => {
     ]);
   });
 
-  it("can do immutable child o2m with w/o any fields", () => {
+  it("emits an immutable target for a child's immutable FK", () => {
     // Unlike the previous test, BookReview.book has a cannotBeUpdated
     expect(reverse(Book, Book, "reviews")).toEqual([
       { entity: "Book", fields: [], path: [] },
       // Make sure this update rule is created
       { entity: "BookReview", fields: [], path: ["book"] },
-      { entity: "BookReview", kind: "read-only", fields: ["book"], path: ["book"] },
+      { entity: "BookReview", kind: "immutable", fields: ["book"], path: ["book"] },
     ]);
   });
 
@@ -275,6 +275,16 @@ describe("reactiveHints", () => {
       { entity: "Critic", fields: ["favoriteLargePublisher"], path: [] },
       { entity: "LargePublisher", fields: ["tags"], path: ["critics"] },
       { entity: "Tag", fields: ["name"], path: ["publishers@LargePublisher", "critics"] },
+    ]);
+  });
+
+  it("treats an immutable field as read-only when the hint has a read-only suffix", () => {
+    // Given BookReview.book has a cannotBeUpdated rule
+    // When a hint uses `book_ro`
+    // Then the target for `book` is read-only, not immutable
+    expect(reverse(BookReview, BookReview, "book_ro")).toEqual([
+      { entity: "BookReview", fields: [], path: [] },
+      { entity: "BookReview", kind: "read-only", fields: ["book"], path: [] },
     ]);
   });
 

@@ -43,7 +43,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike, ReactiveCacheable
 {
-  cacheSlot?: number;
+  cacheTargetId?: number;
   #field: ManyToManyField;
   // Loading state
   #isLoaded: boolean = false;

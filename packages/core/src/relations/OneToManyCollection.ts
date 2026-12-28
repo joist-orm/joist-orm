@@ -42,7 +42,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements Collection<T, U>, ReactiveCacheable
 {
-  cacheSlot?: number;
+  cacheTargetId?: number;
   readonly #field: OneToManyField;
   #state: O2MState<T, U>;
   #loadPromise: any;
@@ -153,8 +153,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   private _registerCache(): void {
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    // Collections with a sync-derived or custom `orderBy` have no slot and fall back to any-write invalidation.
-    if (this.cacheSlot !== undefined) cacheManager.register(this);
+    // Collections with a sync-derived or custom `orderBy` have no target id and fall back to any-write invalidation.
+    if (this.cacheTargetId !== undefined) cacheManager.register(this);
     else cacheManager.registerAnyWrite(this);
   }
 

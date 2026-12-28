@@ -121,8 +121,8 @@ export function resolveOtherMeta(entity: Entity, fieldName: string): EntityMetad
 /** Wraps `has...` relation constructors in an easily-identifiable container. */
 export class LazyRelation<T extends Entity> {
   #fn: (entity: T, fieldName: string, field: any) => any;
-  /** This cache target's slot in `CacheManager`; set by `CacheSlots` at boot and copied onto each created relation. */
-  cacheSlot?: number;
+  /** This cache target's id in `CacheManager`; set by `CacheTargets` at boot and copied onto each created relation. */
+  cacheTargetId?: number;
   constructor(fn: (entity: T, fieldName: string, field: any) => any) {
     this.#fn = fn;
   }
@@ -134,7 +134,7 @@ export class LazyRelation<T extends Entity> {
    */
   create(entity: T, fieldName: string, field: Field | undefined) {
     const relation = this.#fn(entity, fieldName, field);
-    if (this.cacheSlot !== undefined) relation.cacheSlot = this.cacheSlot;
+    if (this.cacheTargetId !== undefined) relation.cacheTargetId = this.cacheTargetId;
     return relation;
   }
 }

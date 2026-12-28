@@ -20,6 +20,7 @@ import {
   Critic,
   Publisher,
   PublisherGroup,
+  SmallPublisher,
   Tag,
   TaskOld,
   User,
@@ -47,7 +48,7 @@ describe("reactiveHints", () => {
   it("can do grand-parent primitive field names", () => {
     expect(reverse(BookReview, BookReview, { book: { author: ["firstName", "lastName"] } })).toEqual([
       { entity: "BookReview", fields: [], path: [] },
-      { entity: "BookReview", kind: "read-only", fields: ["book"], path: [] },
+      { entity: "BookReview", kind: "immutable", fields: ["book"], path: [] },
       { entity: "Book", fields: ["author"], path: ["reviews"] },
       { entity: "Author", fields: ["firstName", "lastName"], path: ["books", "reviews"] },
     ]);
@@ -56,7 +57,7 @@ describe("reactiveHints", () => {
   it("can do parent and grand-parent primitive field names", () => {
     expect(reverse(BookReview, BookReview, { book: { title: {}, author: ["firstName", "lastName"] } })).toEqual([
       { entity: "BookReview", fields: [], path: [] },
-      { entity: "BookReview", kind: "read-only", fields: ["book"], path: [] },
+      { entity: "BookReview", kind: "immutable", fields: ["book"], path: [] },
       { entity: "Book", fields: ["title", "author"], path: ["reviews"] },
       { entity: "Author", fields: ["firstName", "lastName"], path: ["books", "reviews"] },
     ]);
@@ -84,13 +85,14 @@ describe("reactiveHints", () => {
     ]);
   });
 
-  it("can do immutable child o2m with w/o any fields", () => {
-    // Unlike the previous test, BookReview.book has a cannotBeUpdated
+  it("emits an immutable target for a child's immutable FK", () => {
+    // Given BookReview.book has a cannotBeUpdated rule
+    // When we reverse the `reviews` collection hint on Book
+    // Then BookReview gets both an empty update target (for creates and deletes) and an immutable target for `book`
     expect(reverse(Book, Book, "reviews")).toEqual([
       { entity: "Book", fields: [], path: [] },
-      // Make sure this update rule is created
       { entity: "BookReview", fields: [], path: ["book"] },
-      { entity: "BookReview", kind: "read-only", fields: ["book"], path: ["book"] },
+      { entity: "BookReview", kind: "immutable", fields: ["book"], path: ["book"] },
     ]);
   });
 
@@ -275,6 +277,26 @@ describe("reactiveHints", () => {
       { entity: "Critic", fields: ["favoriteLargePublisher"], path: [] },
       { entity: "LargePublisher", fields: ["tags"], path: ["critics"] },
       { entity: "Tag", fields: ["name"], path: ["publishers@LargePublisher", "critics"] },
+    ]);
+  });
+
+  it("treats an immutable field as read-only when the hint has a read-only suffix", () => {
+    // Given BookReview.book has a cannotBeUpdated rule
+    // When we reverse a `book_ro` hint
+    // Then the target for `book` is read-only, not immutable
+    expect(reverse(BookReview, BookReview, "book_ro")).toEqual([
+      { entity: "BookReview", fields: [], path: [] },
+      { entity: "BookReview", kind: "read-only", fields: ["book"], path: [] },
+    ]);
+  });
+
+  it("keeps deletedAt reactive when an o2m child has an immutable parent FK", () => {
+    // Given SmallPublisher.group has a cannotBeUpdated rule and Publisher supports soft deletes
+    // When we reverse a collection hint targeting SmallPublisher through `group`
+    // Then `group` is immutable while `deletedAt` stays in the update target
+    expect(reverse(SmallPublisher, SmallPublisher, "name", "group", "field-read-only", false)).toEqual([
+      { entity: "SmallPublisher", fields: ["deletedAt", "name"], path: [] },
+      { entity: "SmallPublisher", kind: "immutable", fields: ["group"], path: [] },
     ]);
   });
 

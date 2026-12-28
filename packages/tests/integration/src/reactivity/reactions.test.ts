@@ -3,6 +3,8 @@ import { type MaybeAbstractEntityConstructor, getInstanceData, getMetadata } fro
 import {
   Author,
   Book,
+  ChildGroup,
+  ChildItem,
   Image,
   ImageType,
   LargePublisher,
@@ -10,10 +12,12 @@ import {
   ParentItem,
   Publisher,
   SmallPublisher,
+  SmallPublisherGroup,
   Tag,
   User,
   newAuthor,
   newBook,
+  newChildItem,
   newParentGroup,
   newParentItem,
   newPublisher,
@@ -25,10 +29,12 @@ import {
   insertLargePublisher,
   insertPublisher,
   insertSmallPublisher,
+  insertSmallPublisherGroup,
   insertTag,
   insertUser,
   select,
 } from "src/entities/inserts";
+import { newEntityManager } from "src/testEm";
 
 describe("reactions", () => {
   it.withCtx("creates the right internal reactions", async () => {
@@ -62,7 +68,7 @@ describe("reactions", () => {
         fields: ["name"],
         path: ["authors"],
         source: Publisher,
-        isReadOnly: false,
+        reactivity: "update",
         name: "m2o",
         fn,
       },
@@ -72,7 +78,7 @@ describe("reactions", () => {
         fields: ["type"],
         path: ["authors"],
         source: Publisher,
-        isReadOnly: true,
+        reactivity: "immutable",
         name: "immutable",
         fn,
       },
@@ -82,7 +88,7 @@ describe("reactions", () => {
         fields: ["name"],
         path: [],
         source: Publisher,
-        isReadOnly: false,
+        reactivity: "update",
         name: "ctiHintIsolation",
         fn,
       },
@@ -92,13 +98,13 @@ describe("reactions", () => {
         fields: ["logoColors"],
         path: [],
         source: Publisher,
-        isReadOnly: false,
+        reactivity: "update",
         name: "logoColorsReaction",
         fn,
       },
     ]);
     // When SmallPublisher-specific hints are reversed
-    // Then its changes trigger the user's publisher reaction
+    // Then its changes trigger the user's publisher reaction, and its group's reaction
     expect(getReactions(SmallPublisher)).toMatchObject([
       {
         kind: "reaction",
@@ -106,8 +112,28 @@ describe("reactions", () => {
         fields: ["name"],
         path: ["users"],
         source: SmallPublisher,
-        isReadOnly: false,
+        reactivity: "update",
         name: "poly",
+        fn,
+      },
+      {
+        kind: "reaction",
+        cstr: SmallPublisherGroup,
+        fields: ["deletedAt"],
+        path: ["group"],
+        source: SmallPublisher,
+        reactivity: "update",
+        name: "observePublishers",
+        fn,
+      },
+      {
+        kind: "reaction",
+        cstr: SmallPublisherGroup,
+        fields: ["group"],
+        path: ["group"],
+        source: SmallPublisher,
+        reactivity: "immutable",
+        name: "observePublishers",
         fn,
       },
     ]);
@@ -120,7 +146,7 @@ describe("reactions", () => {
         fields: ["name"],
         path: ["users"],
         source: LargePublisher,
-        isReadOnly: false,
+        reactivity: "update",
         name: "poly",
         fn,
       },
@@ -134,7 +160,7 @@ describe("reactions", () => {
         fields: ["name"],
         path: ["authors"],
         source: Tag,
-        isReadOnly: false,
+        reactivity: "update",
         name: "m2m",
         fn,
       },
@@ -148,7 +174,7 @@ describe("reactions", () => {
         fields: ["parentGroup", "updatedAt"],
         path: ["parentGroup"],
         source: ParentItem,
-        isReadOnly: false,
+        reactivity: "update",
         name: expect.stringMatching(/^ParentGroup.ts:\d+$/),
         fn,
         runOnce: false,
@@ -163,7 +189,7 @@ describe("reactions", () => {
         fields: ["firstName"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "direct",
         fn,
         runOnce: false,
@@ -174,7 +200,7 @@ describe("reactions", () => {
         fields: ["publisher"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "m2o",
         fn,
         runOnce: false,
@@ -185,7 +211,7 @@ describe("reactions", () => {
         fields: [],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "o2m",
         fn,
         runOnce: false,
@@ -196,7 +222,7 @@ describe("reactions", () => {
         fields: ["mentor", "deletedAt", "firstName"],
         path: ["mentor"],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "o2m",
         fn,
         runOnce: false,
@@ -207,7 +233,7 @@ describe("reactions", () => {
         fields: ["tags"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "m2m",
         fn,
         runOnce: false,
@@ -218,7 +244,7 @@ describe("reactions", () => {
         fields: ["search"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "rf",
         fn,
         runOnce: false,
@@ -229,7 +255,7 @@ describe("reactions", () => {
         fields: ["rootMentor"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "rr",
         fn,
         runOnce: false,
@@ -240,7 +266,7 @@ describe("reactions", () => {
         fields: ["graduated"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "setViaHook",
         fn,
         runOnce: false,
@@ -251,7 +277,7 @@ describe("reactions", () => {
         fields: ["graduated"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "deleteTag",
         fn,
         runOnce: false,
@@ -262,7 +288,7 @@ describe("reactions", () => {
         fields: ["publisher"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "immutable",
         fn,
         runOnce: false,
@@ -273,7 +299,7 @@ describe("reactions", () => {
         fields: ["nickNames"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "observeNickNames",
         fn,
         runOnce: false,
@@ -284,7 +310,7 @@ describe("reactions", () => {
         fields: ["nickNames"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: "runOnce",
         fn,
         runOnce: true,
@@ -295,7 +321,7 @@ describe("reactions", () => {
         fields: ["ssn"],
         path: [],
         source: Author,
-        isReadOnly: false,
+        reactivity: "update",
         name: expect.stringMatching(/^Author.ts:\d+$/),
         fn,
         runOnce: false,
@@ -306,7 +332,7 @@ describe("reactions", () => {
         fields: ["firstName"],
         path: ["books"],
         source: Author,
-        isReadOnly: true,
+        reactivity: "read-only",
         name: "Book.ts:139",
         fn,
         runOnce: false,
@@ -478,6 +504,45 @@ describe("reactions", () => {
     // Then the reaction runs again
     expect(a.transientFields.reactions.immutable).toBe(2);
   });
+
+  it.withCtx(
+    "runs reactions on a parent when a child with an immutable foreign key is soft-deleted",
+    async ({ em }) => {
+      // Given an existing group with two publishers, whose `group` cannot be updated
+      await insertSmallPublisherGroup({ id: 1, name: "g1" });
+      await insertSmallPublisher({ id: 1, name: "p1", group_id: 1 });
+      await insertSmallPublisher({ id: 2, name: "p2", group_id: 1 });
+      const group = await em.load(SmallPublisherGroup, "pg:1");
+      const p1 = await em.load(SmallPublisher, "p:1");
+      // When we soft-delete one publisher
+      p1.deletedAt = new Date();
+      await em.flush();
+      // Then the group's reaction runs, and only sees the other publisher
+      expect(group.transientFields.observedPublishers).toEqual([["p2"]]);
+    },
+  );
+
+  it.withCtx(
+    "runs reactions when a hook sets an immutable field on a new entity without other reactions",
+    async (ctx) => {
+      // Given an existing item
+      newChildItem(ctx.em);
+      await ctx.em.flush();
+      const em = newEntityManager();
+      const item = await em.load(ChildItem, "ci:1", { childGroup: ["childGroup", "parentGroup"] });
+      const { childGroup, parentGroup } = item.childGroup.get;
+      // And we move the item to a new group. This doesn't run any reactions, because `ChildItem` only watches the
+      // group's `name`, and marks `childGroup` as read-only.
+      const group = em.create(ChildGroup, { childGroup: childGroup.get, parentGroup: parentGroup.get });
+      item.childGroup.set(group);
+      // And a `beforeCreate` hook sets the new group's name, which cannot be updated
+      group.transientFields.nameInBeforeCreate = "g2";
+      // When we flush
+      await em.flush();
+      // Then the item's reaction sees the new name
+      expect(item.transientFields.observedGroupNames).toEqual(["g2"]);
+    },
+  );
 
   describe("m2o reactions", () => {
     it.withCtx("run on set", async ({ em }) => {

@@ -19,7 +19,7 @@ import {
   getMetadata,
 } from "src/index.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
-import { convertToLoadHint } from "src/reactivity/reactiveHints.ts";
+import { type ReactiveTarget, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { type ValidationRule, type ValidationRuleInternal, type ValidationRuleResult } from "src/rules.ts";
 import {
   type FieldTransitionsConfig,
@@ -640,8 +640,8 @@ export interface ReactiveField {
   kind: "populate" | "query";
   /** The fields on this source entity that would trigger the downstream field's recalc. */
   fields: string[];
-  /** Read-only/immutable fields that are used in the derived field. */
-  isReadOnly: boolean;
+  /** Says when Joist recalculates this derived field after `fields` change (see `ReactiveTarget.kind`). */
+  reactivity: ReactiveTarget["kind"];
   /** The constructor of downstream entity that owns the derived field. */
   cstr: MaybeAbstractEntityConstructor<any>;
   /** The path from this source entity to the downstream entity that needs recalced. */
@@ -657,8 +657,8 @@ export interface Reaction {
   source: MaybeAbstractEntityConstructor<any>;
   /** The fields on this source entity that would trigger the downstream hook's eval. */
   fields: string[];
-  /** Read-only/immutable fields that are used in the function. */
-  isReadOnly: boolean;
+  /** Says when Joist reruns this reaction after `fields` change (see `ReactiveTarget.kind`). */
+  reactivity: ReactiveTarget["kind"];
   /** The constructor of downstream entity that owns the reaction. */
   cstr: MaybeAbstractEntityConstructor<any>;
   /** The name (source location) of the downstream reaction. */

@@ -143,7 +143,7 @@ export class ReactionsManager {
   queueDownstreamReactables(entity: Entity, field: Field): void {
     if (!field.downstream) return;
     for (const r of field.downstream) {
-      if (this.#skipReadOnly(entity, r)) continue;
+      if (!this.#shouldReact(entity, r)) continue;
       // We always queue the reactable/entity, even if we're mid-flush or even mid-recalc, to avoid:
       // - firstName is changed from a1 to a2
       // - this triggers firstName's reactable to `Author.initials` to be queued
@@ -166,7 +166,7 @@ export class ReactionsManager {
   dequeueDownstreamReactables(entity: Entity, field: Field): void {
     if (!field.downstream) return;
     for (const r of field.downstream) {
-      if (this.#skipReadOnly(entity, r)) continue;
+      if (!this.#shouldReact(entity, r)) continue;
       const pending = this.#getPending(r);
       if (pending.done.has(entity)) {
         // Ironically, if we've already run this reactable, asking to dequeue probably means
@@ -544,12 +544,13 @@ export class ReactionsManager {
     return getEmInternalApi(this.em).isMerging(entity) ? meta.reactablesIncludingReadOnly! : meta.reactables!;
   }
 
-  /**
-   * Returns true when `r` is read-only and Joist is not merging `entity`. See `#getReactables`
-   * for the merge exception.
-   */
-  #skipReadOnly(entity: Entity, r: Reactable): boolean {
-    return r.isReadOnly && !getEmInternalApi(this.em).isMerging(entity);
+  /** Returns true when `r` should run after one of its fields on `entity` changes. */
+  #shouldReact(entity: Entity, r: Reactable): boolean {
+    if (r.reactivity === "update") return true;
+    // Immutable fields can still change while an entity is new, i.e. in `em.create`, `beforeCreate`, or async defaults.
+    if (r.reactivity === "immutable" && entity.isNewEntity) return true;
+    // See `#getReactables` for the merge exception
+    return getEmInternalApi(this.em).isMerging(entity);
   }
 }
 

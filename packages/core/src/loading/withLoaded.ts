@@ -88,12 +88,10 @@ export function withLoaded<T extends Entity, H extends LoadHint<T>, L extends Lo
             return isLoadedReference(value) ||
               isLoadedCollection(value) ||
               isLoadedProperty(value) ||
-              // After a mutation, a populated ReactiveReference isn't "loaded", but we can still read its stored entity
-              (value as any).hasStoredValue === true ||
               isReactiveField(value) ||
               isLoadedAsyncReactiveField(value) ||
               isReactiveGetter(value)
-              ? (value as any).get
+              ? value.get
               : fail(`${target}.${String(prop)} is not loaded`);
           } else if (value instanceof StubbedRelation) {
             return value.get;

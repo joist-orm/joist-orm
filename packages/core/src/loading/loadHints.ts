@@ -1,7 +1,6 @@
 import type { Entity } from "src/Entity.ts";
 import type { NormalizeHint } from "src/normalizeHints.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
-import { isProperty } from "src/relations/hasProperty.ts";
 import type {
   AsyncMethod,
   Collection,
@@ -255,25 +254,34 @@ export type Loaded<T extends Entity, H> = T & {
 };
 
 /**
- * Recursively checks if the relations from a load hint are loaded on an entity.
+ * Checks whether the relations in `hint` are loaded on `entity` so callers can read `.get` without throwing.
  *
- * With `allowStored`, a ReactiveField, (Async)ReactiveReference, or ReactiveManyToMany also counts as loaded when
- * `.get` can return its stored value, even if that value is stale. Properties, derived relations, and async methods
- * pass it because `em.populate` loads only the stored values that they read.
- *
- * Without it, a ReactiveField's own hint can still reach a stale value through a property. I.e. a field that reads
- * `commentParentInfo` recalculates from the stored `numberOfBooks`, and `em.flush` then recalculates both.
+ * For `ReactiveField`, `(Async)ReactiveReference`, and `ReactiveManyToMany`, `isLoaded` returns `true` whenever
+ * `.get` can return a stored or calculated value. It still returns `true` when a pending mutation may have made
+ * the stored value stale.
  */
-export function isLoaded<T extends Entity, H extends LoadHint<T>>(
-  entity: T,
-  hint: H,
-  allowStored: boolean = false,
-): entity is Loaded<T, H> {
+export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H): entity is Loaded<T, H> {
+  return checkLoaded(entity, hint, false);
+}
+
+/**
+ * Checks whether a derived field's `loadHint` has fresh values so the field can recalculate without reading
+ * a stale stored value.
+ *
+ * Properties check their own hints with `isLoaded`, so a `ReactiveField` can still read a stale value through
+ * a property. I.e. a field that reads `commentParentInfo` recalculates from the stored `numberOfBooks`, and
+ * `em.flush` then recalculates both fields.
+ */
+export function isLoadedForRecalc<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H): boolean {
+  return checkLoaded(entity, hint, true);
+}
+
+function checkLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H, forRecalc: boolean): boolean {
   if (typeof hint === "string") {
-    return isRelationLoaded((entity as any)[hint], allowStored);
+    return isRelationLoaded((entity as any)[hint], forRecalc);
   } else if (Array.isArray(hint)) {
     for (const key of hint as string[]) {
-      if (!isRelationLoaded((entity as any)[key], allowStored)) return false;
+      if (!isRelationLoaded((entity as any)[key], forRecalc)) return false;
     }
     return true;
   } else if (typeof hint === "object") {
@@ -281,16 +289,16 @@ export function isLoaded<T extends Entity, H extends LoadHint<T>>(
       const [key, nestedHint] = entry;
       const relation = getRelationFromMaybePolyKey(entity, key);
       if (!relation || typeof relation.load !== "function") continue;
-      if (isRelationLoaded(relation, allowStored)) {
-        // Skip calling .get if we wouldn't have any additional loading to do anyway
-        if (isProperty(relation) && isEmptyHint(nestedHint)) continue;
+      if (isRelationLoaded(relation, forRecalc)) {
+        // Skip `.get` when `nestedHint` is empty, just as string and array hints do.
+        // Otherwise, calling `.get` on a property or derived field would run application code or cache a stale value.
+        if (isEmptyHint(nestedHint)) continue;
         const result = relation.get;
         if (Array.isArray(result)) {
-          if (isEmptyHint(nestedHint)) continue;
           for (const entity of result) {
-            if (!isLoaded(entity, nestedHint, allowStored)) return false;
+            if (!checkLoaded(entity, nestedHint, forRecalc)) return false;
           }
-        } else if (result && !isLoaded(result, nestedHint, allowStored)) {
+        } else if (result && !checkLoaded(result, nestedHint, forRecalc)) {
           return false;
         }
       } else {
@@ -317,7 +325,7 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
 ): entity is Loaded<T, H> {
   if (typeof hint === "string") {
     const relation = getRelationFromMaybePolyKey(entity, hint);
-    return !!relation && typeof relation.load === "function" && isRelationLoaded(relation, true);
+    return !!relation && typeof relation.load === "function" && relation.isLoaded;
   } else if (Array.isArray(hint)) {
     for (const key of hint as string[]) {
       if (!isLoadedForPopulate(entity, key as H)) return false;
@@ -327,12 +335,11 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
     for (const entry of Object.entries(hint as object)) {
       const [key, nestedHint] = entry;
       const relation = getRelationFromMaybePolyKey(entity, key);
-      if (!relation || typeof relation.load !== "function" || !isRelationLoaded(relation, true)) return false;
-      // Skip calling .get if we wouldn't have any additional loading to do anyway
-      if (isProperty(relation) && isEmptyHint(nestedHint)) continue;
+      if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
+      // Skip `.get` when `nestedHint` is empty, just as string and array hints do (see `checkLoaded`).
+      if (isEmptyHint(nestedHint)) continue;
       const result = relation.get;
       if (Array.isArray(result)) {
-        if (isEmptyHint(nestedHint)) continue;
         for (const entity of result) {
           if (!isLoadedForPopulate(entity, nestedHint as LoadHint<typeof entity>)) return false;
         }
@@ -363,8 +370,7 @@ export function assertLoaded<T extends Entity, const H extends LoadHint<T>>(
   entity: T,
   hint: H & ValidLoadHint<T, H>,
 ): asserts entity is Loaded<T, H> {
-  // Pass `allowStored` because `em.populate` only loads the stored values of derived fields
-  if (!isLoaded(entity, hint, true)) fail(`${entity.id} is not loaded for ${JSON.stringify(hint)}`);
+  if (!isLoaded(entity, hint)) fail(`${entity.id} is not loaded for ${JSON.stringify(hint)}`);
 }
 
 /**
@@ -396,20 +402,18 @@ export type RelationsIn<T extends Entity> = SubType<T, Relation<any, any>>;
 type SubType<T, C> = Pick<T, { [K in keyof T]: T[K] extends C ? K : never }[keyof T]>;
 
 /**
- * Returns true when the hint requests no nested relations.
+ * Returns true when `hint` requests no nested relations.
  *
- * A reactive property's `.get` runs application code, and we can skip it if there's no nested
- * hint to recurse into. Collections still check visibility in `.get`.
- *
- * I.e. checking `{ author: { books: {} } }` for 100 books by one author would otherwise
- * repeat 100 empty checks for each book.
+ * I.e. for `{ author: { books: {} } }`, `{}` asks for nothing past `books`, so `isLoaded` skips `books.get`
+ * and avoids iterating the books.
  */
 function isEmptyHint(hint: unknown): boolean {
   if (Array.isArray(hint)) return hint.length === 0;
   return typeof hint === "object" && hint !== null && !hasAnyKey(hint);
 }
 
-/** Returns true if `relation` is loaded or, with `allowStored`, has a stored value that `.get` can return. */
-function isRelationLoaded(relation: any, allowStored: boolean): boolean {
-  return relation.isLoaded || (allowStored && relation.hasStoredValue === true);
+/** Returns whether `relation` is loaded. When `forRecalc` is true, derived fields must have fresh values. */
+function isRelationLoaded(relation: any, forRecalc: boolean): boolean {
+  if (!relation) return false;
+  return forRecalc && typeof relation.isLoadedForRecalc === "boolean" ? relation.isLoadedForRecalc : relation.isLoaded;
 }

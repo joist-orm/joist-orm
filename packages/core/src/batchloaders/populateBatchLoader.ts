@@ -60,7 +60,10 @@ export function populateBatchLoader(
         const preloadThisLayer = Object.entries(layerNode.hints).some(([key, hint]) => {
           for (const entity of hint.entities) {
             const rel = (entity as any)[key];
-            if (rel?.isLoaded === false && rel.hasStoredValue !== true && !rel.isPreloaded) return true;
+            // Check `=== false` so keys that aren't on this entity (i.e. poly keys like `books@Author` or
+            // subtype-only keys, where `rel?.isLoaded` is undefined) don't trigger a preload, and skip
+            // relations whose data is already in memory or the preloader cache (`isPreloaded`).
+            if (rel?.isLoaded === false && !rel.isPreloaded) return true;
           }
           return false;
         });

@@ -144,10 +144,10 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     }
     this.#isCheckingLoaded = true;
     try {
-      // A mutation clears `#loaded`, so we check our load hint again. Pass `allowStored` because `loadDependencies`
-      // loads only the stored values of derived fields. I.e. `commentParentInfo` loads the stored `numberOfBooks`,
-      // but not `books`, and we can still return a value after the author gains a book.
-      if (isLoaded(this.entity, this.loadHint, true)) {
+      // A mutation clears `#loaded`, so we check our load hint again. Derived fields report `isLoaded === true`
+      // when their stored value is readable. I.e. `commentParentInfo` reads `numberOfBooks` and stays loaded
+      // even after the author gains a book while `books` is unloaded.
+      if (isLoaded(this.entity, this.loadHint)) {
         this._markLoaded();
         return true;
       }

@@ -145,8 +145,8 @@ export class CacheManager {
    *
    * Call after `em.flush()` clears `ReactionsManager`. Dropping `#staleTargetIds` avoids spurious resets on
    * false-positive stale reads (since flush recalculated every genuinely dirty field), and incrementing `epoch`
-   * lets cached `isLoaded = false` checks re-evaluate now that no fields are pending recalculation (i.e. a no-op
-   * flush after creating and deleting a book lets an already-loaded `favoriteBook` return `isLoaded === true` again).
+   * lets cached `isLoaded`/`isLoadedForRecalc` `false` checks re-evaluate now that no fields are pending recalculation
+   * (i.e. a no-op flush after creating and deleting a book lets a downstream field see `favoriteBook` as fresh again).
    */
   onFlush(ormManagedChangedFields?: Iterable<Field>): void {
     this.#pendingRecalc.clear();

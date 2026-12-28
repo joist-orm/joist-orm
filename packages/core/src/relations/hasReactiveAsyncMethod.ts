@@ -85,7 +85,7 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
     if (this.loaded === true) return true;
     const { cacheManager } = getEmInternalApi(this.entity.em);
     if (this.loaded === cacheManager.epoch) return false;
-    if (isLoaded(this.entity, this.loadHint, true)) {
+    if (isLoaded(this.entity, this.loadHint)) {
       this.loaded = true;
       cacheManager.register(this);
       return true;

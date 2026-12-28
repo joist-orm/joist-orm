@@ -132,6 +132,8 @@ export class AsyncReactiveReferenceImpl<
         this.setImpl(entity);
         this.markLoaded(entity);
         this.#isRecalced = true;
+        // Register after `markLoaded` (whose `onAnyLoad` can detach targets) so future mutations clear `#isRecalced`.
+        getEmInternalApi(this.entity.em).cacheManager.register(this);
         return entity;
       })
       .finally(() => {
@@ -204,6 +206,10 @@ class PluginAsyncReactiveReference<
 
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
+  }
+
+  override get isLoadedForRecalc(): boolean {
+    return runInTrustedContext(() => super.isLoadedForRecalc);
   }
 
   /** Checks visibility when returning the target entity. */

@@ -61,7 +61,7 @@ export class PostgresTestDriver implements TestDriver {
       this.driver = new PostgresDriver(this.pool, {
         ...opts,
         // Leave `lazyRows` undefined when unset so tests exercise the driver's default (`true`).
-        // `JOIST_ROW_DATA=0` forces classic rows for the `test-stock` variant.
+        // `JOIST_ROW_DATA=0` forces classic rows for the `test-classic` variant.
         lazyRows: process.env.JOIST_ROW_DATA === undefined ? undefined : process.env.JOIST_ROW_DATA === "1",
       });
     }

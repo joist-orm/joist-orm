@@ -987,11 +987,10 @@ function getReactiveRules(cstr: MaybeAbstractEntityConstructor<any>): any[] {
 
 function getReactables(cstr: MaybeAbstractEntityConstructor<any>): any[] {
   return getMetadata(cstr)
-    .config.__data.reactables.filter((rule) => !rule.isReadOnly)
+    .config.__data.reactables.filter((rule) => rule.reactivity === "update")
     .map((rule) => {
       const { cstr, ...rest } = rule;
-      delete (rest as any)["isReadOnly"];
-      delete (rest as any)["isImmutable"];
+      delete (rest as any)["reactivity"];
       return { cstr: cstr.name, ...rest };
     });
 }

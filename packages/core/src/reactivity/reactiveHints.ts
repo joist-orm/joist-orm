@@ -180,9 +180,9 @@ export function reverseReactiveHint<T extends Entity>(
   isFirst: boolean = true,
 ): ReactiveTarget[] {
   const meta = getMetadata(entityType);
-  // Sort this `entityType`'s fields by how we react to their changes (see `ReactiveTarget.kind`).
-  // I.e. for a `BookReview` hint, `comment` goes in `fields`, `book` in `immutableFields`, and `book_ro` in
-  // `readOnlyFields`.
+  // We group this `entityType`'s fields by how Joist reacts when they change (see `ReactiveTarget.kind`).
+  // I.e. on `BookReview`, `rating` goes in `fields`, `book` goes in `immutableFields`, and `rating_ro` puts
+  // `rating` in `readOnlyFields`.
   const fields: string[] = [];
   const immutableFields: string[] = [];
   const readOnlyFields: string[] = [];
@@ -191,14 +191,17 @@ export function reverseReactiveHint<T extends Entity>(
   // If the hint before us was a collection, i.e. { books: ["title"] }, besides just reacting
   // to our `title` changing, `reactForOtherSide` tells us to react to our `author` field as well.
   if (reactForOtherSide) {
-    // `hint-read-only` means the hint used `_ro`; `field-read-only` means our FK has a `cannotBeUpdated` rule
-    const _fields =
+    const [fk, deletedAt] = membershipFields(meta, reactForOtherSide);
+    const fkFields =
       reactForOtherSideIsReadOnly === "hint-read-only"
         ? readOnlyFields
         : reactForOtherSideIsReadOnly === "field-read-only"
           ? immutableFields
           : fields;
-    _fields.push(...membershipFields(meta, reactForOtherSide));
+    fkFields.push(fk);
+    // Only the FK has `cannotBeUpdated`. Callers can still soft-delete an existing child to remove it from the
+    // collection, so `deletedAt` stays in `fields` unless the hint itself used `_ro`.
+    if (deletedAt) (reactForOtherSideIsReadOnly === "hint-read-only" ? readOnlyFields : fields).push(deletedAt);
   }
 
   // Look through the hint for our own fields, i.e. `["firstName", "lastName]`, and nested hints like `{ books: "title" }`.
@@ -208,7 +211,7 @@ export function reverseReactiveHint<T extends Entity>(
       entityType,
       hint,
       meta,
-      // Pass all three field lists, so `reverseSubHint` can append any of our primitive fields it finds
+      // We pass all three lists so `reverseSubHint` can append each field on this entity to the matching list.
       fields,
       immutableFields,
       readOnlyFields,
@@ -224,8 +227,8 @@ export function reverseReactiveHint<T extends Entity>(
   if (fields.length > 0 || isFirst || reactForOtherSideIsReadOnly === "field-read-only") {
     myTargets.push({ kind: "update", entity: entityType, fields, path: [] });
   }
-  // Keep immutable fields separate from `_ro` fields, because a hook can still set them on a new entity.
-  // `ReactionsManager` reacts to those changes (see `#skipReadOnly`).
+  // We keep immutable fields separate from `_ro` fields so `ReactionsManager` still reacts when a hook sets
+  // them on a new entity (see `#skipReadOnly`).
   if (immutableFields.length > 0) {
     myTargets.push({ kind: "immutable", entity: entityType, fields: immutableFields, path: [] });
   }
@@ -253,9 +256,8 @@ function reverseSubHint(
   const key = keyMaybeSuffix.replace(suffixRe, "");
   const field = meta.allFields[key];
   const hasReadOnlySuffix = !!keyMaybeSuffix.match(suffixRe);
-  const isReadOnly = hasReadOnlySuffix || (field && field.immutable);
-  // If the hint uses `_ro` on an immutable field, `_ro` wins because the user asked us not to react
-  const _fields = hasReadOnlySuffix ? readOnlyFields : isReadOnly ? immutableFields : fields;
+  // If the hint puts `_ro` on an immutable field, we treat it as read-only because the caller asked us not to react.
+  const _fields = hasReadOnlySuffix ? readOnlyFields : field?.immutable ? immutableFields : fields;
   if (field) {
     switch (field.kind) {
       case "m2o": {
@@ -304,7 +306,7 @@ function reverseSubHint(
           otherMeta.cstr,
           subHint,
           deletedAt,
-          isReadOnly ? "hint-read-only" : false,
+          hasReadOnlySuffix ? "hint-read-only" : false,
           false,
         ).map(appendPath(otherFieldName));
       }
@@ -320,13 +322,13 @@ function reverseSubHint(
           field.otherMetadata().cstr,
           subHint,
           // `CacheManager` watches `otherFieldName` to clear caches when that owning field changes.
-          // Always emit a target that includes `otherFieldName`.
+          // So we always emit a target that includes `otherFieldName`.
           field.otherFieldName,
           // We can have three outcomes:
           // - kind=update fields=[otherFieldName] (normal behavior)
           // - kind=update fields=[] + kind=immutable fields=[otherFieldName] (isOtherReadOnly)
-          // - kind=read-only fields=[otherFieldName] (hint isReadOnly)
-          isReadOnly ? "hint-read-only" : isOtherReadOnly ? "field-read-only" : false,
+          // - kind=read-only fields=[otherFieldName] (hint has `_ro`)
+          hasReadOnlySuffix ? "hint-read-only" : isOtherReadOnly ? "field-read-only" : false,
           false,
         ).map(appendPath(otherFieldName));
       }
@@ -351,7 +353,7 @@ function reverseSubHint(
     // notice their primitive values changing, and kicking off any downstream reactive fields as necessary.
     const p = getProperties(meta)[key];
     if (p instanceof AsyncMethodImpl || p instanceof ReactiveAsyncMethodImpl) {
-      if (isReadOnly) return [];
+      if (hasReadOnlySuffix) return [];
       if (p instanceof AsyncMethodImpl) {
         throw new Error(
           `Method ${key} cannot be used in reactive hints in ${rootType.name}.ts; use hasReactiveAsyncMethod instead`,
@@ -361,7 +363,7 @@ function reverseSubHint(
     } else if (p instanceof PropertyImpl || p instanceof ReactivePropertyImpl) {
       // When a hint marks a property read-only with `_ro`, skip its whole hint.
       // Callers can then reference a non-reactive `hasProperty` with `_ro` without triggering the error below.
-      if (isReadOnly) return [];
+      if (hasReadOnlySuffix) return [];
       if (p instanceof PropertyImpl) {
         throw new Error(
           `Property ${key} cannot be used in reactive hints in ${rootType.name}.ts hint ${JSON.stringify(
@@ -373,7 +375,7 @@ function reverseSubHint(
     } else if (p instanceof ReactiveGetterImpl) {
       // If the field is marked as readonly, then we can assume that applies to its entire hint as well and can
       // simply omit it.
-      if (isReadOnly) return [];
+      if (hasReadOnlySuffix) return [];
       return reverseReactiveHint(rootType, meta.cstr, p.reactiveHint, undefined, false, false);
     } else if (p instanceof RecursiveParentsCollectionImpl) {
       // I.e. if this is `Author.mentorsRecursive`:
@@ -399,7 +401,7 @@ function reverseSubHint(
       // through our siblings, which would not have changed/need reactivity.
       _fields.push(m2oFieldName);
       maybeRecursive.push({
-        kind: isReadOnly ? "read-only" : "update",
+        kind: hasReadOnlySuffix ? "read-only" : "update",
         entity: entityType,
         fields: membershipFields(meta, m2oFieldName),
         path: [otherFieldName],
@@ -419,7 +421,7 @@ function reverseSubHint(
       const m2oFieldName = o2mField.otherFieldName;
       _fields.push(m2oFieldName);
       maybeRecursive.push({
-        kind: isReadOnly ? "read-only" : "update",
+        kind: hasReadOnlySuffix ? "read-only" : "update",
         entity: entityType,
         fields: membershipFields(meta, m2oFieldName), // i.e. parent
         path: [otherFieldName], // i.e. parentsRecursive to tell them "observe your new childrenRecursive"
@@ -440,7 +442,7 @@ function reverseSubHint(
       // and its transitive children/parents via otherFieldName
       _fields.push(m2mFieldName);
       maybeRecursive.push({
-        kind: isReadOnly ? "read-only" : "update",
+        kind: hasReadOnlySuffix ? "read-only" : "update",
         entity: entityType,
         fields: membershipFields(meta, m2mFieldName),
         path: [otherFieldName],
@@ -672,15 +674,15 @@ export function convertToLoadHint<T extends Entity>(
   return loadHint as any;
 }
 
-/** Connects `fields` on an entity to the reactive rule/field at the end of `path`; `kind` says how we react. */
+/** Connects `fields` on `entity` to the rule, reaction, or field at `path`; `kind` says when Joist reacts. */
 export interface ReactiveTarget {
   /**
-   * Says which changes to `fields` rerun the reaction or reactive field:
+   * Says when Joist reruns a reaction or reactive field after `fields` change:
    *
-   * - `update`: every change. Validation rules only use this kind.
-   * - `immutable`: only changes to a new entity after its first calculation, i.e. from a `beforeCreate` hook.
-   *   A `cannotBeUpdated` rule rejects changes to existing entities.
-   * - `read-only`: no changes, because the hint used a `_ro` or `:ro` suffix.
+   * - `update`: every time `fields` change. Validation rules use only this kind.
+   * - `immutable`: only when a new entity's field changes after its first recalc pass, i.e. in a
+   *   `beforeCreate` hook or async default. A `cannotBeUpdated` rule stops callers from changing existing entities.
+   * - `read-only`: never, because the hint used a `_ro` or `:ro` suffix.
    *
    * `em.merge` reacts to all three kinds, and `CacheManager` clears cached values for all three.
    */

@@ -1186,34 +1186,34 @@ describe("ReactiveField", () => {
   });
 
   it("saves the latest reactive value when a hook sets an immutable field on a new entity", async () => {
-    // Given a new author whose `tagsOfAllBooks` includes their age, which cannot be updated
+    // Given a new author whose `tagsOfAllBooks` includes their immutable `age`
     const em = newEntityManager();
     const a = newAuthor(em);
     // And a `beforeCreate` hook sets the age, after `em.flush` has already calculated `tagsOfAllBooks`
     a.transientFields.ageInBeforeCreate = { age: 30 };
     // When we flush
     await em.flush();
-    // Then we saved the value that includes the age
+    // Then Joist saves `tagsOfAllBooks` with the author's age
     const [row] = await select("authors");
     expect(row.tags_of_all_books).toBe("age-30");
   });
 
   it("saves the latest reactive value when a hook clears an immutable field on a new entity", async () => {
-    // Given a new author whose `tagsOfAllBooks` includes their age, which cannot be updated
+    // Given a new author whose `tagsOfAllBooks` includes their initial immutable `age`
     const em = newEntityManager();
     const a = newAuthor(em, { age: 30 });
     // And a `beforeCreate` hook clears the age, after `em.flush` has already calculated `tagsOfAllBooks`
     a.transientFields.ageInBeforeCreate = { age: undefined };
     // When we flush
     await em.flush();
-    // Then we saved the value without the age
+    // Then Joist saves `tagsOfAllBooks` without the cleared age
     const [row] = await select("authors");
     expect(row.age).toBeNull();
     expect(row.tags_of_all_books).toBeNull();
   });
 
   it("saves a related entity's reactive value when a hook sets an immutable field on a new entity", async () => {
-    // Given a review by a new, graduated author, which is public only once the author is at least 21
+    // Given a review that is public only when its new, graduated author has an immutable `age` of at least 21
     const em = newEntityManager();
     const a = newAuthor(em, { graduated: jan1 });
     newBookReview(em, { book: { author: a } });
@@ -1221,9 +1221,25 @@ describe("ReactiveField", () => {
     a.transientFields.ageInBeforeCreate = { age: 30 };
     // When we flush
     await em.flush();
-    // Then we saved the review as public
+    // Then Joist saves the review as public
     const [row] = await select("book_reviews");
     expect(row.is_public).toBe(true);
+  });
+
+  it("saves a parent's reactive value when a hook sets an immutable foreign key on a new child", async () => {
+    // Given an existing book whose `search` field includes its highest review rating
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    // And a `beforeCreate` hook sets the immutable `book` foreign key on a new review
+    const review = em.createPartial(BookReview, { rating: 5 });
+    review.transientFields.bookInBeforeCreate = book;
+    // When we flush
+    await em.flush();
+    // Then the parent book recalculates and saves its `search` value with the new review's rating
+    const [row] = await select("books");
+    expect(row.search).toBe("a1 b1 5");
   });
 
   it("preserves the sorted collection cache when recalculating an unchanged reactive field", async () => {

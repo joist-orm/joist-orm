@@ -26,6 +26,8 @@ export class BookReview extends BookReviewCodegen {
     numberOfIsPublic2Calcs: 0,
     // For testing `onInvalidate` callbacks on a chained ReactiveField
     onIsTestChainInvalidate: undefined as (() => void) | undefined,
+    // For testing hooks that set an immutable foreign key on a new review
+    bookInBeforeCreate: undefined as Book | undefined,
   };
 
   // This is kind of silly domain wise, but used as an example of hasOneDerived with a load hint. We don't
@@ -88,6 +90,12 @@ config.runHooksBefore(Book);
 // For testing cross-entity hook ordering
 config.beforeFlush(() => {
   bookReviewBeforeFlushRan.value = true;
+});
+
+config.beforeCreate((br) => {
+  if (br.transientFields.bookInBeforeCreate) {
+    br.book.set(br.transientFields.bookInBeforeCreate);
+  }
 });
 
 config.beforeDelete({ book: "author" }, (br) => {

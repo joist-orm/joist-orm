@@ -88,9 +88,9 @@ export interface EntityMetadata<T extends Entity = any> {
   config: ConfigApi<any, any>;
   /** The lazy lookup of transition config by field, including config from base types. */
   transitions?: ReadonlyMap<string, FieldTransitions>;
-  /** The lazy list of non-read-only reactables for this metadata and its base types. */
+  /** The lazy list of `update` reactables for this type and its base types (excludes `immutable` and `read-only`). */
   reactables?: Reactable[];
-  /** All reactables for this type and its base types, including read-only dependencies. */
+  /** All reactables for this type and its base types, including `immutable` and `read-only` ones. */
   reactablesIncludingReadOnly?: Reactable[];
   /** The lazy list of reactive validation rules for this metadata and its subtypes. */
   reactiveRules?: ReactiveRule[];

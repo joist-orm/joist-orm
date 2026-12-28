@@ -119,14 +119,14 @@ function installReactiveMetadataGetters(metas: EntityMetadata[]): void {
       field.downstream = byField.get(name);
     }
     defineLazyGetter(meta, "reactables", function buildReactables() {
-      return all.filter((r) => !r.isReadOnly);
+      return all.filter((r) => r.reactivity === "update");
     });
     defineLazyGetter(meta, "reactiveRules", function buildReactiveRules() {
       // We use "AndSub" because `reactiveRules` is called with `todo.metadata`, which is always
       // the root type, but ofc we don't want to skip subtype rules.
       //
-      // I had considered filtering this list with `rr.fields.length > 0`, but even rules with 100%
-      // immutable fields (so all read-only, and so not "reactive") need to run on initial entity creation.
+      // We keep entries with `rr.fields.length === 0` because a rule watching only immutable or `_ro` fields
+      // still runs when Joist creates an entity.
       return getBaseSelfAndSubMetas(meta).flatMap((m) => m.config.__data.reactiveRules);
     });
     defineLazyGetter(meta, "reactiveCommitRules", function buildReactiveCommitRules() {
@@ -437,8 +437,7 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
           kind: "reaction",
           source: entity,
           cstr: meta.cstr,
-          isReadOnly: kind !== "update",
-          isImmutable: kind === "immutable",
+          reactivity: kind,
           name,
           fields,
           path,
@@ -479,8 +478,7 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
           getMetadata(entity).config.__data.reactables.push({
             kind: ap instanceof AsyncReactiveFieldImpl ? "query" : "populate",
             cstr: meta.cstr,
-            isReadOnly: kind !== "update",
-            isImmutable: kind === "immutable",
+            reactivity: kind,
             name: field.fieldName,
             path,
             fields,

@@ -40,7 +40,7 @@ export class ReactionsManager {
   private transitionCreations: Map<Entity, PendingTransition[]> = new Map();
   /** New entities that reactions have seen, so their assignments are transitions. */
   private postCreationWindowEntities: Set<Entity> = new Set();
-  /** New entities still waiting for their first recalc; until then, `#skipReadOnly` skips their immutable fields. */
+  /** New entities waiting for their first recalc pass; until then, `#skipReadOnly` skips their immutable reactables. */
   #uncalculatedEntities: Set<Entity> = new Set();
   /** Only matching callbacks are retained until SQL and final validation finish. */
   private pendingCommitTransitions: PendingCommitCallback[] = [];
@@ -170,10 +170,11 @@ export class ReactionsManager {
     for (const r of field.downstream) {
       if (this.#skipReadOnly(entity, r)) continue;
       const pending = this.#getPending(r);
-      // An immutable reactable isn't in `done` if we skipped its initial value (see `#skipReadOnly`), but we've
-      // already used that value to calculate the downstream fields. I.e. `em.create` sets `age` to 30, we calculate
-      // `tagsOfAllBooks` from it, and then a hook clears `age`.
-      if (pending.done.has(entity) || (r.isImmutable && entity.isNewEntity)) {
+      // For an immutable reactable, `pending.done` won't have `entity` because `#skipReadOnly` skipped `r` before
+      // the first recalc pass. Since `#skipReadOnly` above did not skip `r`, Joist already ran that pass and must
+      // queue `r` so downstream fields recalculate. I.e. `em.create` sets `age` to 30, Joist calculates
+      // `tagsOfAllBooks` as `"age-30"`, and a hook clears `age` back to `undefined`.
+      if (pending.done.has(entity) || (r.reactivity === "immutable" && entity.isNewEntity)) {
         // Ironically, if we've already run this reactable, asking to dequeue probably means
         // we need to run it again (to recalc its value), b/c this could be a mid-flush change, i.e.:
         // - firstName = a1 from db
@@ -193,7 +194,10 @@ export class ReactionsManager {
     }
   }
 
-  /** Called by `em.create` before it sets any fields, so that we skip the initial values of immutable fields. */
+  /**
+   * Marks `entity` as uncalculated before `em.create` sets its fields, so `#skipReadOnly` skips its
+   * immutable reactables.
+   */
   trackCreated(entity: Entity): void {
     this.#uncalculatedEntities.add(entity);
   }
@@ -248,8 +252,9 @@ export class ReactionsManager {
       if (kind === "reactables") {
         this.#needsRecalc.populate = false;
         this.#needsRecalc.reaction = false;
-        // This pass calculates the downstream fields of the new entities so far. If a hook sets an immutable
-        // field after this, we need to react to it (see `#skipReadOnly`).
+        // We clear `#uncalculatedEntities` before running this pass's actions. Then `#skipReadOnly` stops skipping
+        // those entities during this pass and in later hooks. If a reaction creates a new entity during this pass,
+        // `trackCreated` adds it afterward so it waits for the next pass.
         this.#uncalculatedEntities.clear();
       } else {
         this.#needsRecalc.query = false;
@@ -354,6 +359,10 @@ export class ReactionsManager {
         throw new Error("recalc looped too many times, probably a circular dependency");
       }
     }
+    // A new entity without `update` reactables never triggers a loop pass, even when the final pass creates it.
+    // We clear `#uncalculatedEntities` here too so `beforeCreate` hooks or callers after `dryRun: "validate"`
+    // still trigger its immutable reactables.
+    if (kind === "reactables") this.#uncalculatedEntities.clear();
   }
 
   async recalcPendingTypeErrors() {
@@ -558,16 +567,17 @@ export class ReactionsManager {
     return getEmInternalApi(this.em).isMerging(entity) ? meta.reactablesIncludingReadOnly! : meta.reactables!;
   }
 
-  /** Returns true when changing one of `r`'s fields on `entity` should not trigger `r`. */
+  /** Returns true when `r` should not run after one of its fields on `entity` changes. */
   #skipReadOnly(entity: Entity, r: Reactable): boolean {
-    if (!r.isReadOnly) return false;
+    if (r.reactivity === "update") return false;
     // A `beforeCreate` hook or async default can set an immutable field after `em.flush` has already calculated
     // the fields that depend on it. If we skipped the change, we'd save their old values.
     //
-    // Before that calculation, we skip `r` to avoid queuing the same work twice, because other `Reactable`s run it:
-    // - `em.create` queues the new entity's other `Reactable`s (see `queueAllDownstreamFields`).
-    // - Linking another entity to `entity` queues that entity's fields, i.e. `book.author = newAuthor`.
-    if (r.isImmutable && entity.isNewEntity && !this.#uncalculatedEntities.has(entity)) return false;
+    // Before the first recalc pass, we skip `r` to avoid queuing duplicate work:
+    // - `em.create` already queues `entity`'s `update` reactables (see `queueAllDownstreamFields`).
+    // - When a caller sets a reference to `entity` (i.e. `book.author = newAuthor`), that setter queues
+    //   the downstream reactables.
+    if (r.reactivity === "immutable" && entity.isNewEntity && !this.#uncalculatedEntities.has(entity)) return false;
     // See `#getReactables` for the merge exception
     return !getEmInternalApi(this.em).isMerging(entity);
   }

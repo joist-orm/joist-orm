@@ -1,8 +1,23 @@
+import { type AsyncMethod, type Property, hasReactiveAsyncMethod, hasReactiveProperty } from "joist-orm";
+
 import { ParentGroupCodegen, parentGroupConfig as config } from "./entities";
 
 export class ParentGroup extends ParentGroupCodegen {
+  // For testing a reactive property that becomes loaded when its lazy column loads or is set directly
+  readonly hasBulkData: Property<ParentGroup, boolean> = hasReactiveProperty({ bulkData: {} }, (pg) => {
+    return pg.bulkData.get !== undefined;
+  });
+
+  // For testing `onInvalidate` running during `LazyField.set` after the column is marked loaded
+  readonly bulkDataSummary: AsyncMethod<ParentGroup, [], boolean> = hasReactiveAsyncMethod(
+    { bulkData: {} },
+    (pg) => pg.bulkData.get !== undefined,
+    { onInvalidate: (pg) => pg.transientFields.onBulkDataInvalidate?.() },
+  );
+
   public transientFields = {
     observedBulkData: [] as (Object | undefined)[],
+    onBulkDataInvalidate: undefined as (() => void) | undefined,
     setBulkDataInFlush: undefined as Object | undefined,
     reactions: {
       parentItemsUpdatedAt: 0,

@@ -91,8 +91,8 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   readonly #field: PrimitiveField;
   readonly #reactiveHint: H;
   #loadPromise: any;
-  // Initially undefined, then cached as true/false
-  #isLoaded: boolean | undefined;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  #isLoaded: true | number | undefined;
   #isCached: boolean | "factory-value" = false;
 
   constructor(
@@ -177,7 +177,9 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
       return this.calculate();
     } else if (this.isSet) {
       this.#isCached = true;
-      getEmInternalApi(this.entity.em).cacheManager.register(this);
+      // Pass `this.#field` so if any mutation in this EM dirtied our target id (directly or transitively),
+      // `cacheManager.onAnyLoad()` resets this cache (and downstream caches that read it) once more data loads.
+      getEmInternalApi(this.entity.em).cacheManager.register(this, this.#field);
       return this.fieldValue;
     } else {
       throw new Error(`${this.fieldName} has not been derived yet`);
@@ -205,12 +207,19 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     return this.isSet;
   }
 
-  get isLoaded() {
-    // Skip an expensive isLoaded(subgraph) call if no mutations have happened
-    if (this.#isLoaded !== undefined) return this.#isLoaded;
-    this.#isLoaded = isLoaded(this.entity, this.loadHint);
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
-    return this.#isLoaded;
+  get isLoaded(): boolean {
+    // Cache the answer because `isLoaded(subgraph)` is expensive. `CacheManager` resets `true` when a watched
+    // field changes, and `cacheManager.epoch` lets us re-check `false` after any load or mutation.
+    if (this.#isLoaded === true) return true;
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    if (this.#isLoaded === cacheManager.epoch) return false;
+    if (isLoaded(this.entity, this.loadHint)) {
+      this.#isLoaded = true;
+      cacheManager.register(this);
+      return true;
+    }
+    this.#isLoaded = cacheManager.epoch;
+    return false;
   }
 
   resetCache(): void {

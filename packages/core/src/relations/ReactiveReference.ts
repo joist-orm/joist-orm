@@ -108,7 +108,8 @@ export function hasReactiveReference<
  * - If a WIP mutation happens, we invalidate `.isLoaded`, and if we're *no longer loaded*,
  *   we want to keep returning the stale value (as asserted by the tests), but the next
  *   `load` should load the graph & recalculate the value. `em.populate` doesn't recalculate; it only
- *   loads our stored entity (see `loadStored`).
+ *   loads our stored entity (see `loadStored`). If the caller loads the graph another way, i.e. with
+ *   `author.books.load()`, the next `.get` also recalculates the value.
  */
 export class ReactiveReferenceImpl<
   T extends Entity,
@@ -121,9 +122,8 @@ export class ReactiveReferenceImpl<
 {
   readonly #field: ManyToOneField;
   #state: RRState<U, N>;
-  // #isLoaded doesn't necessary care if we're ref-mode or full-mode, it's just
-  // whether a caller can call `.get` and not have it blow up.
-  #isLoaded: boolean | undefined = undefined;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  #isLoaded: true | number | undefined = undefined;
   #isCached: boolean = false;
   #loadPromise: Promise<U | N> | undefined;
   // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our stored value
@@ -169,7 +169,8 @@ export class ReactiveReferenceImpl<
   async loadStored(opts?: { withDeleted?: boolean }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
     if (!isFieldSet(this.entity, this.fieldName)) return this.recalc(opts);
-    if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
+    // Reuse the already-loaded stored entity even when dirty (`isLoaded` is false while `loadHint` is unloaded).
+    if (this.isLoaded || this.hasStoredValue) return this._doGet(opts?.withDeleted === true);
     return this._loadStoredEntity();
   }
 
@@ -207,10 +208,13 @@ export class ReactiveReferenceImpl<
       .then(() => {
         this.#state = this.#state.enterRecalcMode(this);
         this.#isLoaded = true;
-        getEmInternalApi(this.entity.em).cacheManager.register(this);
-        // Go through `this.get` so that `setField` is called to set our latest value
+        const { cacheManager } = getEmInternalApi(this.entity.em);
+        cacheManager.register(this);
+        // Go through `_doGet` so that `setField` stores our latest value before notifying waiting caches
         this.#isCached = false;
-        return this._doGet(opts?.withDeleted === true);
+        const result = this._doGet(opts?.withDeleted === true);
+        cacheManager.onAnyLoad();
+        return result;
       })
       .finally(() => {
         this.#recalcPromise = undefined;
@@ -218,21 +222,38 @@ export class ReactiveReferenceImpl<
   }
 
   get isLoaded(): boolean {
-    // If we've cached an isLoaded value, just use that, see https://github.com/joist-orm/joist-orm/issues/1166
-    if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    if (this.#isLoaded === true) return true;
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
+    if (this.#isLoaded === cacheManager.epoch) return false;
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
-    const { rm } = getEmInternalApi(this.entity.em);
     if (this.canRecalcSynchronously && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
-      // If we're dirty, only being "full" loaded is good enough to recalc
-      this.#state = this.#state.enterRecalcMode(this);
-      this.#isLoaded = isLoaded(this.entity, this.loadHint);
-      this.#isCached = false;
+      // Only enter recalc ("full") mode once `loadHint` is in memory; otherwise a no-op flush clearing `rm`
+      // would leave us in `"full"` mode with an unloaded `loadHint` and crash `.get`.
+      if (isLoaded(this.entity, this.loadHint)) {
+        this.#state = this.#state.enterRecalcMode(this);
+        this.#isLoaded = true;
+        this.#isCached = false;
+        cacheManager.register(this);
+        return true;
+      }
+      this.#isLoaded = cacheManager.epoch;
+      return false;
     } else {
-      // If we've had `.load` called before, assume we're still loaded
-      this.#isLoaded = this.#state.canReturnValue;
+      // Clean: if `loadHint` is no longer loaded, downgrade from `"full"` mode so `.get` does not crash running `fn`.
+      // If we entered full mode from unloaded without reading `.get`, revert to unloaded instead of storing `undefined`.
+      if (this.#state.kind === "full" && !isLoaded(this.entity, this.loadHint)) {
+        this.#state = this.hasStoredValue
+          ? new RRRefState<U, N>(this, this.#state.doGet())
+          : new RRUnloadedState<U, N>(this);
+      }
+      if (this.#state.canReturnValue) {
+        this.#isLoaded = true;
+        cacheManager.register(this);
+        return true;
+      }
+      this.#isLoaded = cacheManager.epoch;
+      return false;
     }
-    return this.#isLoaded;
   }
 
   /** Whether `.get` can return our stored entity, even if it's stale (see `allowStored` in `isLoaded`). */
@@ -262,11 +283,19 @@ export class ReactiveReferenceImpl<
     return true;
   }
 
-  /** Marks `value` as our loaded, stored value, i.e. so `.get` can return it without recalculating. */
+  /** Records `value` as our loaded entity and notifies `CacheManager` so waiting caches can recalculate. */
   protected markLoaded(value: U | N): void {
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
     this.#state = new RRRefState<U, N>(this, value);
-    this.#isLoaded = true;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    this.#isCached = false;
+    if (this.canRecalcSynchronously && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
+      // Leave `#isLoaded` unchecked when dirty so the next read checks `loadHint` and recalculates once it loads.
+      this.#isLoaded = undefined;
+    } else {
+      this.#isLoaded = true;
+      cacheManager.register(this);
+    }
+    cacheManager.onAnyLoad();
   }
 
   /**
@@ -297,11 +326,12 @@ export class ReactiveReferenceImpl<
       this.#isCached = true;
       getEmInternalApi(this.entity.em).cacheManager.register(this);
     } else if (this.#state.canReturnValue) {
-      // We're either in ref mode, or in full mode but not actually fully loaded,
-      // but in theory those states only get set after `.load()` / `.preload()` / import,
-      // so we should have some stored value, even if it's not fully up-to-date.
+      // We're either in ref mode, or in full mode with an incomplete `loadHint`, so return the stored entity.
       this.#isCached = true;
-      getEmInternalApi(this.entity.em).cacheManager.register(this);
+      getEmInternalApi(this.entity.em).cacheManager.register(
+        this,
+        this.canRecalcSynchronously ? this.#field : undefined,
+      );
     } else {
       const noun = this.entity.isNewEntity ? "derived" : "loaded";
       throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
@@ -344,14 +374,12 @@ export class ReactiveReferenceImpl<
   }
 
   preload(): void {
-    this.#state = new RRRefState<U, N>(this, this.maybeFindEntity());
-    this.#isLoaded = true;
-    this.#isCached = true;
+    this.markLoaded(this.maybeFindEntity() as U | N);
   }
 
   unload(): void {
     this.#state = new RRUnloadedState<U, N>(this);
-    this.#isLoaded = false;
+    this.#isLoaded = undefined;
     this.#isCached = false;
     this.#loadPromise = undefined;
     this.#recalcPromise = undefined;
@@ -427,8 +455,8 @@ export class ReactiveReferenceImpl<
     // if we are going to delete this relation as well, then we don't need to clean it up
     if (this._isCascadeDelete) return;
     setField(this.entity, this.fieldName, undefined);
-    this.#state = new RRRefState<U, N>(this, undefined as N);
-    this.#isLoaded = false;
+    this.#state = new RRUnloadedState<U, N>(this);
+    this.#isLoaded = undefined;
     this.#isCached = false;
     this.#loadPromise = undefined;
     this.#recalcPromise = undefined;
@@ -564,7 +592,7 @@ interface RRState<U extends Entity, N extends never | undefined> {
    * is in memory.
    *
    * This method is synchronous because it does not populate `loadHint`. If `isLoaded` later
-   * finds `loadHint` in memory, `_doGet` recalculates with `fn(...)`. Until `load()` populates
+   * finds `loadHint` in memory, `_doGet` recalculates with `fn(...)`. Until a caller loads
    * `loadHint`, `_doGet` keeps returning the last stored value.
    */
   enterRecalcMode(target: ReactiveReferenceImpl<any, any, any, any>): RRFullState<U, N>;

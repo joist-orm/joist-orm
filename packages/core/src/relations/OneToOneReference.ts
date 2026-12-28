@@ -191,8 +191,13 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   set(other: U, opts: { percolating?: boolean } = {}): void {
     ensureNotDeleted(this.entity, "pending");
     this.#hasBeenSet = true;
+    const wasLoaded = this._isLoaded;
     if (other === this.loaded) {
       this._isLoaded = true;
+      if (!wasLoaded) {
+        // Setting an unloaded reference to `undefined` does not mutate a field, so notify `CacheManager` directly.
+        getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+      }
       return;
     }
     if (this._isLoaded) {
@@ -208,6 +213,10 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     if (other && !opts.percolating) {
       this._getOtherRelation(other).set(this.entity);
     }
+    if (!wasLoaded) {
+      // Setting an unloaded reference to its existing target no-ops on the inverse FK, so notify `CacheManager` directly.
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+    }
   }
 
   get isLoaded(): boolean {
@@ -221,6 +230,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   preload(): void {
     this.loaded = getPreloadedForLoad<U>(this)?.[0];
     this._isLoaded = true;
+    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
   }
 
   import(other: OneToOneReferenceImpl<T, U>, findEntity: (e: U) => U): void {

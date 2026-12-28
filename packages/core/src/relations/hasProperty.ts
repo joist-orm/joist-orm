@@ -81,7 +81,8 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V>
   implements Property<T, V>, Cacheable
 {
-  #loaded = false;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  #loaded: true | number | undefined;
   #isCheckingLoaded = false;
   #loadPromise: Promise<V> | undefined;
   #value: V | typeof notCached = notCached;
@@ -129,13 +130,15 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     // A caller can read `.get` directly before `_markLoaded` registers this property in `CacheManager`.
     // Register it now so `CacheManager` clears `#value` when entity data changes. When `#loaded` is true,
     // `_markLoaded` already registered it.
-    if (!this.#loaded) this.registerCache();
+    if (this.#loaded !== true) this.registerCache();
     this.#value = value;
     return value;
   }
 
   get isLoaded(): boolean {
-    if (this.#loaded) return true;
+    if (this.#loaded === true) return true;
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    if (this.#loaded === cacheManager.epoch) return false;
     if (this.#isCheckingLoaded) {
       throw new RecursiveCycleError({ entity: this.entity, fieldName: this.fieldName }, [this.entity]);
     }
@@ -144,18 +147,20 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
       // A mutation clears `#loaded`, so we check our load hint again. Pass `allowStored` because `loadDependencies`
       // loads only the stored values of derived fields. I.e. `commentParentInfo` loads the stored `numberOfBooks`,
       // but not `books`, and we can still return a value after the author gains a book.
-      const loaded = isLoaded(this.entity, this.loadHint, true);
-      // Only cache `true`. If a caller loads missing dependencies directly, `CacheManager` does not run
-      // and cannot clear a cached `false`.
-      if (loaded) this._markLoaded();
-      return loaded;
+      if (isLoaded(this.entity, this.loadHint, true)) {
+        this._markLoaded();
+        return true;
+      }
+      // Store `cacheManager.epoch` so repeated checks stay O(1) until a load or mutation increments it.
+      this.#loaded = cacheManager.epoch;
+      return false;
     } finally {
       this.#isCheckingLoaded = false;
     }
   }
 
   resetCache(): void {
-    this.#loaded = false;
+    this.#loaded = undefined;
     this.#value = notCached;
   }
 
@@ -164,7 +169,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   }
 
   protected get hasLoadedDependencies(): boolean {
-    return this.#loaded;
+    return this.#loaded === true;
   }
 
   /** Remembers that the property's dependencies are ready. */

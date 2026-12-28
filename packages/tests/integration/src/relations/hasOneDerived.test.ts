@@ -1,3 +1,4 @@
+import { assertLoaded, isLoaded } from "joist-orm";
 import { Author, Book, BookReview, newBook, newBookReview } from "src/entities";
 import { insertAuthor, insertBook, insertBookReview, insertPublisher, update } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
@@ -63,6 +64,23 @@ describe("hasOneDerived", () => {
 
     // And I can re-load the relation to get the new value
     expect(await br1.publisher.load()).toMatchEntity({ name: "p2" });
+  });
+
+  it("reports itself as loaded once we load its dependencies directly", async () => {
+    // Given a book review whose book, author, and publisher aren't loaded
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBookReview({ rating: 5, book_id: 1 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "1");
+    // And we already checked that the derived publisher isn't loaded
+    expect(review.publisher.isLoaded).toBe(false);
+    // When we load the review's book, author, and publisher directly
+    await review.populate({ book: { author: "publisher" } });
+    // Then the derived publisher reports itself as loaded and returns the publisher
+    assertLoaded(review, "publisher");
+    expect(review.publisher.get).toMatchEntity({ name: "p1" });
   });
 
   it("reads a ReactiveReference's stored entity until em.flush recalculates it", async () => {

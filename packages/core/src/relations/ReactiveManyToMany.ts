@@ -63,9 +63,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   // In ref-mode, we use our materialized FK value (which might be undefined)
   // If full-mode, we calculate the FK value from the subgraph
   #loadedMode: "ref" | "full" | undefined = undefined;
-  // #isLoaded doesn't necessary care if we're ref-mode or full-mode, it's just
-  // whether a caller can call `.get` and not have it blow up.
-  #isLoaded: boolean | undefined = undefined;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  #isLoaded: true | number | undefined = undefined;
   // Can we reuse the stored or calculated members in `#loaded`?
   // Joist clears `#isCached` when a reactive dependency changes.
   #isCached: boolean = false;
@@ -113,14 +112,14 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   async loadStored(opts?: { withDeleted?: boolean }): Promise<ReadonlyArray<U>> {
     ensureNotDeleted(this.entity, "pending");
     if (this.entity.isNewEntity) return this.recalc(opts);
-    if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
+    // Reuse already-loaded join rows even when dirty (`isLoaded` is false while `loadHint` is unloaded).
+    if (this.isLoaded || (this.#isJoinTableLoaded && this.hasStoredValue)) {
+      return this._doGet(opts?.withDeleted === true);
+    }
     await (this.#loadPromise ??= this._loadFromJoinTable()
       .then((loaded) => {
-        this.#loadedMode = "ref";
-        this.#isLoaded = true;
         this.#loaded = loaded;
-        this.#views.resetCache();
-        getEmInternalApi(this.entity.em).cacheManager.register(this);
+        this._markLoaded("ref");
       })
       .finally(() => {
         this.#loadPromise = undefined;
@@ -146,11 +145,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       !this.#isJoinTableLoaded || opts?.forceReload ? this._loadFromJoinTable() : undefined,
     ])
       .then(() => {
-        this.#loadedMode = "full";
-        this.#isLoaded = true;
-        this.#isCached = false;
-        this.#views.resetCache();
-        getEmInternalApi(this.entity.em).cacheManager.register(this);
+        this._markLoaded("full");
       })
       .finally(() => {
         this.#recalcPromise = undefined;
@@ -160,22 +155,39 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   get isLoaded(): boolean {
-    if (this.#isLoaded !== undefined) return this.#isLoaded;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    if (this.#isLoaded === true) return true;
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
+    if (this.#isLoaded === cacheManager.epoch) return false;
     // If a WIP mutation has marked our field as potentially dirty, we need to be "full" loaded
-    const maybeDirty = getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    const maybeDirty = rm.isMaybePendingRecalc(this.entity, this.fieldName);
     if (maybeDirty) {
       // ReactiveReferences can mark themselves isLoaded when merely their
       // loadHint is loaded, but for ReactiveManyToMany we need to also have
-      // our old join rows loaded, to tell who needs to be removed
-      this.#loadedMode = "full";
-      this.#isLoaded = this.#isJoinTableLoaded && isLoaded(this.entity, this.loadHint);
-      this.#isCached = false;
+      // our old join rows loaded, to tell who needs to be removed.
+      // Only switch to `"full"` mode once both are loaded so a no-op flush doesn't leave us in `"full"` mode.
+      if (this.#isJoinTableLoaded && isLoaded(this.entity, this.loadHint)) {
+        this.#loadedMode = "full";
+        this.#isLoaded = true;
+        this.#isCached = false;
+        cacheManager.register(this);
+        return true;
+      }
+      this.#isLoaded = cacheManager.epoch;
+      return false;
     } else {
-      // If we've had `.load` called before, assume we're still loaded
-      this.#isLoaded = !!this.#loadedMode;
+      // Clean: if `loadHint` is no longer loaded, downgrade from `"full"` mode so `.get` does not crash running `fn`.
+      // If we entered full mode without loading stored members, revert to unloaded.
+      if (this.#loadedMode === "full" && !isLoaded(this.entity, this.loadHint)) {
+        this.#loadedMode = this.hasStoredValue ? "ref" : undefined;
+      }
+      if (this.#loadedMode) {
+        this.#isLoaded = true;
+        cacheManager.register(this);
+        return true;
+      }
+      this.#isLoaded = cacheManager.epoch;
+      return false;
     }
-    return this.#isLoaded;
   }
 
   /** Whether `.get` can return our stored members, even if they're stale (see `allowStored` in `isLoaded`). */
@@ -200,9 +212,6 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#isCached) this._calculate();
-    // TODO #2239: Should `.get` throw when the hint is incomplete and we have no prior result?
-    // I.e. if we add an existing book to a new author without loading its reviews, `bestReviews.get`
-    // returns `[]` even if the book has a five-star review.
     return this.#views.read(this.entity, this.#loaded ?? [], withDeleted);
   }
 
@@ -213,8 +222,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    */
   private _calculate(): void {
     const { fn } = this;
+    let recalculated = false;
     // Checking isLoaded also sets the mode when a mutation invalidates the hint.
     if (this.isLoaded && this.#loadedMode === "full") {
+      recalculated = true;
       const members = fn(this.entity as any) as unknown as U[];
       // Use one set to check membership here and compare it with the join rows below.
       // Scanning the array for each deleted member would make a bulk deletion quadratic.
@@ -247,7 +258,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
     // In ref mode or with only part of the hint loaded, keep the last materialized members.
     this.#isCached = true;
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
+    getEmInternalApi(this.entity.em).cacheManager.register(this, recalculated ? undefined : this.#field);
   }
 
   get getWithDeleted(): U[] {
@@ -292,8 +303,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const existing = jr.getOthers(this.columnName, this.entity) as U[];
     for (const entity of existing) jr.addRemove(this, this.entity, entity);
     this.#loaded = [];
+    this.#loadedMode = undefined;
     this.resetCache();
-    this.#isLoaded = false;
   }
 
   // Properties needed for JoinRows/ManyToManyCollection compatibility
@@ -350,12 +361,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const preloaded = api.getPreloadedRelation<U>(this.entity, this.fieldName);
     if (preloaded) {
       this.#loaded = preloaded;
-      this.#loadedMode = "ref";
       this.#isJoinTableLoaded = true;
-      this.#isLoaded = true;
-      this.#isCached = false;
-      this.#views.resetCache();
-      api.cacheManager.register(this);
+      this._markLoaded("ref");
     }
   }
 
@@ -378,6 +385,24 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.#field.fieldName);
+  }
+
+  /** Records loaded membership for `mode` and notifies `CacheManager` so dependent caches can recalculate. */
+  private _markLoaded(mode: "ref" | "full"): void {
+    const { cacheManager, rm } = getEmInternalApi(this.entity.em);
+    this.#loadedMode = mode;
+    this.#isCached = false;
+    this.#views.resetCache();
+    if (mode === "ref" && rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
+      // Leave `#isLoaded` unchecked when dirty so the next read checks `loadHint` and recalculates once it loads.
+      this.#isLoaded = undefined;
+    } else {
+      this.#isLoaded = true;
+      cacheManager.register(this);
+    }
+    // Recalculate and sync `JoinRows` before notifying waiting caches so `onInvalidate` sees the new members.
+    if (mode === "full") this._calculate();
+    cacheManager.onAnyLoad();
   }
 
   /** Loads the previous membership so recalculation and deletion can remove its join rows. */

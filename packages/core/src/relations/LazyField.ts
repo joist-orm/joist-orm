@@ -65,6 +65,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
       .load(entity)
       .then(() => {
         this.#loaded = true;
+        getEmInternalApi(entity.em).cacheManager.onAnyLoad();
       }));
     // Share hydration, but authorize the returned value in each caller's context.
     return loading.then(() => this._value);
@@ -87,17 +88,19 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
       // `set(undefined)` a silent no-op, and a later `set(undefined)` falsely revert to clean.
       const { data } = getInstanceData(this.entity);
       data[this.#fieldName] = notLoadedValue;
+      // Mark loaded before `setField` so `onInvalidate` callbacks see `isLoaded === true` instead of caching `false`.
+      this.#loaded = true;
       try {
         setField(this.entity, this.#fieldName, value);
       } catch (e) {
-        // Don't leak the marker as a readable value, i.e. if setting on a deleted entity throws
+        // Don't leak the marker or loaded state, i.e. if setting on a deleted entity throws
+        this.#loaded = false;
         delete data[this.#fieldName];
         throw e;
       }
       // Ask `em.flush` to load the db value before reacting, in case the set didn't really change it
       getEmInternalApi(this.entity.em).pendingLazyFields.add(this);
     }
-    this.#loaded = true;
   }
 
   get isLoaded(): boolean {
@@ -120,6 +123,7 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
 
     this.#loaded = true;
     this.#loadPromise = undefined;
+    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
   }
 
   /**

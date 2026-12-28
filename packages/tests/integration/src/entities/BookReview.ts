@@ -24,6 +24,8 @@ export class BookReview extends BookReviewCodegen {
   transientFields = {
     numberOfIsPublicCalcs: 0,
     numberOfIsPublic2Calcs: 0,
+    // For testing `onInvalidate` callbacks on a chained ReactiveField
+    onIsTestChainInvalidate: undefined as (() => void) | undefined,
   };
 
   // This is kind of silly domain wise, but used as an example of hasOneDerived with a load hint. We don't
@@ -60,8 +62,8 @@ export class BookReview extends BookReviewCodegen {
   });
 
   // Used to test dependent reactivity
-  readonly isTestChain: ReactiveField<BookReview, boolean> = hasReactiveField("isTest", (review) => {
-    return review.isTest.get;
+  readonly isTestChain: ReactiveField<BookReview, boolean> = hasReactiveField("isTest", (review) => review.isTest.get, {
+    onInvalidate: (review) => review.transientFields.onIsTestChainInvalidate?.(),
   });
 
   // Used to test reactivity to hasReactiveProperty results changing.

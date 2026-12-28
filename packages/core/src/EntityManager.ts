@@ -2275,6 +2275,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // A validate-only dry run stops here, before any RQF loops/etc.
       if (dryRun === "validate") return [...allFlushedEntities];
 
+      // Tracks ORM-managed fields updated during flush without calling `setField` (currently driver-assigned `id`s).
+      // Stays `undefined` on a no-op flush; becomes a (possibly empty) `Set` once the write block runs so `onFlush`
+      // also resets any-write caches that depend on `isNewEntity` flipping in `resetAfterFlushed()`.
+      let ormManagedChangedFields: Set<Field> | undefined;
       if (
         Object.keys(entityTodos).length > 0 ||
         Object.keys(joinRowTodos).length > 0 ||
@@ -2386,13 +2390,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
         // Update the `InstanceData` to reflect the new state
         // Collect `id` fields for newly saved entities so caches watching `id` reset without `setField`
-        const changedFields = new Set<Field>();
+        ormManagedChangedFields = new Set<Field>();
         for (const e of allFlushedEntities) {
           const instanceData = getInstanceData(e);
           if (e.isNewEntity && !e.isDeletedEntity) {
             this.#identityMap.registerDbId(e);
             // The driver might have just assigned this entity's id
-            changedFields.add(instanceData.metadata.allFields["id"]);
+            ormManagedChangedFields.add(instanceData.metadata.allFields["id"]);
           }
           instanceData.resetAfterFlushed();
           // Our own completed deletions have no remaining row version to protect.
@@ -2422,10 +2426,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         this.#dataloaders = {};
         this.#batchLoaders = {};
         this.#preloadedRelations = new Map();
-
-        // Wait until we've updated everything above so `onInvalidate` callbacks see the flushed state
-        // (i.e. `em.getEntity` finds newly saved entities, and `isNewEntity` is `false`).
-        this.#cacheManager.invalidateFields(changedFields);
       }
 
       // Fixup the `deleted` field on entities that were created then immediately deleted
@@ -2435,7 +2435,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
       this.#merging?.clear();
 
+      // Clear reactivity before invalidating caches so `onInvalidate` callbacks see `isMaybePendingRecalc === false`.
       this.#rm.clear();
+      // Drop stale-read tracking, increment `epoch` (so `ReactiveReference`/`ReactiveManyToMany` with stored values
+      // report `isLoaded === true` even on a no-op flush), and invalidate any ORM-managed fields updated during flush.
+      this.#cacheManager.onFlush(ormManagedChangedFields);
       return [...allFlushedEntities].sort((a, b) => getInstanceData(a).entityIndex - getInstanceData(b).entityIndex);
     } catch (e) {
       // A failed flush may have already run reactions, hooks, or SQL, so we don't try to resume from it
@@ -2666,6 +2670,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // Look up each row's entity in the root type's map by `DbId` (see `IdentityMap.ofType`).
     const loaded = this.#identityMap.ofType(maybeBaseMeta);
     const expectedIdType = maybeBaseMeta.idDbType === "int" ? "number" : "string";
+    let hasNewEntity = false;
     let refreshedMetas: Set<EntityMetadata> | undefined;
     for (let i = 0; i < count; i++) {
       const rawId = rowData.get(i, "id");
@@ -2692,6 +2697,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // until a caller reads `id`.
         loaded.set(dbId, entity as any);
         this.#doRegister(entity as any, meta);
+        hasNewEntity = true;
       } else if (overwriteExisting) {
         // Usually if the entity already exists, we don't write over it, but in this case we assume that
         // `EntityManager.refresh` is telling us to explicitly load the latest data.
@@ -2732,6 +2738,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // `maybeBaseMeta` so Joist also clears caches that watch subtype fields or subtype reactables.
     if (refreshedMetas) {
       this.#cacheManager.invalidateEntities(refreshedMetas);
+    }
+    // Adding an entity makes many-to-one references to it loaded before a caller calls `load()`.
+    // I.e. once a1 is in memory, `b1.author.isLoaded` is true, so `b1.search` can recalculate.
+    // Refreshed rows already invalidated their cache targets and incremented `epoch` via `invalidateEntities` above.
+    if (hasNewEntity) {
+      this.#cacheManager.onAnyLoad();
     }
 
     return entities;

@@ -1,4 +1,4 @@
-import { getInstanceData } from "joist-orm";
+import { assertLoaded, getInstanceData, isLoaded } from "joist-orm";
 import { ParentGroup } from "src/entities";
 import { insertParentGroup } from "src/entities/inserts";
 import { newEntityManager, queries, resetQueryCount } from "src/testEm";
@@ -379,5 +379,40 @@ describe("LazyField", () => {
     resetQueryCount();
     expect(await pg.bulkData.load()).toEqual({ key: "after" });
     expect(queries).toEqual([]);
+  });
+
+  it("marks a dependent property loaded after a caller loads the column directly", async () => {
+    // Given a ParentGroup whose bulk data isn't loaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "value" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And we already checked that the property watching bulkData isn't loaded
+    expect(isLoaded(pg, "hasBulkData")).toBe(false);
+    // When we load bulkData directly
+    await pg.bulkData.load();
+    // Then the property reports itself as loaded and sees the bulk data
+    assertLoaded(pg, "hasBulkData");
+    expect(pg.hasBulkData.get).toBe(true);
+  });
+
+  it("marks itself loaded before firing onInvalidate during set", async () => {
+    // Given two ParentGroups, one with bulkData loaded and one unloaded
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "one" } });
+    await insertParentGroup({ name: "pg2", bulk_data: { key: "two" } });
+    const em = newEntityManager();
+    const pg1 = await em.load(ParentGroup, "parentGroup:1", "bulkDataSummary");
+    const pg2 = await em.load(ParentGroup, "parentGroup:2");
+    // And pg1's onInvalidate checks whether pg2's hasBulkData is loaded
+    let observedInCallback: boolean | undefined;
+    expect(pg1.bulkDataSummary.call()).toBe(true);
+    pg1.transientFields.onBulkDataInvalidate = () => {
+      observedInCallback = pg2.hasBulkData.isLoaded;
+    };
+    // When we set pg2's unloaded bulkData directly
+    pg2.bulkData.set({ key: "updated" });
+    // Then pg2's dependent property was already loaded inside onInvalidate and remains loaded afterward
+    expect(observedInCallback).toBe(true);
+    assertLoaded(pg2, "hasBulkData");
+    expect(pg2.hasBulkData.get).toBe(true);
   });
 });

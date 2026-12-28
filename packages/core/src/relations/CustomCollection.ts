@@ -60,7 +60,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   private loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
-  #isLoaded = false;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  #isLoaded: true | number | undefined;
   #get: readonly U[] | undefined;
   #getWithDeleted: readonly U[] | undefined;
   #loadHint: LoadHint<T> | undefined;
@@ -81,17 +82,20 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get isLoaded(): boolean {
-    if (this.#isLoaded) return true;
-    // Only cache true. Loading books and their reviews can make author.reviews available
-    // without anyone loading author.reviews directly or changing a field.
-    if (!this.opts.isLoaded(this.entity)) return false;
-    getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+    if (this.#isLoaded === true) return true;
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    if (this.#isLoaded === cacheManager.epoch) return false;
+    if (!this.opts.isLoaded(this.entity)) {
+      this.#isLoaded = cacheManager.epoch;
+      return false;
+    }
+    cacheManager.registerAnyWrite(this);
     this.#isLoaded = true;
     return true;
   }
 
   resetCache(): void {
-    this.#isLoaded = false;
+    this.#isLoaded = undefined;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -111,14 +115,17 @@ export class CustomCollection<T extends Entity, U extends Entity>
       await (this.loadPromise ??= this.opts
         .load(this.entity, opts)
         .then(() => {
+          const { cacheManager } = getEmInternalApi(this.entity.em);
           // Other custom collections can read this one, even when its data comes from outside Joist.
           // Skip the reset when this collection was neither loaded nor set, because other caches
           // could not have read it yet. Reactive caches stay intact (see `_resetAfterMutation`).
           if (opts.forceReload && (wasLoaded || this.#hasBeenSet)) {
-            getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
+            cacheManager.invalidateAnyWrite();
           }
           this.resetCache();
           this.#isLoaded = true;
+          cacheManager.onAnyLoad();
+          cacheManager.registerAnyWrite(this);
         })
         .finally(() => {
           this.loadPromise = undefined;

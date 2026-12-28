@@ -59,7 +59,8 @@ export function populateBatchLoader(
       if (preloader && layerMeta) {
         const preloadThisLayer = Object.entries(layerNode.hints).some(([key, hint]) => {
           for (const entity of hint.entities) {
-            if ((entity as any)[key]?.isLoaded === false && !(entity as any)[key]?.isPreloaded) return true;
+            const rel = (entity as any)[key];
+            if (rel?.isLoaded === false && rel.hasStoredValue !== true && !rel.isPreloaded) return true;
           }
           return false;
         });

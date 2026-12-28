@@ -6,19 +6,22 @@ import {
   insertBookReview,
   insertBookToTag,
   insertComment,
+  insertImage,
   insertPublisher,
   insertSmallPublisherGroup,
   insertTag,
   select,
   update,
 } from "src/entities/inserts";
-import { knex, newEntityManager } from "src/testEm";
+import { knex, newEntityManager, queries, resetQueryCount } from "src/testEm";
 
 import {
   Author,
   Book,
   BookRange,
   BookReview,
+  Comment,
+  Image,
   Publisher,
   Tag,
   newAuthor,
@@ -412,6 +415,369 @@ describe("ReactiveField", () => {
     c.text = "p2";
     // Then it does fail
     await expect(em.flush()).rejects.toThrow("Publisher name cannot equal the comment text");
+  });
+
+  describe("after we read a stale value", () => {
+    it("recalculates once we load the missing collection", async () => {
+      // Given an author with a stored number of books, whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // And the author gains a second book
+      newBook(em, { author });
+      // And we read the stored number, because we can't count the books until they load
+      expect(author.numberOfBooks.get).toBe(1);
+      // When we load the author's books
+      await author.books.load();
+      // Then we count both books
+      expect(author.numberOfBooks.get).toBe(2);
+    });
+
+    it("recalculates once we load the missing reference", async () => {
+      // Given a book with a stored search value, whose author isn't loaded
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ author_id: 1, title: "b1" });
+      await update("books", { id: 1, search: "stored" });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "reviews");
+      // And we change the title
+      book.title = "b2";
+      // And we read the stored search value, because we can't recalculate it without the author
+      expect(book.search.get).toBe("stored");
+      // When we load the book's author
+      await book.author.load();
+      // Then the search value has the new title (and `-Infinity`, because the book has no reviews)
+      expect(book.search.get).toBe("a1 b2 -Infinity");
+    });
+
+    it("recalculates once we load a polymorphic reference, even if its target is already in memory", async () => {
+      // Given a comment with a stored parentTags value, whose parent isn't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertTag({ name: "t1" });
+      await insertAuthorToTag({ author_id: 1, tag_id: 1 });
+      await insertComment({ text: "c1", parent_author_id: 1, parent_tags: "stored" });
+      const em = newEntityManager();
+      const comment = await em.load(Comment, "comment:1");
+      // And we load the parent author separately and rename the author's tag
+      const author = await em.load(Author, "a:1", ["tags", "books"]);
+      author.tags.get[0].name = "t2";
+      // And we read the stored parentTags value while the comment's parent isn't loaded
+      expect(comment.parentTags.get).toBe("stored");
+      // When we load the comment's parent, which is already in memory, so Joist doesn't run a query
+      await comment.parent.load();
+      // Then the comment has the tag's new name
+      expect(comment.parentTags.get).toBe("books=0-t2");
+    });
+
+    it("recalculates a dependent property once we load the missing data", async () => {
+      // Given a property that reads the author's stored number of books
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "commentParentInfo");
+      // And we read the property after the author gains a second book
+      newBook(em, { author });
+      expect(author.commentParentInfo.get).toBe("books=1");
+      // When we load the author's books
+      await author.books.load();
+      // Then the property reads the new number
+      expect(author.commentParentInfo.get).toBe("books=2");
+    });
+
+    it("recalculates when we read an unloaded polymorphic reference whose target is in memory", async () => {
+      // Given a comment with a stored parentTags value, whose parent isn't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertTag({ name: "t1" });
+      await insertAuthorToTag({ author_id: 1, tag_id: 1 });
+      await insertComment({ text: "c1", parent_author_id: 1, parent_tags: "stored" });
+      const em = newEntityManager();
+      const comment = await em.load(Comment, "comment:1");
+      // And we load the parent author separately and rename the author's tag
+      const author = await em.load(Author, "a:1", ["tags", "books"]);
+      author.tags.get[0].name = "t2";
+      // And we read the stored parentTags value while the comment's parent isn't loaded
+      expect(comment.parentTags.get).toBe("stored");
+      // When we get the comment's parent without loading it, so Joist finds the author in memory
+      expect((comment.parent as any).get).toMatchEntity(author);
+      // Then the comment has the tag's new name
+      expect(comment.parentTags.get).toBe("books=0-t2");
+    });
+
+    it("recalculates once em.populate loads a ReactiveReference whose target is already in memory", async () => {
+      // Given a publisher with a stored list of favorite titles
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await update("authors", { id: 1, favorite_book_id: 1 });
+      await update("publishers", { id: 1, titles_of_favorite_books: "stored" });
+      const em = newEntityManager();
+      const publisher = await em.load(Publisher, "p:1", "authors");
+      // And we rename the author's favorite book
+      const book = await em.load(Book, "b:1");
+      book.title = "b2";
+      // And we read the stored titles, because the author's favorite book isn't loaded
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("stored");
+      // When we populate the favorite book
+      await em.populate(publisher.authors.get[0], "favoriteBook");
+      // Then the publisher has the new title
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("b2");
+    });
+
+    it("recalculates even if onInvalidate reads the field while its data is loading", async () => {
+      // Given an author with a stored number of books, whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // And we read the stored number after the author gains a second book
+      newBook(em, { author });
+      expect(author.numberOfBooks.get).toBe(1);
+      // And onInvalidate reads the number again
+      author.transientFields.onNumberOfBooksInvalidate = () => {
+        author.numberOfBooks.get;
+      };
+      // When we load the author's books
+      await author.books.load();
+      // Then we count both books
+      expect(author.numberOfBooks.get).toBe(2);
+    });
+
+    it("still recalculates other fields after another field's onInvalidate throws", async () => {
+      // Given two authors with a stored number of books, whose books aren't loaded
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+      await insertBook({ author_id: 2, title: "b1" });
+      const em = newEntityManager();
+      const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+      // And we read the stored numbers after a2 gains a second book
+      newBook(em, { author: a2 });
+      expect(a1.numberOfBooks.get).toBe(1);
+      expect(a2.numberOfBooks.get).toBe(1);
+      // And a1's onInvalidate throws
+      a1.transientFields.onNumberOfBooksInvalidate = () => {
+        throw new Error("Failed to clear a1's number");
+      };
+      // When we load a2's books
+      await expect(a2.books.load()).rejects.toThrow("Failed to clear a1's number");
+      // Then we still count both of a2's books
+      await a2.books.load();
+      expect(a2.numberOfBooks.get).toBe(2);
+    });
+
+    it("recalculates once we load the missing data for an upstream reactive field", async () => {
+      // Given an author with a stored public review count, and a review whose comment isn't loaded
+      await insertAuthor({ first_name: "a1", age: 30, graduated: new Date() });
+      await update("authors", { id: 1, numberOfPublicReviews2: 0 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await insertBookReview({ book_id: 1, rating: 0, is_public: true, is_test: false });
+      await insertComment({ parent_book_review_id: 1, text: "great book" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", { books: "reviews" });
+      const review = author.books.get[0].reviews.get[0];
+      // And we raise the review's rating, so the author's count is stale while the review's own fields stay clean
+      review.rating = 5;
+      // And we read the stored count, which checks the review's unloaded reactive fields
+      expect(author.numberOfPublicReviews2.get).toBe(0);
+      // When we load the review's missing comment
+      await review.comment.load();
+      // Then the author counts the public review
+      expect(author.numberOfPublicReviews2.get).toBe(1);
+    });
+
+    it("recalculates a dependent field even if onInvalidate reads it while a ReactiveReference loads", async () => {
+      // Given a publisher with a stored list of favorite titles, whose author's favorite book isn't loaded
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await update("authors", { id: 1, favorite_book_id: 1 });
+      await update("publishers", { id: 1, titles_of_favorite_books: "stored" });
+      const em = newEntityManager();
+      const publisher = await em.load(Publisher, "p:1", "authors");
+      const a2 = await em.load(Author, "a:2");
+      const book = await em.load(Book, "b:1");
+      // And we rename the book and rename a2, so a2's numberOfBooks is stale while a1's favoriteBook stays clean
+      book.title = "b2";
+      a2.firstName = "a2-renamed";
+      // And we read both stored fields, and a2's onInvalidate reads the publisher's titles
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("stored");
+      expect(a2.numberOfBooks.get).toBe(1);
+      a2.transientFields.onNumberOfBooksInvalidate = () => {
+        publisher.titlesOfFavoriteBooks.get;
+      };
+      // When we populate the author's favorite book, whose target is already in memory
+      await em.populate(publisher.authors.get[0], "favoriteBook");
+      // Then the publisher recalculates with the book's new title
+      expect(publisher.titlesOfFavoriteBooks.get).toBe("b2");
+    });
+
+    it("recalculates a multi-hop derived chain once we load the missing data", async () => {
+      // Given a review whose chained isTestChain field watches isTest, which watches the review's unloaded o2o comment
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ author_id: 1, title: "b1" });
+      await insertBookReview({ book_id: 1, rating: 5, is_test: false });
+      await update("book_reviews", { id: 1, is_test_chain: false });
+      await insertComment({ parent_book_review_id: 1, text: "normal" });
+      const em = newEntityManager();
+      const review = await em.load(BookReview, "br:1");
+      // Loading the comment separately leaves `review.comment` unloaded because it's a one-to-one (FK is on comments)
+      const comment = await em.load(Comment, "comment:1");
+      // And we update the comment so isTest (and transitively isTestChain) becomes stale
+      comment.text = "Test";
+      // And we read the stored chained value without reading isTest directly
+      expect(review.isTestChain.get).toBe(false);
+      // When we load the review's o2o comment
+      await review.comment.load();
+      // Then the chained field recalculates to true
+      expect(review.isTestChain.get).toBe(true);
+    });
+
+    it("does not fire onInvalidate a second time on an unrelated load after a mutation already reset the field", async () => {
+      // Given an author with a stored book count whose books aren't loaded, and an unrelated tag in the database
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // And we read the stale count after adding a book
+      newBook(em, { author });
+      expect(author.numberOfBooks.get).toBe(1);
+      // And we count onInvalidate calls
+      let invalidations = 0;
+      author.transientFields.onNumberOfBooksInvalidate = () => {
+        invalidations++;
+      };
+      // And a second mutation already resets the cached stale read
+      author.firstName = "a1-renamed";
+      expect(invalidations).toBe(1);
+      // When we load an unrelated entity
+      await em.load(Tag, "t:1");
+      // Then onInvalidate does not fire again
+      expect(invalidations).toBe(1);
+    });
+
+    it("resorts a downstream collection before firing onInvalidate on a stale field", async () => {
+      // Given a publisher whose authors collection is ordered by numberOfBooks ASC
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ id: 1, first_name: "a1", publisher_id: 1, number_of_books: 1 });
+      await insertAuthor({ id: 2, first_name: "a2", publisher_id: 1, number_of_books: 2 });
+      await insertBook({ author_id: 1, title: "b1" });
+      const em = newEntityManager();
+      const publisher = await em.load(Publisher, "p:1", "authors");
+      const [a1, a2] = publisher.authors.get;
+      // And a1 gains two more books while a1.books is unloaded, then we read the sorted authors
+      newBook(em, { author: a1 });
+      newBook(em, { author: a1 });
+      expect(publisher.authors.get).toMatchEntity([a1, a2]);
+      // And a1's onInvalidate reads the publisher's sorted authors
+      let observedAuthors: Author[] | undefined;
+      a1.transientFields.onNumberOfBooksInvalidate = () => {
+        observedAuthors = [...publisher.authors.get];
+      };
+      // When we load a1's books
+      await a1.books.load();
+      // Then onInvalidate saw the re-sorted authors with a1 now after a2
+      expect(observedAuthors).toMatchEntity([a2, a1]);
+    });
+
+    it("does not fire onInvalidate on a false-positive stale read during or after flush", async () => {
+      // Given two authors with stored book counts, plus an unrelated tag in the database
+      await insertAuthor({ id: 1, first_name: "a1", number_of_books: 1 });
+      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+      // And a2's firstName changes and reverts, making a1.numberOfBooks a false-positive stale read
+      a2.firstName = "a2-temp";
+      a2.firstName = "a2";
+      expect(a1.numberOfBooks.get).toBe(1);
+      // And we count onInvalidate calls on a1
+      let invalidations = 0;
+      a1.transientFields.onNumberOfBooksInvalidate = () => {
+        invalidations++;
+      };
+      // When we flush with no database work and then load an unrelated tag
+      await em.flush();
+      await em.load(Tag, "t:1");
+      // Then a1's onInvalidate never fired
+      expect(invalidations).toBe(0);
+    });
+
+    it("fires onInvalidate once when both an upstream and downstream derived field are read stale", async () => {
+      // Given a review whose isTestChain field watches isTest, which watches the review's unloaded o2o comment
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ author_id: 1, title: "b1" });
+      await insertBookReview({ book_id: 1, rating: 5, is_test: false });
+      await update("book_reviews", { id: 1, is_test_chain: false });
+      await insertComment({ parent_book_review_id: 1, text: "normal" });
+      const em = newEntityManager();
+      const review = await em.load(BookReview, "br:1");
+      // Loading the comment separately leaves `review.comment` unloaded because it's a one-to-one (FK is on comments)
+      const comment = await em.load(Comment, "comment:1");
+      // And we mutate the comment and read both the upstream and downstream stale fields
+      comment.text = "Test";
+      expect(review.isTest.get).toBe(false);
+      expect(review.isTestChain.get).toBe(false);
+      // And we count onInvalidate calls on the downstream field
+      let invalidations = 0;
+      review.transientFields.onIsTestChainInvalidate = () => {
+        invalidations++;
+      };
+      // When we load the review's o2o comment
+      await review.comment.load();
+      // Then the downstream field invalidated once and recalculates to true
+      expect(invalidations).toBe(1);
+      expect(review.isTestChain.get).toBe(true);
+    });
+
+    it("does not query when calling load() on a field that is only transitively dirty", async () => {
+      // Given an author with a stored public review count whose books aren't loaded, and a review's comment
+      await insertAuthor({ first_name: "a1", age: 30, graduated: new Date() });
+      await update("authors", { id: 1, numberOfPublicReviews2: 1 });
+      await insertBook({ author_id: 1, title: "b1" });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true, is_test: false });
+      await insertComment({ parent_book_review_id: 1, text: "ok" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      const comment = await em.load(Comment, "comment:1");
+      // And we update the comment, dirtying review.isTest directly and author.numberOfPublicReviews2 transitively
+      comment.text = "Test";
+      // When we call load() on the transitively dirty reactive field
+      resetQueryCount();
+      expect(await author.numberOfPublicReviews2.load()).toBe(1);
+      // Then Joist returns the stored value without loading books or reviews
+      expect(queries).toEqual([]);
+    });
+  });
+
+  it("reports itself as loaded once we load its dependencies directly", async () => {
+    // Given an author whose books aren't loaded
+    await insertAuthor({ first_name: "a1", number_of_books: 1 });
+    await insertBook({ author_id: 1, title: "b1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And we already checked that the book count isn't loaded
+    expect(author.numberOfBooks.isLoaded).toBe(false);
+    // When we load the author's books directly
+    await author.books.load();
+    // Then the book count reports itself as loaded
+    expect(author.numberOfBooks.isLoaded).toBe(true);
+  });
+
+  it("reports itself as loaded once we set an unloaded one-to-one reference to its existing target", async () => {
+    // Given an author and their existing image loaded separately, so the author's image reference isn't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertImage({ type_id: 2, author_id: 1, file_name: "f1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    const image = await em.load(Image, "i:1");
+    // And we already checked that the derived image file name isn't loaded
+    expect(author.imageFileName.isLoaded).toBe(false);
+    // When we assign the existing image back onto the unloaded one-to-one reference
+    author.image.set(image);
+    // Then the derived image file name reports itself as loaded
+    expect(author.imageFileName.isLoaded).toBe(true);
+    expect(author.imageFileName.get).toBe("f1");
   });
 
   describe("dirty tracking", () => {

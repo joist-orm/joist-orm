@@ -26,7 +26,8 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
   implements AsyncMethod<T, A, V>, ReactiveCacheable
 {
   [AsyncMethodM]: undefined;
-  private loaded: boolean | undefined;
+  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  private loaded: true | number | undefined;
   private loadPromise: Promise<unknown> | undefined;
 
   constructor(
@@ -81,17 +82,22 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
   }
 
   get isLoaded(): boolean {
-    if (this.loaded === undefined) {
-      this.loaded = isLoaded(this.entity, this.loadHint, true);
-      getEmInternalApi(this.entity.em).cacheManager.register(this);
+    if (this.loaded === true) return true;
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    if (this.loaded === cacheManager.epoch) return false;
+    if (isLoaded(this.entity, this.loadHint, true)) {
+      this.loaded = true;
+      cacheManager.register(this);
+      return true;
     }
-    return this.loaded;
+    this.loaded = cacheManager.epoch;
+    return false;
   }
 
   /** Clears application state synchronously, before the next calculation or flush. */
   resetCache(): void {
-    // Reloading a dependency can already have notified the application before the method's `finally` runs.
-    if (this.loaded === undefined) return;
+    // Skip notifying when this method isn't loaded (e.g. reloading a dependency already reset it before `finally` ran).
+    if (this.loaded !== true) return;
     this.loaded = undefined;
     this.onInvalidate?.(this.entity);
   }

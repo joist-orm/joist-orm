@@ -126,7 +126,10 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   preload(): void {
     const preloaded = getPreloadedForLoad<U>(this);
-    if (preloaded) this.#state = this.#state.applyLoad(preloaded);
+    if (preloaded) {
+      this.#state = this.#state.applyLoad(preloaded);
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+    }
   }
 
   /** Copy another em's `source` collection into our state. */

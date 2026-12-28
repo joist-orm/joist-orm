@@ -112,12 +112,12 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     const current = this.current();
     // Resolve the id to an entity
     if (!this._isLoaded || opts.forceReload) {
-      this.loaded =
+      this._markLoaded(
         isEntity(current) || current === undefined
           ? (current as U | undefined)
-          : ((await getEmInternalApi(this.entity.em).load(getConstructorFromTaggedId(current), current)) as U);
+          : ((await getEmInternalApi(this.entity.em).load(getConstructorFromTaggedId(current), current)) as U),
+      );
     }
-    this._isLoaded = true;
     return this._filterDeleted(this.loaded!, opts);
   }
 
@@ -151,8 +151,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   }
 
   preload(): void {
-    this.loaded = this.maybeFindEntity();
-    this._isLoaded = true;
+    this._markLoaded(this.maybeFindEntity());
   }
 
   unload(): void {
@@ -165,6 +164,14 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this._isLoaded = true;
   }
 
+  /** Marks `value` as our loaded entity, and lets the fields that were missing it recalculate. */
+  private _markLoaded(value: U | undefined): void {
+    this.loaded = value;
+    this._isLoaded = true;
+    // Hydrating a new entity calls `cacheManager.onAnyLoad()`, but we also get here when the target is already in memory or `undefined`.
+    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+  }
+
   private _doGet(opts?: { withDeleted?: boolean }): U | N {
     ensureNotDeleted(this.entity, "pending");
     // This should only be callable in the type system if we've already resolved this to an instance,
@@ -174,8 +181,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
       if (existing === undefined) {
         throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
       }
-      this.loaded = existing;
-      this._isLoaded = true;
+      this._markLoaded(existing);
     }
 
     return this._filterDeleted(this.loaded!, opts);

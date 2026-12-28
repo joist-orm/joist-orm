@@ -101,8 +101,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const { rm } = getEmInternalApi(this.entity.em);
     // Check this first, b/c an `em.populate` after the mutation might have loaded our join rows,
     // and then `loadStored` would see `isLoaded` and return them
-    const needsRecalc = rm.isMaybePendingRecalc(this.entity, this.fieldName);
-    return opts?.forceReload || needsRecalc ? this.recalc(opts) : this.loadStored(opts);
+    const needsAsyncRecalc = rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    return opts?.forceReload || needsAsyncRecalc ? this.recalc(opts) : this.loadStored(opts);
   }
 
   /**
@@ -134,7 +134,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     ensureNotDeleted(this.entity, "pending");
     // If join rows are loaded and `loadHint` already has fresh values, skip `populate`.
     // Force a recalc unless we're already in full mode, so `_doGet` doesn't reuse cached ref-mode members.
-    if (!opts?.forceReload && this.#isHintLoaded()) {
+    if (!opts?.forceReload && this._isHintLoaded()) {
       return this._doGet(opts?.withDeleted === true, this.#loadedMode !== "full");
     }
     const { em } = this.entity;
@@ -158,19 +158,19 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    * entity's members from `loadHint`.
    */
   get isLoaded(): boolean {
-    return this.#loaded !== undefined || this.#isHintLoaded();
+    return this.#loaded !== undefined || this._isHintLoaded();
   }
 
   /** Whether `.get` will return fresh (non-stale) members, so a downstream derived field can recalculate from us. */
   get isLoadedForRecalc(): boolean {
-    if (getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName)) {
-      return this.#isHintLoaded();
+    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this)) {
+      return this._isHintLoaded();
     }
-    return this.#loaded !== undefined || this.#isHintLoaded();
+    return this.#loaded !== undefined || this._isHintLoaded();
   }
 
   /** Whether join rows and `loadHint` are loaded with fresh values so we can recalculate synchronously. */
-  #isHintLoaded(): boolean {
+  private _isHintLoaded(): boolean {
     if (!this.#isJoinTableLoaded) return false;
     if (this.#hintLoaded === true) return true;
     const { cacheManager } = getEmInternalApi(this.entity.em);
@@ -209,16 +209,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    */
   private _calculate(forceRecalc = false): void {
     const { fn } = this;
-    const { cacheManager, isValidating, rm } = getEmInternalApi(this.entity.em);
+    const { cacheManager, isValidating } = getEmInternalApi(this.entity.em);
     let recalculated = false;
-    // Recalculate when `forceRecalc` is true, when we're already in full mode (i.e. after `forceReload`), when
-    // `#loaded` hasn't been calculated yet on a new entity, or when a mutation might have changed our members.
-    const wantsRecalc =
-      forceRecalc ||
-      this.#loadedMode === "full" ||
-      this.#loaded === undefined ||
-      rm.isMaybePendingRecalc(this.entity, this.fieldName);
-    if (wantsRecalc && this.#isHintLoaded()) {
+    // Merely having `loadHint` loaded in memory does not trigger a recalculation: only recalculate when
+    // `forceRecalc` is true, when `#loaded` is unset on a new entity, or when a mutation might have changed
+    // our members.
+    const shouldRecalc = forceRecalc || this.#loaded === undefined || cacheManager.isPendingRecalc(this);
+    if (shouldRecalc && this._isHintLoaded()) {
       recalculated = true;
       const members = fn(this.entity as any) as unknown as U[];
       // Use one set to check membership here and compare it with the join rows below.

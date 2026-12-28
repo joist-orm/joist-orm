@@ -26,6 +26,47 @@ describe("ReactiveReference", () => {
     expect(a.favoriteBook.get).toMatchEntity(b1);
   });
 
+  it("is loaded and readable through withLoaded after a mutation when its dependencies are loaded", async () => {
+    // Given an author whose stored favorite book isn't loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 3 });
+    await insertBook({ author_id: 1, title: "b2" });
+    await insertBookReview({ book_id: 2, rating: 4 });
+    await update("authors", { id: 1, favorite_book_id: 2 });
+    const em = newEntityManager();
+    // And we load the author's books and reviews (the dependencies of `favoriteBook`)
+    const author = await em.load(Author, "a:1", { books: "reviews" });
+    // When we raise the first book's review rating
+    author.books.get[0].reviews.get[0].rating = 5;
+    // Then `favoriteBook` reports itself as loaded and returns the new favorite through `withLoaded` and `ensureLoaded`
+    expect(author.favoriteBook.isLoaded).toBe(true);
+    expect(isLoaded(author, "favoriteBook")).toBe(true);
+    assertLoaded(author, "favoriteBook");
+    expect(withLoaded(author).favoriteBook).toMatchEntity({ title: "b1" });
+    expect(ensureLoaded(author, "favoriteBook").favoriteBook.get).toMatchEntity({ title: "b1" });
+  });
+
+  it("reuses its stored entity from memory before any mutation when its dependencies are loaded", async () => {
+    // Given an author whose stored favorite book isn't populated, while its books and reviews are loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertBook({ author_id: 1, title: "b2" });
+    await insertBookReview({ book_id: 2, rating: 3 });
+    await update("authors", { id: 1, favorite_book_id: 2 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", { books: "reviews" });
+    // When we read `favoriteBook` without changing any fields
+    expect(author.favoriteBook.isLoaded).toBe(true);
+    assertLoaded(author, "favoriteBook");
+    const favorite = withLoaded(author).favoriteBook;
+    // Then Joist returns the stored entity from memory without running the calculation or dirtying the author
+    expect(favorite).toMatchEntity({ title: "b2" });
+    expect(author.transientFields.favoriteBookCalcInvoked).toBe(0);
+    expect(author.isDirtyEntity).toBe(false);
+  });
+
   it("recalculates a stale reference once we load the missing data", async () => {
     // Given an author with a stored favorite book, whose books aren't loaded
     await insertAuthor({ first_name: "a1" });

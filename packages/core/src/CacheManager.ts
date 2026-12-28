@@ -50,6 +50,7 @@ export class CacheManager {
   // Without this, a stored value read after a mutation (i.e. `newBook(...)` then `a1.numberOfBooks.get` while
   // `a1.books` is unloaded) would stay cached on the stale value until `em.flush()` runs `recalc()`.
   // `#pendingRecalc.has(targetId)` tells `register` that the stored value is stale so `onAnyLoad()` resets it earlier.
+  // Derived fields also check it via `isPendingRecalc()` to keep their stored value when clean.
   readonly #pendingRecalc = new PendingRecalcTargets();
   // Subset of `#pendingRecalc` whose stored value was actually read stale (plus downstream target ids),
   // so `onAnyLoad()` resets them once more data loads (see `register`).
@@ -113,6 +114,12 @@ export class CacheManager {
         for (const downstream of storedField.downstreamCacheTargetIds) this.#staleTargetIds.add(downstream);
       }
     }
+  }
+
+  /** Returns whether any mutation since the last flush might have changed `target` (directly or transitively). */
+  isPendingRecalc(target: ReactiveCacheable): boolean {
+    const targetId = target.cacheTargetId ?? fail(`Missing cache target id for ${target.fieldName}`);
+    return this.#pendingRecalc.has(targetId);
   }
 
   /** Registers `target` to reset on any entity mutation in this EntityManager. */

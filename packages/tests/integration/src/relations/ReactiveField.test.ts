@@ -466,8 +466,9 @@ describe("ReactiveField", () => {
       expect(comment.parentTags.get).toBe("stored");
       // When we load the comment's parent, which is already in memory, so Joist doesn't run a query
       await comment.parent.load();
-      // Then the comment has the tag's new name
-      expect(comment.parentTags.get).toBe("books=0-t2");
+      // Then the comment has the tag's new name, and intentionally keeps the stored `books=1` (even though
+      // `author.books` is loaded and empty) because merely having books loaded doesn't trigger a recalc
+      expect(comment.parentTags.get).toBe("books=1-t2");
     });
 
     it("recalculates a dependent property once we load the missing data", async () => {
@@ -500,8 +501,9 @@ describe("ReactiveField", () => {
       expect(comment.parentTags.get).toBe("stored");
       // When we get the comment's parent without loading it, so Joist finds the author in memory
       expect((comment.parent as any).get).toMatchEntity(author);
-      // Then the comment has the tag's new name
-      expect(comment.parentTags.get).toBe("books=0-t2");
+      // Then the comment has the tag's new name, and intentionally keeps the stored `books=1` (even though
+      // `author.books` is loaded and empty) because merely having books loaded doesn't trigger a recalc
+      expect(comment.parentTags.get).toBe("books=1-t2");
     });
 
     it("recalculates once em.populate loads a ReactiveReference whose target is already in memory", async () => {
@@ -765,9 +767,11 @@ describe("ReactiveField", () => {
     expect(comment.parentTags.isLoaded).toBe(false);
     // When we load the author's books and tags directly
     await author.populate(["books", "tags"]);
-    // Then the new comment's derived field reports itself as loaded and calculates its value
+    // Then the new comment's derived field reports itself as loaded and calculates its value, intentionally
+    // keeping the author's stored `books=1` (even though `author.books` is loaded and empty) because merely
+    // having books loaded doesn't trigger a recalc
     expect(comment.parentTags.isLoaded).toBe(true);
-    expect(comment.parentTags.get).toBe("books=0-t1");
+    expect(comment.parentTags.get).toBe("books=1-t1");
   });
 
   it("recalculates a stale value once we set an unloaded one-to-one reference to its existing target", async () => {
@@ -784,6 +788,51 @@ describe("ReactiveField", () => {
     author.image.set(image);
     // Then `author.imageFileName` recalculates to the new name
     expect(author.imageFileName.get).toBe("f2");
+  });
+
+  it("returns its stored value before any mutation, even if an upstream reactive field differs", async () => {
+    // Given a review whose stored `isTestChain` differs from its stored `isTest`
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5, is_test: true });
+    await update("book_reviews", { id: 1, is_test_chain: false });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "br:1");
+    // When we read `isTestChain` without changing any fields
+    const value = review.isTestChain.get;
+    // Then Joist returns the stored value without dirtying the review
+    expect(value).toBe(false);
+    expect(review.isDirtyEntity).toBe(false);
+  });
+
+  it("returns its stored value before any mutation, even if its dependencies are loaded", async () => {
+    // Given an author whose stored book count differs from their loaded books
+    await insertAuthor({ first_name: "a1", number_of_books: 5 });
+    await insertBook({ author_id: 1, title: "b1" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "books");
+    // When we read `numberOfBooks` without changing any fields
+    const count = author.numberOfBooks.get;
+    // Then Joist returns the stored count without running the calculation or dirtying the author
+    expect(count).toBe(5);
+    expect(author.transientFields.numberOfBooksCalcInvoked).toBe(0);
+    expect(author.isDirtyEntity).toBe(false);
+  });
+
+  it("returns its stored value before any mutation, even if an upstream reactive reference is loaded", async () => {
+    // Given a publisher whose stored favorite titles differ from its author's loaded favorite book
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    await insertBook({ author_id: 1, title: "b1" });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    await update("publishers", { id: 1, titles_of_favorite_books: "stored" });
+    const em = newEntityManager();
+    const publisher = await em.load(Publisher, "p:1", { authors: "favoriteBook" });
+    // When we read `titlesOfFavoriteBooks` without changing any fields
+    const titles = publisher.titlesOfFavoriteBooks.get;
+    // Then Joist returns the stored titles without dirtying the publisher
+    expect(titles).toBe("stored");
+    expect(publisher.isDirtyEntity).toBe(false);
   });
 
   it("recalculates from a clean upstream reactive field whose own dependencies are unloaded", async () => {

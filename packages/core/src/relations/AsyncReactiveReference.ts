@@ -155,11 +155,22 @@ export class AsyncReactiveReferenceImpl<
    * This uses the same `isMaybePendingRecalc` check as `ReactiveReference`, which can report
    * false positives, i.e. renaming one critic marks every critic's `nameTag` as maybe-dirty.
    */
-  protected override get needsRecalc(): boolean {
+  protected override get needsAsyncRecalc(): boolean {
     if (this.#isRecalced) return false;
     const { isValidating, rm } = getEmInternalApi(this.entity.em);
     // Validation rules can't mutate entities, so don't let them create any
     return !isValidating && rm.isMaybePendingRecalc(this.entity, this.fieldName);
+  }
+
+  /**
+   * Returns whether this reference still needs an async `recalc()`.
+   *
+   * Unlike `CacheManager.isPendingRecalc`, which stays `true` until `em.flush()`, this flips to `false` once
+   * `recalc()` sets `#isRecalced`. That lets `isLoadedForRecalc` return `true` before flush even though async
+   * references cannot recalculate synchronously.
+   */
+  protected override get isPendingRecalc(): boolean {
+    return !this.#isRecalced && super.isPendingRecalc;
   }
 
   /** We can't rerun our async `fn` from a synchronous `.get`, so tell the base class to only serve our stored value. */

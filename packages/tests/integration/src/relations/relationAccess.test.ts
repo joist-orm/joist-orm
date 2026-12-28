@@ -676,8 +676,8 @@ describe("relationAccess", () => {
     });
 
     it("returns the persisted value when a field-only plugin protects the dependency", async () => {
-      // Given a review whose persisted isPublic is stale
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      // Given a review with a persisted isPublic of false
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       // And the plugin protects `book` with beforeGetField alone; there is no canViewEntity hook
@@ -689,7 +689,9 @@ describe("relationAccess", () => {
           }
         })(),
       );
-      const review = await em.load(BookReview, "br:1");
+      const [review, author] = await Promise.all([em.load(BookReview, "br:1"), em.load(Author, "a:1")]);
+      // And the author graduates, so reading isPublic probes the unloaded book
+      author.graduated = new Date();
       // When the caller reads the reactive field without its dependencies loaded
       const isPublic = review.isPublic.get;
       // Then the load check still runs as trusted and the caller gets the stored value
@@ -697,16 +699,18 @@ describe("relationAccess", () => {
     });
 
     it("recalculates through a protected dependency when loaded", async () => {
-      // Given a review whose persisted isPublic is stale
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      // Given a review with a persisted isPublic of false
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       // And the caller cannot read the review's book
       const em = newEntityManager();
       em.addPlugin(new ProtectedFieldsPlugin(["book"]));
-      const review = await em.load(BookReview, "br:1");
-      // And the reactive field's dependencies are loaded
+      const [review, author] = await Promise.all([em.load(BookReview, "br:1"), em.load(Author, "a:1")]);
+      // And we load the reactive field's dependencies
       await em.populate(review, { book: "author", comment: {} });
+      // And the author graduates, making isPublic stale
+      author.graduated = new Date();
       // When the caller reads the reactive field
       const isPublic = review.isPublic.get;
       // Then the calculation reads the book as trusted domain logic
@@ -743,32 +747,36 @@ describe("relationAccess", () => {
     });
 
     it("denies the recalculated value when the reactive field is protected", async () => {
-      // Given a review whose persisted isPublic is stale
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      // Given a review with a persisted isPublic of false
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       // And the caller cannot read isPublic
       const em = newEntityManager();
       em.addPlugin(new ProtectedFieldsPlugin(["isPublic"]));
-      const review = await em.load(BookReview, "br:1");
-      // And the reactive field's dependencies are loaded
+      const [review, author] = await Promise.all([em.load(BookReview, "br:1"), em.load(Author, "a:1")]);
+      // And we load the reactive field's dependencies
       await em.populate(review, { book: "author", comment: {} });
+      // And the author graduates, making isPublic stale
+      author.graduated = new Date();
       // When the caller reads the reactive field
       // Then the read is denied
       expect(() => review.isPublic.get).toThrow("Cannot read isPublic");
     });
 
     it("does not recalculate for a caller denied the reactive field", async () => {
-      // Given a review whose persisted isPublic is stale
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      // Given a review with a persisted isPublic of false
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       // And the caller cannot read isPublic
       const em = newEntityManager();
       em.addPlugin(new ProtectedFieldsPlugin(["isPublic"]));
-      const review = await em.load(BookReview, "br:1");
-      // And the reactive field's dependencies are loaded
+      const [review, author] = await Promise.all([em.load(BookReview, "br:1"), em.load(Author, "a:1")]);
+      // And we load the reactive field's dependencies
       await em.populate(review, { book: "author", comment: {} });
+      // And the author graduates, making isPublic stale
+      author.graduated = new Date();
       // When the caller attempts to read the reactive field
       expect(() => review.isPublic.get).toThrow();
       // Then the calculation never ran
@@ -792,13 +800,14 @@ describe("relationAccess", () => {
 
     it("keeps a field-only plugin's unloaded dependency protected after reading the reactive field", async () => {
       // Given a review whose book the caller cannot read
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       const em = newEntityManager();
       em.addPlugin(new ProtectedFieldsHookPlugin(["book"]));
-      const review = await em.load(BookReview, "br:1");
-      // And the caller has read the reactive field
+      const [review, author] = await Promise.all([em.load(BookReview, "br:1"), em.load(Author, "a:1")]);
+      // And the author graduates, so reading isPublic probes the unloaded book
+      author.graduated = new Date();
       void review.isPublic.get;
       // When the caller reads the protected FK directly
       // Then the trusted loaded-state probe did not authorize the caller
@@ -807,23 +816,28 @@ describe("relationAccess", () => {
 
     it("keeps a loaded dependency protected after recalculating the reactive field", async () => {
       // Given a review whose book the caller cannot read
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       const em = newEntityManager();
       em.addPlugin(new ProtectedFieldsPlugin(["book"]));
-      // And the reactive field's dependencies are loaded
-      const review = await em.load(BookReview, "br:1", { book: "author", comment: {} });
+      // And we load the reactive field's dependencies
+      const [review, author] = await Promise.all([
+        em.load(BookReview, "br:1", { book: "author", comment: {} }),
+        em.load(Author, "a:1"),
+      ]);
+      // And the author graduates, making isPublic stale
+      author.graduated = new Date();
       // And the caller has recalculated the reactive field
-      void review.isPublic.get;
+      expect(review.isPublic.get).toBe(true);
       // When the caller reads the protected dependency directly
       // Then the trusted calculation did not authorize the caller
       expect(() => review.book.get).toThrow("Cannot read book");
     });
 
     it("still calls a field-only plugin for the loaded-state probe of a dependency", async () => {
-      // Given a review with a persisted isPublic
-      await insertAuthor({ first_name: "author", age: 30, graduated: new Date() });
+      // Given a review with a persisted isPublic of false
+      await insertAuthor({ first_name: "author", age: 30 });
       await insertBook({ title: "book", author_id: 1 });
       await insertBookReview({ book_id: 1, rating: 1, is_public: false });
       // And a field-only plugin that denies the review's book even to trusted reads
@@ -834,7 +848,9 @@ describe("relationAccess", () => {
       }
       const em = newEntityManager();
       em.addPlugin(new AlwaysProtectedBookPlugin());
-      const review = await em.load(BookReview, "br:1");
+      const [review, author] = await Promise.all([em.load(BookReview, "br:1"), em.load(Author, "a:1")]);
+      // And the author graduates, making isPublic stale
+      author.graduated = new Date();
       // When the caller reads the reactive field, which probes whether the book is loaded
       // Then Joist does not skip the plugin only because the probe is bookkeeping
       expect(() => review.isPublic.get).toThrow("Cannot read book");

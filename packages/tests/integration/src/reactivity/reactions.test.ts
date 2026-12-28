@@ -3,6 +3,8 @@ import { type MaybeAbstractEntityConstructor, getInstanceData, getMetadata } fro
 import {
   Author,
   Book,
+  ChildGroup,
+  ChildItem,
   Image,
   ImageType,
   LargePublisher,
@@ -15,6 +17,7 @@ import {
   User,
   newAuthor,
   newBook,
+  newChildItem,
   newParentGroup,
   newParentItem,
   newPublisher,
@@ -31,6 +34,7 @@ import {
   insertUser,
   select,
 } from "src/entities/inserts";
+import { newEntityManager } from "src/testEm";
 
 describe("reactions", () => {
   it.withCtx("creates the right internal reactions", async () => {
@@ -515,6 +519,28 @@ describe("reactions", () => {
       await em.flush();
       // Then the group's reaction runs, and only sees the other publisher
       expect(group.transientFields.observedPublishers).toEqual([["p2"]]);
+    },
+  );
+
+  it.withCtx(
+    "runs reactions when a hook sets an immutable field on a new entity without other reactions",
+    async (ctx) => {
+      // Given an existing item
+      newChildItem(ctx.em);
+      await ctx.em.flush();
+      const em = newEntityManager();
+      const item = await em.load(ChildItem, "ci:1", { childGroup: ["childGroup", "parentGroup"] });
+      const { childGroup, parentGroup } = item.childGroup.get;
+      // And we move the item to a new group. This doesn't run any reactions, because `ChildItem` only watches the
+      // group's `name`, and marks `childGroup` as read-only.
+      const group = em.create(ChildGroup, { childGroup: childGroup.get, parentGroup: parentGroup.get });
+      item.childGroup.set(group);
+      // And a `beforeCreate` hook sets the new group's name, which cannot be updated
+      group.transientFields.nameInBeforeCreate = "g2";
+      // When we flush
+      await em.flush();
+      // Then the item's reaction sees the new name
+      expect(item.transientFields.observedGroupNames).toEqual(["g2"]);
     },
   );
 

@@ -1,5 +1,5 @@
 import { getInstanceData } from "joist-orm";
-import { getBinaryTypeParser, registerDatabaseBinaryParsers, setBinaryTypeParser } from "joist-orm/pg";
+import { PostgresDriver, getBinaryTypeParser, registerDatabaseBinaryParsers, setBinaryTypeParser } from "joist-orm/pg";
 import pg from "pg";
 import { Author } from "src/entities";
 import { insertAuthor } from "src/entities/inserts";
@@ -471,8 +471,20 @@ describe("WireRowData", () => {
   });
 
   describe("entity loader lifecycle", () => {
-    // These go through the real em.load/em.find loaders, so they only apply in lazy mode
-    const itLazy = process.env.JOIST_ROW_DATA === "1" ? it : it.skip;
+    // These go through the real em.load/em.find loaders, so they only apply when lazyRows is enabled (the default)
+    const itLazy = process.env.JOIST_ROW_DATA !== "0" ? it : it.skip;
+
+    it("enables lazyRows by default and allows opting out", () => {
+      // Given a pg connection pool
+      // When we construct a default PostgresDriver and one with lazyRows disabled
+      const defaultDriver = new PostgresDriver(pool);
+      const classicDriver = new PostgresDriver(pool, { lazyRows: false });
+      // Then lazyRows is enabled by default and disabled when explicitly turned off
+      expect(defaultDriver.lazyRows).toBe(true);
+      expect(defaultDriver.executeFindRowData).toBeDefined();
+      expect(classicDriver.lazyRows).toBe(false);
+      expect(classicDriver.executeFindRowData).toBeUndefined();
+    });
 
     itLazy("compacts unretained duplicate rows after em.find", async () => {
       // Given twenty authors, with half already loaded into the identity map

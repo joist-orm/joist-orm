@@ -18,7 +18,8 @@ export function newEntityManager(opts?: PostgresDriverOpts) {
   const em = new EntityManager(
     ctx as any,
     new PostgresDriver(pool, {
-      lazyRows: process.env.JOIST_ROW_DATA === "1",
+      // Leave `lazyRows` undefined when unset so tests exercise the driver's default (`true`).
+      lazyRows: process.env.JOIST_ROW_DATA === undefined ? undefined : process.env.JOIST_ROW_DATA === "1",
       ...opts,
     }),
   );

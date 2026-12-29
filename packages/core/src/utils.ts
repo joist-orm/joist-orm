@@ -249,16 +249,3 @@ export function cleanStringValue(value: unknown): string | undefined {
 export function cleanSql(sql: string): string {
   return sql.trim().replace(newLine, "").replace(doubleSpace, " ");
 }
-
-// Collections return an array, so do a hot-path `.flat()`
-export function flatAndUnique<T extends unknown>(list: (T | T[] | undefined)[]): Set<T> {
-  const result = new Set<T>();
-  for (const c of list) {
-    if (Array.isArray(c)) {
-      for (const e of c) result.add(e);
-    } else if (c) {
-      result.add(c);
-    }
-  }
-  return result;
-}

@@ -2836,7 +2836,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       await runInTrustedContext(() =>
         Promise.allSettled(reactions.map((reaction, i) => reaction.fn(entities[i], this.ctx))).then(failIfAnyRejected),
       );
-      await this.#rm.recalcPendingReactables("reactables");
+      // Finding the downstream fields can cross entities that this caller can't view, as it can in `em.flush`
+      await runInTrustedContext(() => this.#rm.recalcPendingReactables("reactables"));
       return;
     }
 
@@ -2886,7 +2887,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // `.recalc()` recalculated the immediate relations, go ahead and recalc any downstream reactables.
     // We'll still defer AsyncReactiveFields to the em.flush loop.
-    await this.#rm.recalcPendingReactables("reactables");
+    // Finding the downstream fields can cross entities that this caller can't view, as it can in `em.flush`.
+    await runInTrustedContext(() => this.#rm.recalcPendingReactables("reactables"));
   }
 
   /** Registers a hook to run before the transaction begins. */

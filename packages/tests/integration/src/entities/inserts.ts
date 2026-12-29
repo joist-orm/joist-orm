@@ -63,6 +63,8 @@ export function insertTask(row: {
   shared_subtype_field?: number | null;
   author_id?: number;
   duration_in_days?: number;
+  copied_from_id?: number | null;
+  async_derived?: string | null;
 }) {
   const { type, ...rest } = row;
   return testDriver.insert("tasks", {
@@ -72,7 +74,7 @@ export function insertTask(row: {
   });
 }
 
-export function insertTaskItem(row: { id?: number; task_id?: number }) {
+export function insertTaskItem(row: { id?: number; task_id?: number; old_task_id?: number; new_task_id?: number }) {
   const { ...rest } = row;
   return testDriver.insert("task_items", { ...rest });
 }

@@ -19,14 +19,25 @@ export interface ReactiveGetter<T extends Entity, V> {
   get: V;
 }
 
+/**
+ * The opts for one `ReactiveGetter` on one entity type, i.e. `Author.fullName`.
+ *
+ * That type's entities share one opts object; see `lazyField`.
+ */
+interface ReactiveGetterOpts<T extends Entity, H extends ShallowReactiveHint<T>, V> {
+  readonly hint: H;
+  readonly fn: (entity: Reacted<T, H>) => V;
+}
+
 /** Creates a `ReactiveGetter`, for simple "getters" that still trackable for reactivity. */
 export function hasReactiveGetter<T extends Entity, const H extends ShallowReactiveHint<T>, V>(
-  fieldName: keyof T & string,
+  _fieldName: keyof T & string,
   hint: H,
   fn: (entity: Reacted<T, H>) => V,
 ): ReactiveGetter<T, V> {
-  return lazyField((entity: T, fieldName) => {
-    return new ReactiveGetterImpl(entity, fieldName as keyof T & string, hint, fn);
+  const opts: ReactiveGetterOpts<T, H, V> = { hint, fn };
+  return lazyField((entity: T) => {
+    return new ReactiveGetterImpl(entity, opts);
   });
 }
 
@@ -34,27 +45,25 @@ export class ReactiveGetterImpl<T extends Entity, const H extends ShallowReactiv
   T,
   V
 > {
-  readonly #entity: T;
-  readonly #fieldName: keyof T & string;
-  readonly #hint: H;
-  readonly #fn: (entity: Reacted<T, H>) => V;
+  declare [PropertyT]: T;
 
-  constructor(entity: T, fieldName: keyof T & string, hint: H, fn: (entity: Reacted<T, H>) => V) {
+  readonly #entity: T;
+  readonly #opts: ReactiveGetterOpts<T, H, V>;
+
+  constructor(entity: T, opts: ReactiveGetterOpts<T, H, V>) {
     this.#entity = entity;
-    this.#fieldName = fieldName;
-    this.#hint = hint;
-    this.#fn = fn;
+    this.#opts = opts;
   }
 
   get get(): V {
-    return this.#fn(this.#entity as any);
+    return this.#opts.fn(this.#entity as any);
   }
+
+  // Internal API
 
   get reactiveHint(): H {
-    return this.#hint;
+    return this.#opts.hint;
   }
-
-  declare [PropertyT]: T;
 }
 
 /** Type guard utility for determining if an entity field is a ReactiveGetter. */

@@ -1,4 +1,5 @@
-import type { Cacheable } from "src/CacheManager.ts";
+import type { CacheManager } from "src/CacheManager.ts";
+import { ANY_WRITE_TARGET_ID } from "src/CacheTargets.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTaggedId } from "src/index.ts";
@@ -47,7 +48,7 @@ export function hasCustomCollection<T extends Entity, U extends Entity>(
  */
 export class CustomCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, readonly U[]>
-  implements Collection<T, U>, Cacheable
+  implements Collection<T, U>
 {
   /** Selects public interception once for custom, derived, and through collections. */
   static create<T extends Entity, U extends Entity>(
@@ -64,6 +65,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   #isLoaded: true | number | undefined;
   #get: readonly U[] | undefined;
   #getWithDeleted: readonly U[] | undefined;
+  // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#isLoaded`, `#get`, and `#getWithDeleted` (-1 before the first sync).
+  #cacheVersion = -1;
 
   constructor(
     entity: T,
@@ -81,19 +84,29 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get isLoaded(): boolean {
+    const cacheManager = this._maybeResetCache();
     if (this.#isLoaded === true) return true;
-    const { cacheManager } = getEmInternalApi(this.entity.em);
     if (this.#isLoaded === cacheManager.epoch) return false;
     if (!this.opts.isLoaded(this.entity)) {
       this.#isLoaded = cacheManager.epoch;
       return false;
     }
-    cacheManager.registerAnyWrite(this);
     this.#isLoaded = true;
     return true;
   }
 
-  resetCache(): void {
+  /** Clears `#isLoaded` and both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): CacheManager {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    const version = cacheManager.versionOf(ANY_WRITE_TARGET_ID);
+    if (this.#cacheVersion !== version) {
+      this._resetCache();
+      this.#cacheVersion = version;
+    }
+    return cacheManager;
+  }
+
+  private _resetCache(): void {
     this.#isLoaded = undefined;
     this.#get = undefined;
     this.#getWithDeleted = undefined;
@@ -118,10 +131,13 @@ export class CustomCollection<T extends Entity, U extends Entity>
           if (opts.forceReload && (wasLoaded || this.#hasBeenSet)) {
             cacheManager.invalidateAnyWrite();
           }
-          this.resetCache();
-          this.#isLoaded = true;
+          // Drop snapshots cached before or during `opts.load`, since `_maybeResetCache` skips resetting when the version is unchanged.
+          // Run `onAnyLoad` before `_maybeResetCache` because pending stale reads bump `ANY_WRITE_TARGET_ID`, and the next read
+          // would otherwise clear `#isLoaded`.
+          this._resetCache();
           cacheManager.onAnyLoad();
-          cacheManager.registerAnyWrite(this);
+          this._maybeResetCache();
+          this.#isLoaded = true;
         })
         .finally(() => {
           this.loadPromise = undefined;
@@ -226,11 +242,18 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   private _doGet(withDeleted: boolean): readonly U[] {
     ensureNotDeleted(this.entity, "pending");
+    const cacheManager = this._maybeResetCache();
     if (!this.#getWithDeleted) {
       this._ensureNewOrLoaded();
+      const version = this.#cacheVersion;
       // The callback owns its array. Take one snapshot for both getters, even if it returns a mutable list.
-      this.#getWithDeleted = Object.freeze([...this.opts.get(this.entity)]);
-      getEmInternalApi(this.entity.em).cacheManager.registerAnyWrite(this);
+      const snapshot = Object.freeze([...this.opts.get(this.entity)]);
+      // A custom getter can mutate entities while running and trigger a re-entrant read that updates `#cacheVersion`.
+      // Skip caching if the version changed so we never keep a stale snapshot.
+      if (cacheManager.versionOf(ANY_WRITE_TARGET_ID) !== version) {
+        return withDeleted ? snapshot : Object.freeze(snapshot.filter((entity) => !entity.isDeletedEntity));
+      }
+      this.#getWithDeleted = snapshot;
     }
     if (withDeleted) return this.#getWithDeleted;
     // Custom getters decide which soft-deleted entities belong in their result.

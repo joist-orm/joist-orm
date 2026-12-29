@@ -166,6 +166,23 @@ describe("RecursiveCollection", () => {
         { firstName: "a00" },
       ]);
     });
+
+    it("hides a soft-deleted parent from get when a caller reads getWithDeleted first", async () => {
+      // Given an author with two mentors
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2", mentor_id: 1 });
+      await insertAuthor({ first_name: "a3", mentor_id: 2 });
+      const em = newEntityManager();
+      const a3 = await em.load(Author, "a:3", "mentorsRecursive");
+      // And we already read both the active and with-deleted lists
+      const [a2, a1] = a3.mentorsRecursive.get;
+      expect(a3.mentorsRecursive.getWithDeleted).toMatchEntity([a2, a1]);
+      // When we soft-delete a2 and read getWithDeleted first
+      a2.deletedAt = new Date();
+      expect(a3.mentorsRecursive.getWithDeleted).toMatchEntity([a2, a1]);
+      // Then get hides the soft-deleted mentor
+      expect(a3.mentorsRecursive.get).toMatchEntity([a1]);
+    });
   });
 
   describe("children", () => {

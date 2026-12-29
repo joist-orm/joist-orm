@@ -337,6 +337,24 @@ describe("ReactiveManyToMany", () => {
     expect(review.bestReviewAuthors.get).toEqual([]);
   });
 
+  it("hides a deleted review from get when a caller reads getWithDeleted first", async () => {
+    // Given an author with a five-star review
+    await insertAuthor({ id: 1, first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "bestReviews");
+    // And we already read both its active and with-deleted lists
+    const [review] = author.bestReviews.get;
+    expect(author.bestReviews.getWithDeleted).toMatchEntity([review]);
+    // When we delete the review and read getWithDeleted first
+    em.delete(review);
+    expect(author.bestReviews.getWithDeleted).toMatchEntity([review]);
+    // Then get hides the deleted review
+    expect(author.bestReviews.get).toEqual([]);
+  });
+
   it("does not re-query on repeated em.populate calls while dirty", async () => {
     // Given an author with a stored best review whose books aren't loaded
     await insertAuthor({ first_name: "a1" });

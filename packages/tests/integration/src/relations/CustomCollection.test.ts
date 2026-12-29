@@ -3,7 +3,7 @@ import { insertAuthor, insertBook, insertBookReview, insertImage, insertPublishe
 import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
 import { newEntityManager } from "src/testEm";
 
-import { Author, Book, Image, ImageType, Publisher, newAuthor, newBookReview } from "../entities";
+import { Author, Book, Image, ImageType, Publisher, newAuthor, newBook, newBookReview } from "../entities";
 
 describe("CustomCollection", () => {
   it("can load a collection", async () => {
@@ -320,5 +320,68 @@ describe("CustomCollection", () => {
     await em.flush();
     // Then the author has no unsaved books
     expect(await author.unsavedBooksCollection.load()).toEqual([]);
+  });
+
+  it("hides a deleted member from get when a caller reads getWithDeleted first", () => {
+    // Given an author with two books
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{ title: "b1" }, { title: "b2" }] });
+    const [b1, b2] = author.books.get;
+    // And a custom collection whose callback returns both books even after deletion
+    const allBooks = CustomCollection.create<Author, Book>(author, {
+      isLoaded: (a) => a.books.isLoaded,
+      load: (a) => a.books.load(),
+      get: () => author.books.getWithDeleted,
+    });
+    // And we already read both the active and with-deleted lists
+    expect(allBooks.get).toMatchEntity([b1, b2]);
+    expect(allBooks.getWithDeleted).toMatchEntity([b1, b2]);
+    // When we delete b1 and read getWithDeleted first
+    em.delete(b1);
+    expect(allBooks.getWithDeleted).toMatchEntity([b1, b2]);
+    // Then get hides the deleted book
+    expect(allBooks.get).toMatchEntity([b2]);
+  });
+
+  it("includes a new member in getWithDeleted when a caller reads get first", () => {
+    // Given an author with one review
+    const em = newEntityManager();
+    const author = newAuthor(em, { books: [{ reviews: [{ rating: 5 }] }] });
+    const [book] = author.books.get;
+    // And we already read both the active and with-deleted lists
+    const [r1] = author.reviews.get;
+    expect(author.reviews.getWithDeleted).toMatchEntity([r1]);
+    // When the book gains a second review and we read get first
+    const r2 = newBookReview(em, { book, rating: 4 });
+    expect(author.reviews.get).toMatchEntity([r1, r2]);
+    // Then getWithDeleted also includes the new review
+    expect(author.reviews.getWithDeleted).toMatchEntity([r1, r2]);
+  });
+
+  it("stays loaded and refreshes members during forceReload when a stale read is pending", async () => {
+    // Given an author whose book has one review
+    await insertAuthor({ id: 1, first_name: "a1" });
+    await insertBook({ id: 1, title: "b1", author_id: 1 });
+    await insertBookReview({ id: 1, book_id: 1, rating: 5 });
+    // And a second author whose books stay unloaded
+    await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+    await insertBook({ id: 2, title: "b2", author_id: 2 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1", "reviews");
+    const a2 = await em.load(Author, "a:2");
+    // And a2 gains a book while its books are unloaded, so reading numberOfBooks caches a stale stored value
+    newBook(em, { author: a2, title: "b3" });
+    expect(a2.numberOfBooks.get).toBe(1);
+    // And we already cached both the active and with-deleted review lists for a1
+    expect(a1.reviews.get).toMatchEntity(["br:1"]);
+    expect(a1.reviews.getWithDeleted).toMatchEntity(["br:1"]);
+    // And another writer adds a second review in the database
+    await insertBookReview({ id: 2, book_id: 1, rating: 4 });
+    // When we force-reload a1's reviews while the stale read is pending
+    await a1.populate({ hint: "reviews", forceReload: true });
+    // Then the relation stays loaded and both getters include the second review
+    expect(a1.reviews.isLoaded).toBe(true);
+    expect(a1.reviews.get).toMatchEntity(["br:1", "br:2"]);
+    expect(a1.reviews.getWithDeleted).toMatchEntity(["br:1", "br:2"]);
   });
 });

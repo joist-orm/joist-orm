@@ -1,7 +1,8 @@
+import { CustomReference } from "joist-orm";
 import { insertAuthor, insertBook, insertBookReview, insertImage, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
-import { Author, Book, BookReview, Image, ImageType } from "../entities";
+import { Author, Book, BookReview, Image, ImageType, newBook } from "../entities";
 
 describe("CustomReference", () => {
   it("can load a reference", async () => {
@@ -83,5 +84,37 @@ describe("CustomReference", () => {
     const review = em.createPartial(BookReview, { book, rating: 5 });
     const author = await review.author.load();
     expect(author.firstName).toEqual("a1");
+  });
+
+  it("stays loaded during forceReload when a stale read is pending", async () => {
+    // Given an author with two books
+    await insertAuthor({ id: 1, first_name: "a1" });
+    await insertBook({ id: 1, title: "b1", author_id: 1 });
+    await insertBook({ id: 2, title: "b2", author_id: 1 });
+    // And a second author whose books stay unloaded
+    await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+    await insertBook({ id: 3, title: "b3", author_id: 2 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    const a2 = await em.load(Author, "a:2");
+    const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"]);
+    // And a custom reference relies on load() to mark itself loaded
+    let current = b1;
+    const featured = CustomReference.create<Author, Book, undefined>(a1, {
+      isLoaded: () => false,
+      load: async () => {},
+      get: () => current,
+    });
+    expect(await featured.load()).toBe(b1);
+    // And a2 gains a book while its books are unloaded, so reading numberOfBooks caches a stale stored value
+    newBook(em, { author: a2, title: "b4" });
+    expect(a2.numberOfBooks.get).toBe(1);
+    // When the backing reference changes and we force-reload while the stale read is pending
+    current = b2;
+    const reloaded = await featured.load({ forceReload: true });
+    // Then the reference returns b2 and stays loaded for subsequent reads
+    expect(reloaded).toBe(b2);
+    expect(featured.isLoaded).toBe(true);
+    expect(featured.get).toBe(b2);
   });
 });

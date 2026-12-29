@@ -7,8 +7,8 @@ import { abbreviation, getOrSet } from "src/utils.ts";
 
 export const manyToManyLoadOperation = "m2m-load";
 
-/** One side of a join-table batch load: the FK column name and the owning entity. */
-export type ManyToManyBatchKey = { columnName: string; entity: Entity };
+/** One side of a join-table batch load: the FK column name, the owning entity, and whether to skip the preload cache. */
+export type ManyToManyBatchKey = { columnName: string; entity: Entity; skipPreload?: boolean };
 
 /** Batches loads from either side of the same join table. */
 export function manyToManyBatchLoader(em: EntityManager, collection: ManyToManyLike): BatchLoader<ManyToManyBatchKey> {
@@ -68,6 +68,8 @@ async function loadBatch<U extends Entity>(collection: ManyToManyLike, keys: Man
   await joinRows.loadRows(tuples, rows);
 
   for (let i = 0; i < tuples.length; i++) {
+    // Callers like `ReactiveManyToMany._loadFromJoinTable` read straight from `joinRows` and never call `preload()`.
+    if (keys[i].skipPreload) continue;
     const [column, entity] = tuples[i];
     // Determine the field name from the column
     const fieldName = column === collection.columnName ? collection.fieldName : collection.otherFieldName!;

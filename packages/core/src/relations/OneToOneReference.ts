@@ -228,9 +228,14 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   }
 
   preload(): void {
-    this.loaded = getPreloadedForLoad<U>(this)?.[0];
-    this._isLoaded = true;
-    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+    const preloaded = getPreloadedForLoad<U>(this);
+    // Concurrent loads share one batch, so the first call consumes the entry and later calls get `undefined`.
+    // Skip applying `undefined` so a later call does not overwrite `this.loaded`.
+    if (preloaded !== undefined) {
+      this.loaded = preloaded[0];
+      this._isLoaded = true;
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+    }
   }
 
   import(other: OneToOneReferenceImpl<T, U>, findEntity: (e: U) => U): void {

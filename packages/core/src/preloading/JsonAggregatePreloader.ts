@@ -251,6 +251,8 @@ function calcLateralJoins<I extends EntityOrId>(
       const columnNames = columns.map((c) => c.columnName);
       // If we've snuck the m2m row id into the json array, ignore it (id-less tables have no id)
       const m2mOffset = field.kind === "m2m" && field.hasJoinTableId ? 1 : 0;
+      // Skip caching m2os because they resolve lazily from the identity map and never read the preload cache.
+      const cacheChildren = field.kind !== "m2o";
 
       const hydrator: AggregateJsonHydrator = (root, parent, arrays) => {
         const { em } = root;
@@ -263,7 +265,9 @@ function calcLateralJoins<I extends EntityOrId>(
 
         // We get back an array of [[1, title], [2, title], [3, title]]
         const api = getEmInternalApi(em);
-        const children = arrays.map((array) => {
+        const children = cacheChildren ? new Array<Entity>(arrays.length) : undefined;
+        for (let idx = 0; idx < arrays.length; idx++) {
+          const array = arrays[idx];
           // `columns[0]` is always the `id` column. We map it first to skip building `row` for loaded entities.
           const dbId = columns[0].mapFromJsonAgg(array[m2mOffset]) as DbId;
           let entity = api.getEntityByDbId(otherMeta, dbId);
@@ -291,10 +295,12 @@ function calcLateralJoins<I extends EntityOrId>(
             // avoid the relation.load method later doing a SQL for rows we know are not there.
             sub.hydrator(root, entity, (array[m2mOffset + columns.length + i] as any) ?? []);
           });
-          return entity;
-        });
-        // Cache the entities so `.load`s will see them
-        api.setPreloadedRelation(parent, key, children);
+          if (children) children[idx] = entity;
+        }
+        // Cache the entities so `.load`s will see them.
+        if (children) {
+          api.setPreloadedRelation(parent, key, children);
+        }
       };
 
       results.push({ alias: otherAlias, relationAlias, join, hydrator });

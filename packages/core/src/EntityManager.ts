@@ -3710,6 +3710,23 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return this.#em.#preloadedRelations.get(fieldName)?.get(entity) as U[] | undefined;
     }
 
+    /**
+     * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
+     * Removes the cache entry after reading unless `em.refresh` is active.
+     */
+    takePreloadedRelation<U>(entity: EntityW, fieldName: string): U[] | undefined {
+      const map = this.#em.#preloadedRelations.get(fieldName);
+      if (!map) return undefined;
+      const children = map.get(entity) as U[] | undefined;
+      // Keep entries during `em.refresh` so built-in relations can reuse them when custom relations force-reload.
+      // Leave empty inner maps in place because recursive loaders set and take one entity per step.
+      // Deleting empty maps would make `setPreloadedRelation` allocate a new `Map` per entity.
+      if (children !== undefined && !this.#em.#isRefreshing) {
+        map.delete(entity);
+      }
+      return children;
+    }
+
     /** Stores the preloaded children for `entity[fieldName]` in the preload cache. */
     setPreloadedRelation<U>(entity: EntityW, fieldName: string, children: U[]): void {
       let map = this.#em.#preloadedRelations.get(fieldName);
@@ -3931,6 +3948,11 @@ export interface EntityManagerInternalApi {
 
   /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if the relation is not preloaded. */
   getPreloadedRelation<U>(entity: Entity, fieldName: string): U[] | undefined;
+  /**
+   * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
+   * Removes the cache entry after reading unless `em.refresh` is active.
+   */
+  takePreloadedRelation<U>(entity: Entity, fieldName: string): U[] | undefined;
   /** Preloads `entity[fieldName]`. The collection keeps the `children` array, so don't change it afterwards. */
   setPreloadedRelation<U>(entity: Entity, fieldName: string, children: U[]): void;
 

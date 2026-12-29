@@ -63,7 +63,6 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   #hasBeenSet = false;
   // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
   #isLoaded: true | number | undefined;
-  #loadHint: LoadHint<T> | undefined;
 
   constructor(
     entity: T,
@@ -73,11 +72,11 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get get(): U | N {
-    return this._doGet({ withDeleted: false });
+    return this._doGet(false);
   }
 
   get getWithDeleted(): U | N {
-    return this._doGet({ withDeleted: true });
+    return this._doGet(true);
   }
 
   get isLoaded(): boolean {
@@ -98,11 +97,8 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get loadHint(): LoadHint<T> | undefined {
-    if (this.#loadHint === undefined && this.opts.loadHint !== undefined) {
-      const { loadHint } = this.opts;
-      this.#loadHint = typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
-    }
-    return this.#loadHint;
+    const { loadHint } = this.opts;
+    return typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
   }
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
@@ -122,7 +118,7 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
         await this.loadPromise;
       }
     }
-    return this._doGet(opts);
+    return this._doGet(opts.withDeleted === true);
   }
 
   get isPreloaded(): boolean {
@@ -195,14 +191,14 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     return `CustomReference(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
 
-  private _doGet(opts?: { withDeleted?: boolean }): U | N {
+  private _doGet(withDeleted: boolean): U | N {
     ensureNotDeleted(this.entity, "pending");
     this._ensureNewOrLoaded();
-    return this._filterDeleted(this.opts.get(this.entity), opts);
+    return this._filterDeleted(this.opts.get(this.entity), withDeleted);
   }
 
-  private _filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
-    return opts?.withDeleted === true || entity === undefined || !entity.isDeletedEntity ? entity : (undefined as N);
+  private _filterDeleted(entity: U | N, withDeleted: boolean): U | N {
+    return withDeleted || entity === undefined || !entity.isDeletedEntity ? entity : (undefined as N);
   }
 
   private _ensureNewOrLoaded() {

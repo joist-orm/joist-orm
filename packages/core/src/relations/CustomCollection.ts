@@ -64,7 +64,6 @@ export class CustomCollection<T extends Entity, U extends Entity>
   #isLoaded: true | number | undefined;
   #get: readonly U[] | undefined;
   #getWithDeleted: readonly U[] | undefined;
-  #loadHint: LoadHint<T> | undefined;
 
   constructor(
     entity: T,
@@ -101,11 +100,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get loadHint(): LoadHint<T> | undefined {
-    if (this.#loadHint === undefined && this.opts.loadHint !== undefined) {
-      const { loadHint } = this.opts;
-      this.#loadHint = typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
-    }
-    return this.#loadHint;
+    const { loadHint } = this.opts;
+    return typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
   }
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {

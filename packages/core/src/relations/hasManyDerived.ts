@@ -2,7 +2,7 @@ import { type Entity } from "src/Entity.ts";
 import { type Collection, isLoaded } from "src/index.ts";
 import type { LoadHint, Loaded } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
-import { CustomCollection } from "src/relations/CustomCollection.ts";
+import { CustomCollection, type CustomCollectionOpts } from "src/relations/CustomCollection.ts";
 
 type HasManyDerivedOpts<T extends Entity, U extends Entity, H extends LoadHint<T>> = {
   load?: (entity: T, opts: { forceReload?: boolean }) => Promise<any>;
@@ -24,18 +24,13 @@ export function hasManyDerived<T extends Entity, U extends Entity, H extends Loa
   opts: HasManyDerivedOpts<T, U, H>,
 ): Collection<T, U> {
   const { load, ...rest } = opts;
-  return lazyField((entity: T) => {
-    return CustomCollection.create<T, U>(entity, {
-      load(entity, opts) {
-        if (load) {
-          return load(entity, opts);
-        } else {
-          return entity.em.populate(entity, { hint: loadHint, ...opts });
-        }
-      },
-      isLoaded: () => isLoaded(entity, loadHint),
-      loadHint,
-      ...(rest as any),
-    });
-  });
+  // Share one options object across all entities so `lazyField` does not allocate closures for each instance.
+  // Keep `...rest` last so any extra `CustomCollectionOpts` fields (i.e. `isLoaded`) override the defaults.
+  const sharedOpts: CustomCollectionOpts<T, U> = {
+    load: load ?? ((entity, loadOpts) => entity.em.populate(entity, { hint: loadHint, ...loadOpts })),
+    isLoaded: (entity) => isLoaded(entity, loadHint),
+    loadHint,
+    ...(rest as any),
+  };
+  return lazyField((entity: T) => CustomCollection.create<T, U>(entity, sharedOpts));
 }

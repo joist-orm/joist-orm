@@ -49,4 +49,21 @@ describe("hasManyThrough", () => {
     // Then it still works
     expect(author.reviews.get).toHaveLength(0);
   });
+
+  it("returns the members when loading or force-reloading a loaded collection", async () => {
+    // Given an author with books and reviews already loaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "t", author_id: 1 });
+    await insertBookReview({ rating: 5, book_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", { books: "reviews" });
+    // When we call load on the already-loaded collection
+    const reviews = await author.reviews.load();
+    // Then it resolves to the author's reviews
+    expect(reviews).toHaveLength(1);
+    // When we force-reload the collection
+    const reloaded = await em.populate(author, { hint: "reviews", forceReload: true });
+    // Then it resolves to the author's reviews
+    expect(reloaded.reviews.get).toHaveLength(1);
+  });
 });

@@ -1,5 +1,4 @@
 import { enumCollectionBatchLoader } from "src/batchloaders/enumCollectionBatchLoader.ts";
-import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { type EnumMetadata } from "src/EnumMetadata.ts";
 import {
   type Entity,
@@ -17,7 +16,7 @@ import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { remove } from "src/utils.ts";
+import { fail, remove } from "src/utils.ts";
 
 /** A nominal brand so `EnumCollection` is not structurally confused with a regular `Collection`. */
 declare const enumCollectionTag: unique symbol;
@@ -69,12 +68,14 @@ export function hasEnumCollection<T extends Entity, E>(): EnumCollection<T, E> {
 
 export class EnumCollectionImpl<T extends Entity, E>
   extends AbstractRelationImpl<T, E[]>
-  implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike, ReactiveCacheable
+  implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike
 {
   cacheTargetId?: number;
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
   #get: E[] | undefined;
+  // Matches CacheManager's version when we cached `#get` (-1 before the first sync).
+  #cacheVersion = -1;
   #loadPromise: any;
   #hasBeenSet = false;
   /** Holds a pending `set()` when called on an unloaded collection, resolved at load. */
@@ -158,16 +159,21 @@ export class EnumCollectionImpl<T extends Entity, E>
     if (!this.#loaded) {
       throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
     }
+    this._maybeResetCache();
     if (!this.#get) {
       this.#get = Object.freeze(this._codesFor(this.entity)) as E[];
-      getEmInternalApi(this.entity.em).cacheManager.register(this);
     }
     return this.#get;
   }
 
-  /** Clear the cached, sorted codes without unloading the collection. */
-  resetCache(): void {
-    this.#get = undefined;
+  /** Clears the cached codes array when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): void {
+    const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
+    if (this.#cacheVersion !== version) {
+      this.#get = undefined;
+      this.#cacheVersion = version;
+    }
   }
 
   get isLoaded(): boolean {
@@ -187,7 +193,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   setFromOpts(codes: E[]): void {
     this.#loaded = true;
-    this.resetCache();
+    this.#get = undefined;
     for (const code of codes ?? []) this.add(code);
   }
 
@@ -210,7 +216,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   async cleanupOnEntityDeleted(): Promise<void> {
     // The db cascade-deletes our join rows, so just drop any pending in-memory changes for us.
     this._joinRows.removeAllFor(this.columnName, this.entity);
-    this.resetCache();
+    this.#get = undefined;
   }
 
   get field(): ManyToManyEnumField {

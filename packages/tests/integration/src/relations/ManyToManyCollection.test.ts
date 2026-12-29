@@ -14,7 +14,18 @@ import {
 } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, queries, resetQueryCount } from "src/testEm";
 
-import { Author, Book, Tag, newAuthor, newBook, newBookReview, newSmallPublisher, newTag, newUser } from "../entities";
+import {
+  Author,
+  Book,
+  Tag,
+  bookConfig,
+  newAuthor,
+  newBook,
+  newBookReview,
+  newSmallPublisher,
+  newTag,
+  newUser,
+} from "../entities";
 import { jan1 } from "../testDates";
 import { twoOf, zeroTo } from "../utils";
 
@@ -1368,6 +1379,67 @@ describe("ManyToManyCollection", () => {
       book.title = "New title";
       // Then the book keeps its tag list
       expect(book.tags.get).toBe(tags);
+    });
+
+    it("updates getWithDeleted when we read get first after a forced reload", async () => {
+      // Given a book with one tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      // And we already read both the active and with-deleted tag lists
+      expect(book.tags.get).toMatchEntity([{ name: "t1" }]);
+      expect(book.tags.getWithDeleted).toMatchEntity([{ name: "t1" }]);
+      // And another writer assigns a second tag in the database
+      await insertTag({ name: "t2" });
+      await insertBookToTag({ book_id: 1, tag_id: 2 });
+      // When we force-reload the tags and read get first
+      await book.populate({ hint: "tags", forceReload: true });
+      expect(book.tags.get).toMatchEntity([{ name: "t1" }, { name: "t2" }]);
+      // Then getWithDeleted also includes the new tag
+      expect(book.tags.getWithDeleted).toMatchEntity([{ name: "t1" }, { name: "t2" }]);
+    });
+
+    it("updates get when we read getWithDeleted first after soft-deleting a member", () => {
+      // Given a tag with one book, and we already read both its active and with-deleted lists
+      const tag = newTag(newEntityManager(), { books: [{}] });
+      const [book] = tag.books.get;
+      expect(tag.books.getWithDeleted).toMatchEntity([book]);
+      // When we soft-delete the book and read getWithDeleted first
+      book.deletedAt = jan1;
+      expect(tag.books.getWithDeleted).toMatchEntity([book]);
+      // Then get hides the soft-deleted book
+      expect(tag.books.get).toEqual([]);
+    });
+
+    it("cascade-deletes the reloaded members rather than a stale getWithDeleted list", async () => {
+      // Given a book with t1, and we already read its with-deleted tag list
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ id: 1, name: "t1" });
+      await insertTag({ id: 2, name: "t2" });
+      await insertBookToTag({ id: 1, book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      const t1 = await em.load(Tag, "t:1");
+      const t2 = await em.load(Tag, "t:2");
+      expect(book.tags.getWithDeleted).toMatchEntity([t1]);
+      // And another writer replaces t1 with t2 before we force-reload the tags
+      await deleteBookToTag(1);
+      await insertBookToTag({ id: 2, book_id: 1, tag_id: 2 });
+      await book.populate({ hint: "tags", forceReload: true });
+      // When we enable cascade delete on tags and delete the book without re-reading getWithDeleted
+      bookConfig.__data.cascadeDeleteFields.push("tags");
+      try {
+        em.delete(book);
+      } finally {
+        bookConfig.__data.cascadeDeleteFields.pop();
+      }
+      // Then Joist cascades the delete to t2 and leaves t1 alone
+      expect(t2.isDeletedEntity).toBe(true);
+      expect(t1.isDeletedEntity).toBe(false);
     });
   });
 

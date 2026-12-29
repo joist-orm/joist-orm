@@ -911,6 +911,35 @@ describe("ReactiveField", () => {
     expect(author.numberOfPublicReviews2.get).toBe(0);
   });
 
+  it("recalculates and flushes a field on one entity when another entity's onInvalidate reads it", async () => {
+    // Given two authors who each have one book and a cached book count
+    await insertAuthor({ id: 1, first_name: "a1", number_of_books: 1 });
+    await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+    await insertBook({ id: 1, author_id: 1, title: "b1" });
+    await insertBook({ id: 2, author_id: 2, title: "b2" });
+    const em = newEntityManager();
+    const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"], "books");
+    expect(a1.numberOfBooks.get).toBe(1);
+    expect(a2.numberOfBooks.get).toBe(1);
+    // And a1's onInvalidate reads a2's books and book count before a2's count resets
+    let observedA2Books: number | undefined;
+    a1.transientFields.onNumberOfBooksInvalidate = () => {
+      observedA2Books = a2.books.get.length;
+      void a2.numberOfBooks.get;
+    };
+    // When we soft-delete a2's book and flush
+    a2.books.get[0].deletedAt = new Date();
+    await em.flush();
+    // Then a1's onInvalidate saw a2's updated books and a2 still flushes its recalculated book count
+    expect(observedA2Books).toBe(0);
+    expect(a1.numberOfBooks.get).toBe(1);
+    expect(a2.numberOfBooks.get).toBe(0);
+    expect(await select("authors")).toMatchObject([
+      { id: 1, number_of_books: 1 },
+      { id: 2, number_of_books: 0 },
+    ]);
+  });
+
   describe("dirty tracking", () => {
     it("crawls both old & new values while reversing m2os", async () => {
       const em = newEntityManager();

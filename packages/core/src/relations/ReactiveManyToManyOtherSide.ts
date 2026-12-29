@@ -1,5 +1,4 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
-import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import type { ManyToManyLike } from "src/flush/JoinRows.ts";
@@ -18,6 +17,7 @@ import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelati
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache } from "src/relations/relationVisibility.ts";
+import { fail } from "src/utils.ts";
 
 /**
  * A read-only collection representing the "other side" of a ReactiveManyToMany.
@@ -40,7 +40,7 @@ export function hasReactiveManyToManyOtherSide<T extends Entity, U extends Entit
 
 export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike, ReactiveCacheable
+  implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike
 {
   cacheTargetId?: number;
   #field: ManyToManyField;
@@ -49,6 +49,8 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   #loadPromise: Promise<void> | undefined;
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
+  // Matches CacheManager's version when we cached `#get` and `#getWithDeleted` (-1 before the first sync).
+  #cacheVersion = -1;
 
   constructor(entity: T, field: ManyToManyField) {
     super(entity);
@@ -72,7 +74,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return this.#isLoaded;
   }
 
-  resetCache(): void {
+  private _resetCache(): void {
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -98,7 +100,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
-    this.resetCache();
+    this._resetCache();
     this.#isLoaded = false;
   }
 
@@ -172,17 +174,26 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     if (!this.#isLoaded) {
       throw new Error(`${this.entity}.${this.fieldName} has not been loaded yet`);
     }
+    this._maybeResetCache();
     if (!this.#getWithDeleted) {
       // The controlling side updates JoinRows as reviews qualify or drop out, even before flush.
-      const api = getEmInternalApi(this.entity.em);
-      const members = api.joinRows(this).getOthers(this.columnName, this.entity);
+      const members = getEmInternalApi(this.entity.em).joinRows(this).getOthers(this.columnName, this.entity);
       this.#getWithDeleted = Object.freeze(members) as U[];
-      api.cacheManager.register(this);
     }
     if (withDeleted) return this.#getWithDeleted;
     return (this.#get ??= Object.freeze(
       this.#getWithDeleted.filter((e) => !e.isDeletedEntity && !isSoftDeleted(e)),
     ) as U[]);
+  }
+
+  /** Clears both cached views when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): void {
+    const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
+    if (this.#cacheVersion !== version) {
+      this._resetCache();
+      this.#cacheVersion = version;
+    }
   }
 
   declare [RelationT]: T;

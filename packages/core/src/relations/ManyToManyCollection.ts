@@ -1,6 +1,5 @@
 import { getDbId } from "src/BaseEntity.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
-import type { ReactiveCacheable } from "src/CacheManager.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { isSoftDeleted } from "src/fields.ts";
@@ -30,7 +29,7 @@ import {
   filterVisible,
   replaceVisible,
 } from "src/relations/relationVisibility.ts";
-import { maybeAdd, maybeRemove, remove } from "src/utils.ts";
+import { fail, maybeAdd, maybeRemove, remove } from "src/utils.ts";
 
 /** An alias for creating `ManyToManyCollections`s. */
 export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -42,7 +41,7 @@ export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<
 
 export class ManyToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
-  implements Collection<T, U>, ReactiveCacheable
+  implements Collection<T, U>
 {
   cacheTargetId?: number;
   readonly #field: ManyToManyField;
@@ -50,6 +49,8 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   #state: M2MState<T, U>;
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
+  // Matches CacheManager's version when we cached `#get` and `#getWithDeleted` (-1 before the first sync).
+  #cacheVersion = -1;
 
   // I.e. when entity = Book:
   // fieldName == tags, because it's our collection to tags
@@ -142,21 +143,21 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   add(other: U, percolated = false): void {
     ensureNotDeleted(this.entity);
     this.#state = this.#state.add(other, percolated);
-    this.resetCache();
+    this._resetCache();
   }
 
   remove(other: U, percolated = false): void {
     ensureNotDeleted(this.entity, "pending");
     this.#state = this.#state.remove(other, percolated);
-    this.resetCache();
+    this._resetCache();
   }
 
   get isLoaded(): boolean {
     return this.#state.isLoaded;
   }
 
-  /** Clear both snapshots without unloading the collection. A member can be deleted or restored without changing join rows. */
-  resetCache(): void {
+  /** Clears both snapshots without unloading the collection, since deleting or restoring a member skips join-row edits. */
+  private _resetCache(): void {
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -194,11 +195,11 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   /** Cache membership before plugins apply the current caller's visibility rules. */
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
+    this._maybeResetCache();
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
     if (cached) return cached;
 
     const entities = this.#state.doGet();
-    getEmInternalApi(this.entity.em).cacheManager.register(this);
     if (withDeleted) {
       // The state mutates its array in place, so freeze a separate snapshot.
       this.#getWithDeleted = Object.freeze([...entities]) as U[];
@@ -206,6 +207,16 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     }
     this.#get = Object.freeze(this._filterDeleted(entities)) as U[];
     return this.#get;
+  }
+
+  /** Clears both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): void {
+    const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
+    if (this.#cacheVersion !== version) {
+      this._resetCache();
+      this.#cacheVersion = version;
+    }
   }
 
   /** Excludes deleted members according to the collection's soft-delete settings. */
@@ -219,7 +230,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   set(values: readonly U[]): void {
     ensureNotDeleted(this.entity);
     this.#state = this.#state.set(values);
-    this.resetCache();
+    this._resetCache();
   }
 
   removeAll(): void {
@@ -234,14 +245,14 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   setFromOpts(others: U[]): void {
     this.#state = new LoadedState<T, U>(this, [], false);
-    this.resetCache();
+    this._resetCache();
     others.forEach((o) => this.add(o));
   }
 
   maybeCascadeDelete() {
     if (this._isCascadeDelete) {
       // Cascading can change membership during iteration, even before the collection is loaded.
-      const members = this.#getWithDeleted ?? [...this.#state.current()];
+      const members = [...this.#state.current()];
       members.forEach((e) => this.entity.em.delete(e));
     }
   }
@@ -255,7 +266,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     });
     if (this.#state instanceof LoadedState) {
       this.#state.setLoaded([]);
-      this.resetCache();
+      this._resetCache();
     }
   }
 

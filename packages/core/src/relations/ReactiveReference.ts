@@ -30,8 +30,7 @@ import {
 import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
-import { failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
-import { type Reference } from "src/relations/Reference.ts";
+import { type Reference, failIfNewEntity, failNoId } from "src/relations/Reference.ts";
 import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleTarget, hasReactiveReadHook } from "src/relations/relationVisibility.ts";

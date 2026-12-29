@@ -16,8 +16,8 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
-import { failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
 import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
+import { failIfNewEntity, failNoId } from "src/relations/Reference.ts";
 import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";

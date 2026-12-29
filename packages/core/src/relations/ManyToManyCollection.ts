@@ -1,5 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
+import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import {
@@ -70,7 +71,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements Collection<T, U>
 {
-  cacheTargetId?: number;
   readonly #field: ManyToManyField;
   // Stores the `IS_LOADED` and `HAS_BEEN_SET` bits defined above.
   #flags: number;
@@ -266,7 +266,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   /** Clears both cached views when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): void {
-    const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    const targetId = requireCacheTargetId(this.#field, this.fieldName);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
       this.resetCache();

@@ -1398,6 +1398,48 @@ describe("ReactiveField", () => {
     expect(author.transientFields.numberOfBooksCache).toBe(0);
   });
 
+  it("keeps one entity's factory value when another entity recalculates the same field", async () => {
+    // Given Ann's factory pins her book count to 10
+    const em = newEntityManager();
+    const ann = newAuthor(em, { firstName: "Ann", withNumberOfBooks: 10 });
+    // And Bob has calculated his own book count
+    const bob = newAuthor(em, { firstName: "Bob" });
+    expect(bob.numberOfBooks.get).toBe(0);
+    // And we count Bob's onInvalidate calls
+    let invalidations = 0;
+    bob.transientFields.onNumberOfBooksInvalidate = () => {
+      invalidations++;
+    };
+    // When both authors gain a book
+    newBook(em, { author: ann });
+    newBook(em, { author: bob });
+    // Then Bob's onInvalidate has not fired yet before flush or read
+    expect(invalidations).toBe(0);
+    // When we flush
+    await em.flush();
+    // Then Bob's onInvalidate fired once during flush, Ann keeps her pinned count, and Bob saves his recalculated count
+    expect(invalidations).toBe(1);
+    expect(ann.numberOfBooks.get).toBe(10);
+    expect(bob.numberOfBooks.get).toBe(1);
+    expect(await select("authors")).toMatchObject([{ number_of_books: 10 }, { number_of_books: 1 }]);
+  });
+
+  it("keeps a factory value after the field's dependencies change", async () => {
+    // Given an author whose factory pins nickNamesUpper to a value that doesn't match its nickNames
+    const em = newEntityManager();
+    const author = newAuthor(em, { nickNames: ["n1"], withNickNamesUpper: ["PINNED"] });
+    expect(author.nickNamesUpper.get).toEqual(["PINNED"]);
+    // When the author's nickNames change
+    author.nickNames = ["n2"];
+    // Then the author still returns the pinned value
+    expect(author.nickNamesUpper.get).toEqual(["PINNED"]);
+    // When we flush
+    await em.flush();
+    // Then the author returns and saves the pinned value
+    expect(author.nickNamesUpper.get).toEqual(["PINNED"]);
+    expect(await select("authors")).toMatchObject([{ nick_names_upper: ["PINNED"] }]);
+  });
+
   it("load returns the stored value when no mutation might have changed it", async () => {
     // Given an author whose stored book count is stale in the database
     await insertAuthor({ first_name: "a1", number_of_books: 1 });

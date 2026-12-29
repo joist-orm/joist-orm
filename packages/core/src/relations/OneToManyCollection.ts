@@ -1,5 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
+import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
 import { getStoredField } from "src/fields.ts";
@@ -26,7 +27,7 @@ import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { EMPTY_FROZEN, compareValues, fail } from "src/utils.ts";
+import { EMPTY_FROZEN, compareValues } from "src/utils.ts";
 
 // `#flags` holds two orthogonal bits:
 //   - `0` (`!IS_LOADED && !HAS_BEEN_SET`): unloaded (edits live in `#extra`)
@@ -68,19 +69,18 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements Collection<T, U>
 {
-  cacheTargetId?: number;
   readonly #field: OneToManyField;
   // Stores the `IS_LOADED` and `HAS_BEEN_SET` bits defined above.
   #flags: number;
   // Records `CacheManager`'s version when we cached `#getSorted` or `#extra.allSorted`, or `-1` when uncached.
   #cacheVersion = -1;
-  // While loaded, holds a read-only array so `#buildView` can freeze clean results in place.
+  // While loaded, holds a read-only array so `_buildView` can freeze clean results in place.
   // The first edit calls `_mutableLoaded()` to copy that array into a `Set`.
   // While pending-set, holds the pending `Set`; while unloaded, stays `undefined`.
   #loaded: readonly U[] | Set<U> | undefined;
   // Caches the `.get` view directly on the collection so read-only `.get` calls never allocate `#extra`.
   #getSorted: U[] | undefined;
-  // `_getExtra()` allocates this object on demand, and `_maybeClearExtra()` clears it once all four fields are undefined.
+  // `_getExtra()` allocates this on demand, and `_maybeClearExtra()` releases it once all four fields are `undefined`.
   #extra: O2MExtra<U> | undefined;
 
   constructor(entity: T, field: OneToManyField) {
@@ -244,7 +244,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** Clears both cached views when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): void {
-    const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    const targetId = requireCacheTargetId(this.#field, this.fieldName);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
       this.resetCache();

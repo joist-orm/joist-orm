@@ -1,5 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import type { CacheManager } from "src/CacheManager.ts";
+import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { type Entity } from "src/Entity.ts";
 import type { IdOf } from "src/EntityManager.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
@@ -66,6 +67,23 @@ export interface ReactiveReference<T extends Entity, U extends Entity, N extends
   idUntaggedIfSet: string | undefined;
 }
 
+/**
+ * The opts for one reactive reference on one entity type, i.e. `Author.favoriteBook`.
+ *
+ * That type's entities share one opts object; see `lazyField`.
+ */
+export interface ReactiveReferenceOpts<
+  T extends Entity,
+  U extends Entity,
+  H extends ReactiveHint<T>,
+  N extends never | undefined,
+> {
+  readonly field: ManyToOneField;
+  readonly reactiveHint: H;
+  /** Calculates the target synchronously. An `AsyncReactiveReference` omits it and sets `asyncFn`. */
+  readonly fn?: (entity: Reacted<T, H>) => MaybeReactedEntity<U> | N;
+}
+
 export function hasReactiveReference<T extends Entity, U extends Entity, const H extends ReactiveHint<T>>(
   hint: H,
   fn: (entity: Reacted<T, H>) => MaybeReactedEntity<U>,
@@ -81,9 +99,11 @@ export function hasReactiveReference<
   const H extends ReactiveHint<T>,
   N extends never | undefined,
 >(hint: H, fn: (entity: Reacted<T, H>) => MaybeReactedEntity<U> | N): ReactiveReference<T, U, N> {
+  let opts: ReactiveReferenceOpts<T, U, H, N> | undefined;
   return lazyField((entity: T, _fieldName, m2o: ManyToOneField) => {
+    opts ??= { field: m2o, reactiveHint: hint, fn };
     const Relation = hasReactiveReadHook(entity) ? PluginReactiveReference : ReactiveReferenceImpl;
-    return new Relation<T, U, H, N>(entity, m2o, hint, fn);
+    return new Relation<T, U, H, N>(entity, opts);
   });
 }
 
@@ -126,8 +146,7 @@ export class ReactiveReferenceImpl<
   extends AbstractRelationImpl<T, U>
   implements ReactiveReference<T, U, N>, Recalcable
 {
-  cacheTargetId?: number;
-  readonly #field: ManyToOneField;
+  protected readonly opts: ReactiveReferenceOpts<T, U, H, N>;
   #loaded: U | N | typeof notLoaded = notLoaded;
   // Stores `true` when `loadHint` has fresh values, `cacheManager.epoch` when not, or `undefined` before checking.
   #hintLoaded: true | number | undefined = undefined;
@@ -137,17 +156,13 @@ export class ReactiveReferenceImpl<
   // and subclass state (`AsyncReactiveReferenceImpl.#isRecalced`), or -1 before the first sync.
   #cacheVersion = -1;
   #loadPromise: Promise<U | N> | undefined;
-  // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our stored value
-  #recalcPromise: Promise<U | N> | undefined;
+  // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our stored value.
+  // `AsyncReactiveReferenceImpl` shares this slot so it doesn't allocate a second promise field.
+  protected _recalcPromise: Promise<U | N> | undefined;
 
-  constructor(
-    entity: T,
-    field: ManyToOneField,
-    public reactiveHint: H,
-    private fn: (entity: Reacted<T, H>) => MaybeReactedEntity<U> | N,
-  ) {
+  constructor(entity: T, opts: ReactiveReferenceOpts<T, U, H, N>) {
     super(entity);
-    this.#field = field;
+    this.opts = opts;
   }
 
   /**
@@ -218,7 +233,7 @@ export class ReactiveReferenceImpl<
     if (!opts?.forceReload && this._isHintLoaded()) {
       return this._doGet(opts?.withDeleted === true, this.#cacheState !== "calculated");
     }
-    return (this.#recalcPromise ??= this.entity.em
+    return (this._recalcPromise ??= this.entity.em
       .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
       .then(() => {
         // Sync before setting `#hintLoaded = true` because `populate`'s `onAnyLoad` calls can advance our version.
@@ -232,7 +247,7 @@ export class ReactiveReferenceImpl<
         return result;
       })
       .finally(() => {
-        this.#recalcPromise = undefined;
+        this._recalcPromise = undefined;
       }));
   }
 
@@ -256,7 +271,7 @@ export class ReactiveReferenceImpl<
 
   /** Whether `loadHint` is loaded with fresh values so we can recalculate synchronously. */
   private _isHintLoaded(): boolean {
-    if (!this.canRecalcSynchronously) return false;
+    if (!this._canRecalcSynchronously) return false;
     const cacheManager = this.maybeResetCache();
     if (this.#hintLoaded === true) return true;
     if (this.#hintLoaded === cacheManager.epoch) return false;
@@ -269,7 +284,7 @@ export class ReactiveReferenceImpl<
   }
 
   protected get targetId(): number {
-    return this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    return requireCacheTargetId(this.opts.field, this.fieldName);
   }
 
   /** Clears `#hintLoaded`, `#cacheState`, and subclass caches when `CacheManager` advances past `#cacheVersion`. */
@@ -306,11 +321,11 @@ export class ReactiveReferenceImpl<
   /**
    * Whether `.get` can rerun `fn` synchronously when `loadHint` has fresh values.
    *
-   * `AsyncReactiveReference` returns `false` because its `fn` is async, so `.get` always serves the stored entity
+   * An `AsyncReactiveReference` has no synchronous `fn`, so `.get` always serves the stored entity
    * and `isLoaded`/`isLoadedForRecalc` don't check `loadHint`.
    */
-  protected get canRecalcSynchronously(): boolean {
-    return true;
+  private get _canRecalcSynchronously(): boolean {
+    return this.opts.fn !== undefined;
   }
 
   /** Records `value` as our loaded entity and notifies `CacheManager` so waiting caches can recalculate. */
@@ -350,8 +365,8 @@ export class ReactiveReferenceImpl<
         // Record a stale read only when `.get` can recalculate synchronously once more data loads.
         // `AsyncReactiveReference` never recalculates from `.get`, so `onAnyLoad` shouldn't invalidate it.
         this.#cacheState = "stored";
-        if (this.canRecalcSynchronously) {
-          cacheManager.recordStaleRead(this.targetId, this.#field);
+        if (this._canRecalcSynchronously) {
+          cacheManager.recordStaleRead(this.targetId, this.opts.field);
         }
       } else {
         const noun = this.entity.isNewEntity ? "derived" : "loaded";
@@ -373,7 +388,9 @@ export class ReactiveReferenceImpl<
 
   private _calculate(withDeleted: boolean): U | N {
     const { cacheManager, isValidating } = getEmInternalApi(this.entity.em);
-    const newValue = this._filterDeleted(this.fn(this.entity as any) as any, withDeleted);
+    // `_doGet` calls us only when `_isHintLoaded()` is true, which requires `fn`
+    const fn = this.opts.fn!;
+    const newValue = this._filterDeleted(fn(this.entity as any) as any, withDeleted);
     // It's cheap to set this every time we're called, i.e. even if it's not the
     // official "being called during em.flush" update (...unless we're accessing it
     // during the validate phase of `em.flush`, then skip it to avoid tripping up
@@ -390,7 +407,7 @@ export class ReactiveReferenceImpl<
   }
 
   get fieldValue(): U | N {
-    return getFieldByMetadata(this.entity, this.#field);
+    return getFieldByMetadata(this.entity, this.opts.field);
   }
 
   get getWithDeleted(): U | N {
@@ -432,7 +449,7 @@ export class ReactiveReferenceImpl<
     this.resetCache();
     this.#cacheVersion = -1;
     this.#loadPromise = undefined;
-    this.#recalcPromise = undefined;
+    this._recalcPromise = undefined;
   }
 
   import(other: ReactiveReferenceImpl<T, U, H, N>, findEntity: (e: U) => U): void {
@@ -511,19 +528,23 @@ export class ReactiveReferenceImpl<
 
   // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
   current(opts?: { withDeleted?: boolean }): U | DbId | N {
-    const current = getFieldByMetadata(this.entity, this.#field);
+    const current = getFieldByMetadata(this.entity, this.opts.field);
     if (current !== undefined && isEntity(current)) {
       return this._filterDeleted(current as U, opts?.withDeleted === true);
     }
     return current;
   }
 
+  get reactiveHint(): H {
+    return this.opts.reactiveHint;
+  }
+
   get fieldName(): string {
-    return this.#field.fieldName;
+    return this.opts.field.fieldName;
   }
 
   public get otherMeta(): EntityMetadata<U> {
-    return this.#field.otherMetadata();
+    return this.opts.field.otherMetadata();
   }
 
   public get hasBeenSet(): boolean {

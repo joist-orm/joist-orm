@@ -152,9 +152,9 @@ import { type SqlFragment, renderQuery, renderSql, renderStatement } from "src/q
 import { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
 import { followReverseHint } from "src/reactivity/reactiveHints.ts";
 import { type AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
-import { AsyncMethodPopulateSecret } from "src/relations/AsyncMethodSymbols.ts";
 import { AsyncPropertyImpl } from "src/relations/AsyncProperty.ts";
 import { type Collection } from "src/relations/Collection.ts";
+import { AsyncMethodPopulateSecret } from "src/relations/hasAsyncMethod.ts";
 import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } from "src/relations/index.ts";
 import { type LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
 import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";

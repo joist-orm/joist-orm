@@ -236,6 +236,31 @@ describe("EntityMetrics", () => {
       expect(evaluation(firstMetrics, "numberOfBooks")?.count).toBe(2);
     });
 
+    it("counts an inherited reactive field's calculations separately for each subtype", () => {
+      // Given a small and a large publisher that both inherit Publisher's bookAdvanceTitlesSnapshot
+      const em = newEntityManager();
+      const small = newSmallPublisher(em, { name: "Small" });
+      const large = newLargePublisher(em, { name: "Large" });
+      const metrics = new EntityMetrics();
+      em.setMetrics(metrics);
+      // And both publishers have calculated their snapshot
+      expect(small.bookAdvanceTitlesSnapshot.get).toBe("Small");
+      expect(large.bookAdvanceTitlesSnapshot.get).toBe("Large");
+      // When we rename the small publisher once and the large publisher twice, reading the snapshot after each rename
+      small.name = "Small 2";
+      large.name = "Large 2";
+      expect(small.bookAdvanceTitlesSnapshot.get).toBe("Small 2");
+      expect(large.bookAdvanceTitlesSnapshot.get).toBe("Large 2");
+      large.name = "Large 3";
+      expect(large.bookAdvanceTitlesSnapshot.get).toBe("Large 3");
+      // Then SmallPublisher counts 2 calculations: the first read and the read after its rename
+      expect(evaluation(metrics, "bookAdvanceTitlesSnapshot", "SmallPublisher")?.count).toBe(2);
+      // And LargePublisher counts 3: the first read and the read after each rename
+      expect(evaluation(metrics, "bookAdvanceTitlesSnapshot", "LargePublisher")?.count).toBe(3);
+      // And the abstract Publisher type has no count
+      expect(evaluation(metrics, "bookAdvanceTitlesSnapshot", "Publisher")).toBeUndefined();
+    });
+
     it("resumes the right totals when an EntityManager changes collectors", () => {
       // Given an author's first calculation collected for one request
       const em = newEntityManager();

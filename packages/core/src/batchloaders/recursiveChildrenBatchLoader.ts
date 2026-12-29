@@ -84,7 +84,7 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
       if (parentId !== undefined) {
         const parent = api.getEntityByDbId(meta, parentId)!;
         // `groupBy` grows arrays via `.push()`, so spread into an exact-sized `PACKED_ELEMENTS` array
-        // before `OneToManyCollection.#buildView` freezes it in place.
+        // before `OneToManyCollection._buildView` freezes it in place.
         api.setPreloadedRelation(parent, o2m.fieldName, [...children]);
         // I thought we could delay calling this, but currently `em.populate` calls `preload()` explicitly
         (parent as any)[o2m.fieldName].preload();

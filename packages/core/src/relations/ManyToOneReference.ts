@@ -365,8 +365,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     }
   }
 
-  // We declare helper methods with TypeScript `private` instead of JS `#private`.
-  // In V8, any `#method` adds a private brand slot (+8 B) to every `ManyToOneReferenceImpl` instance.
+  // We use `private _...` instead of `#` for helper methods to keep instances small; see `AbstractPropertyImpl`.
 
   /**
    * Returns the raw foreign key value (a `DbId`, a new target entity, or `undefined`).

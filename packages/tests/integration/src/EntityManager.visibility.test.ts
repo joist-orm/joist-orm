@@ -8,7 +8,14 @@ import {
   runInTrustedContext,
 } from "joist-orm";
 import { Author, Book, ParentGroup } from "src/entities";
-import { insertAuthor, insertBook, insertParentGroup, insertSmallPublisher, select } from "src/entities/inserts";
+import {
+  insertAuthor,
+  insertBook,
+  insertParentGroup,
+  insertSmallPublisher,
+  select,
+  update,
+} from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("EntityManager.visibility", () => {
@@ -788,6 +795,55 @@ describe("EntityManager.visibility", () => {
     // Then flush recalculates nickNamesUpper in trusted context and the plugin denies untrusted reads of nickNames
     expect(author.nickNamesUpper.get).toEqual(["N2"]);
     expect(() => author.nickNames).toThrow("Cannot read nickNames");
+  });
+
+  it("applies a plugin's field permissions only in that plugin's EntityManager", async () => {
+    // Given a caller without plugins has already calculated a1's nickNamesUpper
+    await insertAuthor({ first_name: "a1", nick_names: ["n1"] });
+    const openEm = newEntityManager();
+    const openAuthor = await openEm.load(Author, "a:1");
+    openAuthor.nickNames = ["n2"];
+    expect(openAuthor.nickNamesUpper.get).toEqual(["N2"]);
+    // And a second EntityManager has a plugin that denies untrusted reads of nickNames
+    const guardedEm = newEntityManager();
+    guardedEm.addPlugin(new FieldVisibilityPlugin("nickNames"));
+    const guardedAuthor = await guardedEm.load(Author, "a:1");
+    // And trusted code changes the guarded author's nickNames
+    runInTrustedContext(() => {
+      guardedAuthor.nickNames = ["n3"];
+    });
+    // When the guarded caller reads nickNamesUpper
+    const guardedNames = guardedAuthor.nickNamesUpper.get;
+    // Then the calculation can read nickNames, but the guarded caller can't
+    expect(guardedNames).toEqual(["N3"]);
+    expect(() => guardedAuthor.nickNames).toThrow("Cannot read nickNames");
+    // When another caller without plugins changes the same author's nickNames
+    const laterAuthor = await newEntityManager().load(Author, "a:1");
+    laterAuthor.nickNames = ["n4"];
+    // Then that caller can read both nickNamesUpper and nickNames
+    expect(laterAuthor.nickNamesUpper.get).toEqual(["N4"]);
+    expect(laterAuthor.nickNames).toEqual(["n4"]);
+  });
+
+  it("rejects reads of a reactive reference's hidden target only in the EntityManager with the plugin", async () => {
+    // Given a1's stored favorite book is loaded in an EntityManager without plugins
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await update("authors", { id: 1, favorite_book_id: 1 });
+    const openEm = newEntityManager();
+    const openAuthor = await openEm.load(Author, "a:1", "favoriteBook");
+    // And a second EntityManager loads the same author and book before a plugin hides the book
+    const guardedEm = newEntityManager();
+    const plugin = new VisibilityPlugin();
+    guardedEm.addPlugin(plugin);
+    const guardedAuthor = await guardedEm.load(Author, "a:1", "favoriteBook");
+    plugin.hiddenId = "b:1";
+    plugin.invalidatePermissions();
+    // When the caller without plugins reads the favorite book
+    const openBook = openAuthor.favoriteBook.get;
+    // Then that caller gets the book, but the guarded caller's read fails
+    expect(openBook).toMatchEntity({ title: "b1" });
+    expect(() => guardedAuthor.favoriteBook.get).toThrow("No read permission for Author.favoriteBook target");
   });
 });
 

@@ -10,6 +10,26 @@ import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleMutation, filterVisible } from "src/relations/relationVisibility.ts";
 import { remove } from "src/utils.ts";
 
+/**
+ * The opts for one `ManyToManyLargeCollection` field on one entity type, i.e. `Book.tags`.
+ *
+ * That type's entities share one opts object; see `lazyField`.
+ */
+interface ManyToManyLargeCollectionOpts<T extends Entity, U extends Entity> {
+  readonly joinTableName: string;
+  // I.e. when entity = Book:
+  // fieldName == tags, because it's our collection to tags
+  // columnName = book_id, what we use as the `where book_id = us` to find our join table rows
+  // otherFieldName = books, how tags points to us
+  // otherColumnName = tag_id, how the other side finds its join table rows
+  readonly fieldName: keyof T & string;
+  readonly columnName: string;
+  readonly otherMeta: EntityMetadata<U>;
+  readonly otherFieldName: keyof U & string;
+  readonly otherColumnName: string;
+  readonly hasJoinTableId: boolean;
+}
+
 /** An alias for creating `ManyToManyLargeCollection`s. */
 export function hasLargeManyToMany<T extends Entity, U extends Entity>(
   joinTableName: string,
@@ -18,20 +38,19 @@ export function hasLargeManyToMany<T extends Entity, U extends Entity>(
   otherColumnName: string,
   hasJoinTableId: boolean,
 ): LargeCollection<T, U> {
-  let otherMeta: EntityMetadata<U>;
+  let opts: ManyToManyLargeCollectionOpts<T, U> | undefined;
   return lazyField((entity: T, fieldName) => {
-    otherMeta ??= resolveOtherMeta(entity, fieldName);
-    const Relation = hasVisibilityHook(entity) ? PluginManyToManyLargeCollection : ManyToManyLargeCollection;
-    return new Relation<T, U>(
+    opts ??= {
       joinTableName,
-      entity,
-      fieldName as keyof T & string,
+      fieldName: fieldName as keyof T & string,
       columnName,
-      otherMeta,
+      otherMeta: resolveOtherMeta(entity, fieldName),
       otherFieldName,
       otherColumnName,
       hasJoinTableId,
-    );
+    };
+    const Relation = hasVisibilityHook(entity) ? PluginManyToManyLargeCollection : ManyToManyLargeCollection;
+    return new Relation<T, U>(entity, opts);
   });
 }
 
@@ -39,27 +58,20 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
   declare [RelationT]: T;
   declare [RelationU]: U;
 
-  // Even though a large collection can never be loaded, we do track local
-  // mutations so that `find` can be accurate.
-  #locallyAdded: U[] = [];
-  #locallyRemoved: U[] = [];
-  isLoaded = false;
+  readonly #entity: T;
+  readonly #opts: ManyToManyLargeCollectionOpts<T, U>;
+  // Allocate these arrays on the first edit so unmodified collections don't retain empty arrays.
+  #locallyAdded: U[] | undefined;
+  #locallyRemoved: U[] | undefined;
 
-  constructor(
-    public joinTableName: string,
-    // I.e. when entity = Book:
-    // fieldName == tags, because it's our collection to tags
-    // columnName = book_id, what we use as the `where book_id = us` to find our join table rows
-    // otherFieldName = books, how tags points to us
-    // otherColumnName = tag_id, how the other side finds its join table rows
-    public entity: T,
-    public fieldName: keyof T & string,
-    public columnName: string,
-    public otherMeta: EntityMetadata,
-    public otherFieldName: keyof U & string,
-    public otherColumnName: string,
-    public hasJoinTableId: boolean = true,
-  ) {}
+  constructor(entity: T, opts: ManyToManyLargeCollectionOpts<T, U>) {
+    this.#entity = entity;
+    this.#opts = opts;
+  }
+
+  get isLoaded(): boolean {
+    return false;
+  }
 
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
@@ -68,12 +80,12 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
     // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query
-    const localAdd = this.#locallyAdded.find((u) => getDbId(u) === otherId);
+    const localAdd = this.#locallyAdded?.find((u) => getDbId(u) === otherId);
     if (localAdd) {
       return localAdd;
     }
 
-    const localRemove = this.#locallyRemoved.find((u) => getDbId(u) === otherId);
+    const localRemove = this.#locallyRemoved?.find((u) => getDbId(u) === otherId);
     if (localRemove) {
       return undefined;
     }
@@ -94,12 +106,12 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
   }
 
   async includes(other: U): Promise<boolean> {
-    const localAdd = this.#locallyAdded.includes(other);
+    const localAdd = this.#locallyAdded?.includes(other);
     if (localAdd) {
       return true;
     }
 
-    const localRemove = this.#locallyRemoved.includes(other);
+    const localRemove = this.#locallyRemoved?.includes(other);
     if (localRemove) {
       return false;
     }
@@ -118,17 +130,19 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
   }
 
   add(other: U, percolated = false): void {
-    remove(this.#locallyRemoved, other);
-    if (!this.#locallyAdded.includes(other)) {
-      this.#locallyAdded.push(other);
+    if (this.#locallyRemoved) remove(this.#locallyRemoved, other);
+    const added = (this.#locallyAdded ??= []);
+    if (!added.includes(other)) {
+      added.push(other);
     }
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
   }
 
   remove(other: U, percolated = false): void {
-    remove(this.#locallyAdded, other);
-    if (!this.#locallyRemoved.includes(other)) {
-      this.#locallyRemoved.push(other);
+    if (this.#locallyAdded) remove(this.#locallyAdded, other);
+    const removed = (this.#locallyRemoved ??= []);
+    if (!removed.includes(other)) {
+      removed.push(other);
     }
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).remove(this.entity, true);
   }
@@ -137,14 +151,46 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
     return false;
   }
 
+  get entity(): T {
+    return this.#entity;
+  }
+
   toString(): string {
     return `ManyToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
   // Internal API
 
+  get joinTableName(): string {
+    return this.#opts.joinTableName;
+  }
+
+  get fieldName(): keyof T & string {
+    return this.#opts.fieldName;
+  }
+
+  get columnName(): string {
+    return this.#opts.columnName;
+  }
+
   get meta(): EntityMetadata {
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
+  }
+
+  get otherMeta(): EntityMetadata<U> {
+    return this.#opts.otherMeta;
+  }
+
+  get otherFieldName(): keyof U & string {
+    return this.#opts.otherFieldName;
+  }
+
+  get otherColumnName(): string {
+    return this.#opts.otherColumnName;
+  }
+
+  get hasJoinTableId(): boolean {
+    return this.#opts.hasJoinTableId;
   }
 }
 

@@ -25,15 +25,17 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 
   readonly #entity: T;
   readonly #field: LargeOneToManyField;
-  // Even though a large collection can never be loaded, we do track local
-  // mutations so that `find` can be accurate.
-  #locallyAdded: U[] = [];
-  #locallyRemoved: U[] = [];
-  isLoaded = false;
+  // Allocate these arrays on the first edit so unmodified collections don't retain empty arrays.
+  #locallyAdded: U[] | undefined;
+  #locallyRemoved: U[] | undefined;
 
   constructor(entity: T, field: LargeOneToManyField) {
     this.#entity = entity;
     this.#field = field;
+  }
+
+  get isLoaded(): boolean {
+    return false;
   }
 
   async find(id: IdOf<U>): Promise<U | undefined> {
@@ -42,11 +44,11 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
     if (otherId === undefined) return undefined;
     // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query
-    const localAdd = this.#locallyAdded.find((u) => getDbId(u) === otherId);
+    const localAdd = this.#locallyAdded?.find((u) => getDbId(u) === otherId);
     if (localAdd) {
       return localAdd;
     }
-    const localRemove = this.#locallyRemoved.find((u) => getDbId(u) === otherId);
+    const localRemove = this.#locallyRemoved?.find((u) => getDbId(u) === otherId);
     if (localRemove) {
       return undefined;
     }
@@ -70,18 +72,20 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
   }
 
   add(other: U): void {
-    remove(this.#locallyRemoved, other);
-    if (!this.#locallyAdded.includes(other)) {
-      this.#locallyAdded.push(other);
+    if (this.#locallyRemoved) remove(this.#locallyRemoved, other);
+    const added = (this.#locallyAdded ??= []);
+    if (!added.includes(other)) {
+      added.push(other);
     }
     // This will no-op and mark other dirty if necessary
     this._getOtherRelation(other).set(this.entity);
   }
 
   remove(other: U): void {
-    remove(this.#locallyAdded, other);
-    if (!this.#locallyRemoved.includes(other)) {
-      this.#locallyRemoved.push(other);
+    if (this.#locallyAdded) remove(this.#locallyAdded, other);
+    const removed = (this.#locallyRemoved ??= []);
+    if (!removed.includes(other)) {
+      removed.push(other);
     }
     // This will no-op and mark other dirty if necessary
     this._getOtherRelation(other).set(undefined);
@@ -91,7 +95,7 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
     return false;
   }
 
-  get entity(): Entity {
+  get entity(): T {
     return this.#entity;
   }
 

@@ -42,6 +42,9 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements ReactiveManyToManyOtherSide<T, U>, ManyToManyLike
 {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+
   #field: ManyToManyField;
   // Loading state
   #isLoaded: boolean = false;
@@ -73,17 +76,40 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return this.#isLoaded;
   }
 
-  private _resetCache(): void {
-    this.#get = undefined;
-    this.#getWithDeleted = undefined;
-  }
-
   get get(): U[] {
     return this._doGet(false);
   }
 
   get getWithDeleted(): U[] {
     return this._doGet(true);
+  }
+
+  get hasBeenSet(): boolean {
+    return false;
+  }
+
+  public toString(): string {
+    return `ReactiveManyToManyOtherSide(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
+  }
+
+  get isPreloaded(): boolean {
+    // Only the controlling side derives membership; this inverse just reads its materialized rows.
+    // Unlike ReactiveManyToMany, there is no derivation for populate's preload shortcut to skip.
+    return isPreloaded(this);
+  }
+
+  preload(): void {
+    if (getPreloadedForLoad(this)) {
+      this.#isLoaded = true;
+      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+    }
+  }
+
+  import(other: ReactiveManyToManyOtherSideImpl<T, U>, mapEntity: (entity: Entity) => Entity): void {
+    if (!other.#isLoaded) return;
+    // Copy the complete membership, including authors the current caller can't see.
+    getEmInternalApi(this.entity.em).joinRows(this).importRows(this, other, mapEntity);
+    this.#isLoaded = true;
   }
 
   set(): void {
@@ -111,6 +137,10 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return this.#field.fieldName;
   }
 
+  get otherFieldName(): string {
+    return this.#field.otherFieldName;
+  }
+
   // Properties for JoinRows/ManyToManyCollection compatibility
   get meta(): EntityMetadata {
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
@@ -134,38 +164,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 
   get hasJoinTableId(): boolean {
     return this.#field.hasJoinTableId;
-  }
-
-  get otherFieldName(): string {
-    return this.#field.otherFieldName;
-  }
-
-  get hasBeenSet(): boolean {
-    return false;
-  }
-
-  get isPreloaded(): boolean {
-    // Only the controlling side derives membership; this inverse just reads its materialized rows.
-    // Unlike ReactiveManyToMany, there is no derivation for populate's preload shortcut to skip.
-    return isPreloaded(this);
-  }
-
-  preload(): void {
-    if (getPreloadedForLoad(this)) {
-      this.#isLoaded = true;
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-    }
-  }
-
-  import(other: ReactiveManyToManyOtherSideImpl<T, U>, mapEntity: (entity: Entity) => Entity): void {
-    if (!other.#isLoaded) return;
-    // Copy the complete membership, including authors the current caller can't see.
-    getEmInternalApi(this.entity.em).joinRows(this).importRows(this, other, mapEntity);
-    this.#isLoaded = true;
-  }
-
-  public toString(): string {
-    return `ReactiveManyToManyOtherSide(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
   }
 
   private _doGet(withDeleted: boolean): U[] {
@@ -195,8 +193,10 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     }
   }
 
-  declare [RelationT]: T;
-  declare [RelationU]: U;
+  private _resetCache(): void {
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
+  }
 }
 
 /** Projects the inverse of a derived collection without changing its canonical contents. */
@@ -206,16 +206,16 @@ class PluginReactiveManyToManyOtherSide<T extends Entity, U extends Entity> exte
 > {
   readonly #visible = new VisibleMembersCache<U>(this);
 
+  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
+    return this.#visible.read(await super.load(opts), opts?.withDeleted);
+  }
+
   override get get(): U[] {
     return this.#visible.read(super.get, false);
   }
 
   override get getWithDeleted(): U[] {
     return this.#visible.read(super.getWithDeleted, true);
-  }
-
-  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
-    return this.#visible.read(await super.load(opts), opts?.withDeleted);
   }
 }
 

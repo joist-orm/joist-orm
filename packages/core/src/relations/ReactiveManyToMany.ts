@@ -68,8 +68,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   extends AbstractRelationImpl<T, U[]>
   implements ReactiveManyToMany<T, U>, Recalcable
 {
-  readonly #opts: ReactiveManyToManyOpts<T, U, H>;
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 
+  readonly #opts: ReactiveManyToManyOpts<T, U, H>;
   // Stores either the loaded join-table members or the last calculated members, or `undefined` before either runs.
   #loaded: readonly U[] | undefined;
   // Recalculation needs the old membership even when the derivation hint is already loaded.
@@ -114,6 +116,30 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   /**
+   * Whether `.get` can return members without throwing, either from loaded members or by calculating a new
+   * entity's members from `loadHint`.
+   */
+  get isLoaded(): boolean {
+    return this.#loaded !== undefined || this._isHintLoaded();
+  }
+
+  get get(): U[] {
+    return this._doGet(false);
+  }
+
+  get getWithDeleted(): U[] {
+    return this._doGet(true);
+  }
+
+  get hasBeenSet(): boolean {
+    return true;
+  }
+
+  public toString(): string {
+    return `ReactiveManyToMany(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
+  }
+
+  /**
    * Returns our stored members without recalculating them, even if a mutation might have changed them.
    *
    * `em.populate` calls this. A new entity has no join rows to load, so we calculate its members instead.
@@ -130,6 +156,14 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
         this.#loadStoredPromise = undefined;
       }));
     return this._doGet(opts?.withDeleted === true);
+  }
+
+  /** Whether `.get` will return fresh (non-stale) members, so a downstream derived field can recalculate from us. */
+  get isLoadedForRecalc(): boolean {
+    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this._targetId)) {
+      return this._isHintLoaded();
+    }
+    return this.#loaded !== undefined || this._isHintLoaded();
   }
 
   /**
@@ -180,55 +214,115 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this._doGet(opts?.withDeleted === true);
   }
 
-  /**
-   * Whether `.get` can return members without throwing, either from loaded members or by calculating a new
-   * entity's members from `loadHint`.
-   */
-  get isLoaded(): boolean {
-    return this.#loaded !== undefined || this._isHintLoaded();
-  }
-
-  /** Whether `.get` will return fresh (non-stale) members, so a downstream derived field can recalculate from us. */
-  get isLoadedForRecalc(): boolean {
-    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this._targetId)) {
-      return this._isHintLoaded();
-    }
-    return this.#loaded !== undefined || this._isHintLoaded();
-  }
-
-  /** Whether join rows and `loadHint` are loaded with fresh values so we can recalculate synchronously. */
-  private _isHintLoaded(): boolean {
-    if (!this.#isJoinTableLoaded) return false;
-    const cacheManager = this._maybeResetCache();
-    if (this.#hintLoaded === true) return true;
-    if (this.#hintLoaded === cacheManager.loadVersion) return false;
-    if (isLoadedForRecalc(this.entity, this.loadHint)) {
-      this.#hintLoaded = true;
-      return true;
-    }
-    this.#hintLoaded = cacheManager.loadVersion;
+  get isPreloaded(): boolean {
+    // isPreloaded lets populate skip load(), but stored rows alone cannot satisfy a pending derivation.
+    // Keep that shortcut disabled. RunPlugin calls preload() explicitly with already-derived membership.
     return false;
   }
 
-  private get _targetId(): number {
-    return requireCacheTargetId(this.#opts.field, this.fieldName);
-  }
-
-  /** Clears `#hintLoaded`, `#cacheState`, and frozen views when `CacheManager` advances past `#cacheVersion`. */
-  private _maybeResetCache(): CacheManager {
-    const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(this._targetId);
-    if (this.#cacheVersion !== version) {
-      this._resetCache();
-      this.#cacheVersion = version;
+  /** Installs materialized membership without deriving, e.g. when RunPlugin mirrors a flush. */
+  preload(): void {
+    if (this.entity.isNewEntity) return;
+    const api = getEmInternalApi(this.entity.em);
+    const preloaded = api.takePreloadedRelation<U>(this.entity, this.fieldName);
+    if (preloaded) {
+      this.#isJoinTableLoaded = true;
+      this._markLoaded(preloaded);
     }
-    return cacheManager;
   }
 
-  private _resetCache(): void {
-    this.#hintLoaded = undefined;
-    this.#cacheState = false;
-    this._resetViews();
+  import(
+    other: ReactiveManyToManyImpl<T, U, H>,
+    _: unknown,
+    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): void {
+    this.#loaded = mapEntities(other.#loaded);
+    // A fork copies members, not `JoinRows`. New entities have no join rows in the DB, while persisted
+    // entities must load their own join rows in this EM before recalculating.
+    this.#isJoinTableLoaded = this.entity.isNewEntity;
+    // The first read syncs with the receiving entity manager's `CacheManager`.
+    this._resetCache();
+    this.#cacheVersion = -1;
+    this.#viewsVersion = -1;
+  }
+
+  /** Returns the stored membership without deriving or queuing join-row changes. */
+  current(): readonly U[] {
+    return (
+      this.#loaded ??
+      (getEmInternalApi(this.entity.em).joinRows(this).getOthers(this.columnName, this.entity) as readonly U[])
+    );
+  }
+
+  set(): void {
+    fail(`Cannot set ${this.entity}.${this.fieldName} ReactiveManyToMany directly.`);
+  }
+
+  setFromOpts(_others: U[]): void {
+    throw new Error(`ReactiveManyToMany ${this.entity}.${this.fieldName} cannot be set via opts`);
+  }
+
+  maybeCascadeDelete(): void {
+    if (this._isCascadeDelete) {
+      const jr = getEmInternalApi(this.entity.em).joinRows(this);
+      (jr.getOthers(this.columnName, this.entity) as readonly U[]).forEach((e) => this.entity.em.delete(e));
+    }
+  }
+
+  async cleanupOnEntityDeleted(): Promise<void> {
+    // Required relations may already be detached, so remove stored/pending rows without deriving.
+    if (!this.#isJoinTableLoaded) await this._loadFromJoinTable();
+    const jr = getEmInternalApi(this.entity.em).joinRows(this);
+    const existing = jr.getOthers(this.columnName, this.entity) as readonly U[];
+    for (const entity of existing) jr.addRemove(this, this.entity, entity);
+    this.#loaded = [];
+    this._resetCache();
+  }
+
+  get field(): ManyToManyField {
+    return this.#opts.field;
+  }
+
+  get fieldName(): string {
+    return this.#opts.field.fieldName;
+  }
+
+  get otherFieldName(): string {
+    return this.#opts.field.otherFieldName;
+  }
+
+  // Properties needed for JoinRows/ManyToManyCollection compatibility
+  get meta(): EntityMetadata {
+    return getMetadataForField(getMetadata(this.entity), this.fieldName);
+  }
+
+  get otherMeta(): EntityMetadata {
+    return this.#opts.field.otherMetadata();
+  }
+
+  get joinTableName(): string {
+    return this.#opts.field.joinTableName;
+  }
+
+  get columnName(): string {
+    return this.#opts.field.columnNames[0];
+  }
+
+  get otherColumnName(): string {
+    return this.#opts.field.columnNames[1];
+  }
+
+  get hasJoinTableId(): boolean {
+    return this.#opts.field.hasJoinTableId;
+  }
+
+  get reactiveHint(): H {
+    return this.#opts.reactiveHint;
+  }
+
+  get loadHint(): any {
+    const meta = getMetadata(this.entity);
+    return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
 
   /**
@@ -246,6 +340,28 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       if (unpersisted) return freezeMembersView(unpersisted, withDeleted);
     }
     return this._readViews(this.#loaded ?? [], withDeleted);
+  }
+
+  /** Records loaded join-table members and notifies `CacheManager` so dependent caches can recalculate. */
+  private _markLoaded(loaded: readonly U[]): void {
+    this.#loaded = loaded;
+    this.#cacheState = false;
+    this._resetViews();
+    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+  }
+
+  /** Whether join rows and `loadHint` are loaded with fresh values so we can recalculate synchronously. */
+  private _isHintLoaded(): boolean {
+    if (!this.#isJoinTableLoaded) return false;
+    const cacheManager = this._maybeResetCache();
+    if (this.#hintLoaded === true) return true;
+    if (this.#hintLoaded === cacheManager.loadVersion) return false;
+    if (isLoadedForRecalc(this.entity, this.loadHint)) {
+      this.#hintLoaded = true;
+      return true;
+    }
+    this.#hintLoaded = cacheManager.loadVersion;
+    return false;
   }
 
   /**
@@ -307,145 +423,6 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return undefined;
   }
 
-  get getWithDeleted(): U[] {
-    return this._doGet(true);
-  }
-
-  get get(): U[] {
-    return this._doGet(false);
-  }
-
-  /** Returns the stored membership without deriving or queuing join-row changes. */
-  current(): readonly U[] {
-    return (
-      this.#loaded ??
-      (getEmInternalApi(this.entity.em).joinRows(this).getOthers(this.columnName, this.entity) as readonly U[])
-    );
-  }
-
-  set(): void {
-    fail(`Cannot set ${this.entity}.${this.fieldName} ReactiveManyToMany directly.`);
-  }
-
-  get loadHint(): any {
-    const meta = getMetadata(this.entity);
-    return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
-  }
-
-  setFromOpts(_others: U[]): void {
-    throw new Error(`ReactiveManyToMany ${this.entity}.${this.fieldName} cannot be set via opts`);
-  }
-
-  maybeCascadeDelete(): void {
-    if (this._isCascadeDelete) {
-      const jr = getEmInternalApi(this.entity.em).joinRows(this);
-      (jr.getOthers(this.columnName, this.entity) as readonly U[]).forEach((e) => this.entity.em.delete(e));
-    }
-  }
-
-  async cleanupOnEntityDeleted(): Promise<void> {
-    // Required relations may already be detached, so remove stored/pending rows without deriving.
-    if (!this.#isJoinTableLoaded) await this._loadFromJoinTable();
-    const jr = getEmInternalApi(this.entity.em).joinRows(this);
-    const existing = jr.getOthers(this.columnName, this.entity) as readonly U[];
-    for (const entity of existing) jr.addRemove(this, this.entity, entity);
-    this.#loaded = [];
-    this._resetCache();
-  }
-
-  get reactiveHint(): H {
-    return this.#opts.reactiveHint;
-  }
-
-  // Properties needed for JoinRows/ManyToManyCollection compatibility
-  get meta(): EntityMetadata {
-    return getMetadataForField(getMetadata(this.entity), this.fieldName);
-  }
-
-  get field(): ManyToManyField {
-    return this.#opts.field;
-  }
-
-  get fieldName(): string {
-    return this.#opts.field.fieldName;
-  }
-
-  get otherMeta(): EntityMetadata {
-    return this.#opts.field.otherMetadata();
-  }
-
-  get joinTableName(): string {
-    return this.#opts.field.joinTableName;
-  }
-
-  get columnName(): string {
-    return this.#opts.field.columnNames[0];
-  }
-
-  get otherColumnName(): string {
-    return this.#opts.field.columnNames[1];
-  }
-
-  get hasJoinTableId(): boolean {
-    return this.#opts.field.hasJoinTableId;
-  }
-
-  get otherFieldName(): string {
-    return this.#opts.field.otherFieldName;
-  }
-
-  get hasBeenSet(): boolean {
-    return true;
-  }
-
-  get isPreloaded(): boolean {
-    // isPreloaded lets populate skip load(), but stored rows alone cannot satisfy a pending derivation.
-    // Keep that shortcut disabled. RunPlugin calls preload() explicitly with already-derived membership.
-    return false;
-  }
-
-  /** Installs materialized membership without deriving, e.g. when RunPlugin mirrors a flush. */
-  preload(): void {
-    if (this.entity.isNewEntity) return;
-    const api = getEmInternalApi(this.entity.em);
-    const preloaded = api.takePreloadedRelation<U>(this.entity, this.fieldName);
-    if (preloaded) {
-      this.#isJoinTableLoaded = true;
-      this._markLoaded(preloaded);
-    }
-  }
-
-  import(
-    other: ReactiveManyToManyImpl<T, U, H>,
-    _: unknown,
-    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
-  ): void {
-    this.#loaded = mapEntities(other.#loaded);
-    // A fork copies members, not `JoinRows`. New entities have no join rows in the DB, while persisted
-    // entities must load their own join rows in this EM before recalculating.
-    this.#isJoinTableLoaded = this.entity.isNewEntity;
-    // The first read syncs with the receiving entity manager's `CacheManager`.
-    this._resetCache();
-    this.#cacheVersion = -1;
-    this.#viewsVersion = -1;
-  }
-
-  public toString(): string {
-    return `ReactiveManyToMany(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
-  }
-
-  private get _isCascadeDelete(): boolean {
-    return isCascadeDelete(this, this.#opts.field.fieldName);
-  }
-
-  /** Records loaded join-table members and notifies `CacheManager` so dependent caches can recalculate. */
-  private _markLoaded(loaded: readonly U[]): void {
-    this.#loaded = loaded;
-    this.#cacheState = false;
-    this._resetViews();
-    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-  }
-
   /** Returns a cached frozen view of `members`, clearing both views when `CacheManager` advances past `#viewsVersion`. */
   private _readViews(members: readonly U[], withDeleted: boolean): U[] {
     const viewTargetId =
@@ -460,6 +437,27 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const view = freezeMembersView(members, withDeleted);
     if (withDeleted) return (this.#getWithDeleted = view);
     return (this.#get = view);
+  }
+
+  private get _targetId(): number {
+    return requireCacheTargetId(this.#opts.field, this.fieldName);
+  }
+
+  /** Clears `#hintLoaded`, `#cacheState`, and frozen views when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): CacheManager {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    const version = cacheManager.versionOf(this._targetId);
+    if (this.#cacheVersion !== version) {
+      this._resetCache();
+      this.#cacheVersion = version;
+    }
+    return cacheManager;
+  }
+
+  private _resetCache(): void {
+    this.#hintLoaded = undefined;
+    this.#cacheState = false;
+    this._resetViews();
   }
 
   /** Clears both frozen member views without changing `#cacheState`. */
@@ -502,8 +500,9 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
   }
 
-  declare [RelationT]: T;
-  declare [RelationU]: U;
+  private get _isCascadeDelete(): boolean {
+    return isCascadeDelete(this, this.#opts.field.fieldName);
+  }
 }
 
 /** Projects derived membership after business logic has evaluated its complete dependencies. */
@@ -513,6 +512,15 @@ class PluginReactiveManyToMany<
   H extends ReactiveHint<T>,
 > extends ReactiveManyToManyImpl<T, U, H> {
   readonly #visible = new VisibleMembersCache<U>(this);
+
+  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts?.withDeleted);
+  }
+
+  override get isLoaded(): boolean {
+    return runInTrustedContext(() => super.isLoaded);
+  }
 
   override get get(): U[] {
     const members = runInTrustedContext(() => super.get);
@@ -524,22 +532,13 @@ class PluginReactiveManyToMany<
     return this.#visible.read(members, true);
   }
 
-  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
-    const members = await runInTrustedContext(() => super.load(opts));
-    return this.#visible.read(members, opts?.withDeleted);
+  override get isLoadedForRecalc(): boolean {
+    return runInTrustedContext(() => super.isLoadedForRecalc);
   }
 
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     const members = await runInTrustedContext(() => super.recalc(opts));
     return this.#visible.read(members, opts?.withDeleted);
-  }
-
-  override get isLoaded(): boolean {
-    return runInTrustedContext(() => super.isLoaded);
-  }
-
-  override get isLoadedForRecalc(): boolean {
-    return runInTrustedContext(() => super.isLoadedForRecalc);
   }
 }
 

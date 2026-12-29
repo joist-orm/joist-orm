@@ -26,9 +26,9 @@ export function hasOnePolymorphic<
   U extends Entity,
   N extends never | undefined,
 >(): PolymorphicReference<T, U, N> {
-  return lazyField((entity: T, fieldName, field: PolymorphicField) => {
+  return lazyField((entity: T, _fieldName, field: PolymorphicField) => {
     const Relation = hasVisibilityHook(entity) ? PluginPolymorphicReference : PolymorphicReferenceImpl;
-    return new Relation<T, U, N>(entity, fieldName as keyof T & string, field);
+    return new Relation<T, U, N>(entity, field);
   });
 }
 
@@ -87,11 +87,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   #value: U | undefined | typeof unloaded;
   #hasBeenSet = false;
 
-  constructor(
-    entity: T,
-    public fieldName: keyof T & string,
-    field: PolymorphicField,
-  ) {
+  constructor(entity: T, field: PolymorphicField) {
     super(entity);
     this.#field = field;
     this.#value = getInstanceData(entity).isOrWasNew ? undefined : unloaded;
@@ -164,7 +160,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
       this.fieldName
     }, otherType: ${this._currentComponent?.otherMetadata().type}, otherFieldName: ${
       this._currentComponent?.otherFieldName
-    }, id: ${this.id})`;
+    }, id: ${this.idMaybe})`;
   }
 
   // Internal API
@@ -265,12 +261,11 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   }
 
   maybeCascadeDelete(): void {
-    if (this._isCascadeDelete) {
-      const current = this._current(true);
-      if (current !== undefined && typeof current !== "string") {
-        this.entity.em.delete(current as U);
-      }
-    }
+    if (!this._isCascadeDelete) return;
+    // Cascade only to a target already in memory; `em.flush` loads unloaded ones
+    // (see `AbstractRelationImpl.maybeCascadeDelete`).
+    const other = this.maybeFindEntity();
+    if (other) this.entity.em.delete(other);
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {
@@ -287,6 +282,10 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     }
     setField(this.entity, this.fieldName, undefined);
     this.#value = undefined;
+  }
+
+  get fieldName(): keyof T & string {
+    return this.#field.fieldName as keyof T & string;
   }
 
   private _doGet(withDeleted: boolean): U | N {

@@ -3,13 +3,15 @@ import {
   CustomCollection,
   type Entity,
   type Lens,
-  getLens,
+  getLensPath,
   getMetadata,
-  isLensLoaded,
-  lensToLoadHint,
-  loadLens,
+  isLensLoadedPath,
+  lensPathToLoadHint,
+  lensToPath,
 } from "src/index.ts";
+import { loadLensPathAsync } from "src/loading/loadLens.ts";
 import { lazyField } from "src/newEntity.ts";
+import type { CustomCollectionOpts } from "src/relations/CustomCollection.ts";
 
 /**
  * Creates a CustomCollection that will walk across references in the object graph.
@@ -21,13 +23,16 @@ import { lazyField } from "src/newEntity.ts";
 export function hasManyThrough<T extends Entity, U extends Entity>(
   lens: (lens: Lens<T>) => Lens<U, U[]>,
 ): Collection<T, U> {
-  return lazyField((entity: T) => {
-    const meta = getMetadata(entity);
-    return CustomCollection.create<T, U>(entity, {
-      load: (entity, opts) => loadLens(entity, lens, opts),
-      get: () => getLens(meta, entity, lens),
-      isLoaded: () => isLensLoaded(entity, lens),
-      loadHint: () => lensToLoadHint(lens),
-    });
-  });
+  const paths = lensToPath(lens);
+  const loadHint = lensPathToLoadHint<T>(paths);
+  // Share one options object across all entities so `lazyField` does not allocate closures for each instance.
+  const opts: CustomCollectionOpts<T, U> = {
+    // Call `loadLensPathAsync` instead of `loadLensPath`. `CustomCollection.load` already checked `isLoaded`
+    // and chains `.then(...)`, which throws if `loadLensPath` returns a non-Promise synchronously.
+    load: (entity, loadOpts) => loadLensPathAsync(getMetadata(entity), entity, paths, loadOpts),
+    get: (entity) => getLensPath(getMetadata(entity), entity, paths),
+    isLoaded: (entity) => isLensLoadedPath(entity, paths),
+    loadHint,
+  };
+  return lazyField((entity: T) => CustomCollection.create<T, U>(entity, opts));
 }

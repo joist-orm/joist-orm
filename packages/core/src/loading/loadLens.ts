@@ -116,11 +116,13 @@ export function loadLensPath<T extends Entity, V>(
 }
 
 /**
- * Loads an unloaded lens path, keeping the already-loaded shortcut in `loadLensPath` synchronous.
+ * Loads a lens path array (from `lensToPath`, e.g. `["books", "reviews"]`) asynchronously.
  *
- * I.e. this avoids adding an extra promise turn for already-loaded paths during concurrent hooks.
+ * `loadLensPath` splits this out so already-loaded paths return synchronously without a promise
+ * turn during hooks. Callers like `hasManyThrough` call this after `isLoaded` returns false (or on
+ * `forceReload`) because `CustomCollection.load` expects a `Promise`.
  */
-async function loadLensPathAsync<T extends Entity, V>(
+export async function loadLensPathAsync<T extends Entity, V>(
   meta: EntityMetadata,
   start: T | readonly T[],
   paths: string[],

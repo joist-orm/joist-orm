@@ -148,7 +148,7 @@ export class ReactiveReferenceImpl<
 {
   protected readonly opts: ReactiveReferenceOpts<T, U, H, N>;
   #loaded: U | N | typeof notLoaded = notLoaded;
-  // Stores `true` when `loadHint` has fresh values, `cacheManager.epoch` when not, or `undefined` before checking.
+  // Stores `true` when `loadHint` has fresh values, `cacheManager.loadVersion` when not, or `undefined` before checking.
   #hintLoaded: true | number | undefined = undefined;
   // Tracks whether `#loaded` holds a cached `"stored"` or `"calculated"` entity; see `ReactiveFieldImpl.#cacheState`.
   #cacheState: false | "stored" | "calculated" = false;
@@ -274,12 +274,12 @@ export class ReactiveReferenceImpl<
     if (!this._canRecalcSynchronously) return false;
     const cacheManager = this.maybeResetCache();
     if (this.#hintLoaded === true) return true;
-    if (this.#hintLoaded === cacheManager.epoch) return false;
+    if (this.#hintLoaded === cacheManager.loadVersion) return false;
     if (isLoadedForRecalc(this.entity, this.loadHint)) {
       this.#hintLoaded = true;
       return true;
     }
-    this.#hintLoaded = cacheManager.epoch;
+    this.#hintLoaded = cacheManager.loadVersion;
     return false;
   }
 

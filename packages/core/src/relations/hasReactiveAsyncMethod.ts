@@ -58,7 +58,7 @@ export class ReactiveAsyncMethodImpl<
   // `hasAsyncMethod.ts` imports us (through `loadHints.ts`) before it creates the symbol.
   declare [AsyncMethodM]: undefined;
   readonly #opts: ReactiveAsyncMethodOpts<T, H, A, V>;
-  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   private loaded: true | number | undefined;
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `loaded` (-1 before the first sync,
   // or `FORCE_INVALIDATE` after a forced reload so the next read runs `onInvalidate`).
@@ -132,12 +132,12 @@ export class ReactiveAsyncMethodImpl<
   get isLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
     if (this.loaded === true) return true;
-    if (this.loaded === cacheManager.epoch) return false;
+    if (this.loaded === cacheManager.loadVersion) return false;
     if (isLoaded(this.entity, this.loadHint)) {
       this.loaded = true;
       return true;
     }
-    this.loaded = cacheManager.epoch;
+    this.loaded = cacheManager.loadVersion;
     return false;
   }
 

@@ -113,7 +113,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
 {
   readonly #opts: ReactiveFieldOpts<T, H, V>;
   #loadPromise: any;
-  // Stores `true` when `loadHint` has fresh values, `cacheManager.epoch` when not, or `undefined` before checking.
+  // Stores `true` when `loadHint` has fresh values, `cacheManager.loadVersion` when not, or `undefined` before checking.
   #hintLoaded: true | number | undefined;
   // Tracks what `fieldValue` holds so `.get` and `recalc()` can skip redundant work:
   // - `false`: uncached; `.get` checks whether it should recalculate or return the stored value
@@ -290,14 +290,14 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   protected isHintLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
     // Cache the answer because `isLoadedForRecalc(subgraph)` is expensive. `CacheManager` invalidates `true` when a
-    // watched field changes, and `cacheManager.epoch` lets us re-check `false` after any load or mutation.
+    // watched field changes, and `cacheManager.loadVersion` lets us re-check `false` after any load or mutation.
     if (this.#hintLoaded === true) return true;
-    if (this.#hintLoaded === cacheManager.epoch) return false;
+    if (this.#hintLoaded === cacheManager.loadVersion) return false;
     if (isLoadedForRecalc(this.entity, this.loadHint)) {
       this.#hintLoaded = true;
       return true;
     }
-    this.#hintLoaded = cacheManager.epoch;
+    this.#hintLoaded = cacheManager.loadVersion;
     return false;
   }
 

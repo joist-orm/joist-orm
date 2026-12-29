@@ -62,7 +62,7 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   // the value can become stale; we want to each `.get` call to repeatedly evaluate the latest value.
   private loadPromise: Promise<unknown> | undefined;
   #hasBeenSet = false;
-  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #isLoaded: true | number | undefined;
   // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#isLoaded` (-1 before the first sync).
   #cacheVersion = -1;
@@ -85,9 +85,9 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   get isLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
     if (this.#isLoaded === true) return true;
-    if (this.#isLoaded === cacheManager.epoch) return false;
+    if (this.#isLoaded === cacheManager.loadVersion) return false;
     if (!this.opts.isLoaded(this.entity)) {
-      this.#isLoaded = cacheManager.epoch;
+      this.#isLoaded = cacheManager.loadVersion;
       return false;
     }
     this.#isLoaded = true;

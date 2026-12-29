@@ -110,7 +110,7 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 
 /** Loads dependencies and caches `.get` values for `hasProperty` and `hasReactiveProperty`. */
 export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
-  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #loaded: true | number | undefined;
   #isCheckingLoaded = false;
   #loadPromise: Promise<V> | undefined;
@@ -168,7 +168,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   get isLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
     if (this.#loaded === true) return true;
-    if (this.#loaded === cacheManager.epoch) return false;
+    if (this.#loaded === cacheManager.loadVersion) return false;
     return this.checkLoaded(cacheManager);
   }
 
@@ -184,7 +184,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     return value;
   }
 
-  /** Walks `loadHint` and caches `true` or `cacheManager.epoch` to avoid repeated traversals. */
+  /** Walks `loadHint` and caches `true` or `cacheManager.loadVersion` to avoid repeated traversals. */
   protected checkLoaded(cacheManager: CacheManager): boolean {
     if (this.#isCheckingLoaded) {
       throw new RecursiveCycleError({ entity: this.entity, fieldName: this.fieldName }, [this.entity]);
@@ -198,8 +198,8 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
         this.#loaded = true;
         return true;
       }
-      // Store `cacheManager.epoch` so repeated checks stay O(1) until a load or mutation increments it.
-      this.#loaded = cacheManager.epoch;
+      // Store `cacheManager.loadVersion` so repeated checks stay O(1) until a load or mutation increments it.
+      this.#loaded = cacheManager.loadVersion;
       return false;
     } finally {
       this.#isCheckingLoaded = false;

@@ -57,6 +57,7 @@ export class ReactiveAsyncMethodImpl<
   // `declare` avoids a slot on every instance. It also keeps CommonJS from reading `AsyncMethodM` too early, because
   // `hasAsyncMethod.ts` imports us (through `loadHints.ts`) before it creates the symbol.
   declare [AsyncMethodM]: undefined;
+
   readonly #opts: ReactiveAsyncMethodOpts<T, H, A, V>;
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   private loaded: true | number | undefined;
@@ -70,18 +71,6 @@ export class ReactiveAsyncMethodImpl<
     opts: ReactiveAsyncMethodOpts<T, H, A, V>,
   ) {
     this.#opts = opts;
-  }
-
-  get fieldName(): string {
-    return this.#opts.fieldName;
-  }
-
-  get reactiveHint(): H {
-    return this.#opts.reactiveHint;
-  }
-
-  get cacheTargetId(): number {
-    return requireCacheTargetId(this.#opts.lazy, this.fieldName);
   }
 
   /** Loads dependencies without invoking the calculation when called by populate. */
@@ -110,6 +99,18 @@ export class ReactiveAsyncMethodImpl<
     return isPopulate ? (undefined as V) : this.call(...args);
   }
 
+  get isLoaded(): boolean {
+    const cacheManager = this._maybeResetCache();
+    if (this.loaded === true) return true;
+    if (this.loaded === cacheManager.loadVersion) return false;
+    if (isLoaded(this.entity, this.loadHint)) {
+      this.loaded = true;
+      return true;
+    }
+    this.loaded = cacheManager.loadVersion;
+    return false;
+  }
+
   /** Calculates a result; the caller manages any cached results. */
   call(...args: A): V {
     if (!this.isLoaded) throw new Error("hasReactiveAsyncMethod.call was called but not loaded");
@@ -129,21 +130,21 @@ export class ReactiveAsyncMethodImpl<
     return metrics.finish(totals, started, value);
   }
 
-  get isLoaded(): boolean {
-    const cacheManager = this._maybeResetCache();
-    if (this.loaded === true) return true;
-    if (this.loaded === cacheManager.loadVersion) return false;
-    if (isLoaded(this.entity, this.loadHint)) {
-      this.loaded = true;
-      return true;
-    }
-    this.loaded = cacheManager.loadVersion;
-    return false;
+  get fieldName(): string {
+    return this.#opts.fieldName;
+  }
+
+  get reactiveHint(): H {
+    return this.#opts.reactiveHint;
   }
 
   get loadHint() {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
+  }
+
+  get cacheTargetId(): number {
+    return requireCacheTargetId(this.#opts.lazy, this.fieldName);
   }
 
   /** Clears `loaded` and calls `onInvalidate` lazily when `CacheManager` advances past `#cacheVersion`. */

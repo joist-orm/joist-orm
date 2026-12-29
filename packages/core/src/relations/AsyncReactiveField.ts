@@ -67,6 +67,8 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   extends AbstractPropertyImpl<T>
   implements ReactiveField<T, V>, Recalcable
 {
+  declare [PropertyT]: T;
+
   readonly #opts: AsyncReactiveFieldOpts<T, H1, V>;
   #loadPromise: any;
   #useFactoryValue = false;
@@ -74,15 +76,6 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   constructor(entity: T, opts: AsyncReactiveFieldOpts<T, H1, V>) {
     super(entity);
     this.#opts = opts;
-  }
-
-  get fieldName(): keyof T & string {
-    return this.#opts.field.fieldName as keyof T & string;
-  }
-
-  /** Returns the merged hint; see `mergeReactiveHints`. */
-  get reactiveHint(): ReactiveHint<T> {
-    return this.#opts.reactiveHint;
   }
 
   /**
@@ -95,6 +88,31 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
    */
   load(opts?: { forceReload?: boolean }): Promise<V> {
     return this.recalc(opts);
+  }
+
+  /** Whether `.get` can return a stored or calculated value without throwing. */
+  get isLoaded(): boolean {
+    return this.isSet;
+  }
+
+  /** Returns the previously-calculated value. */
+  get get(): V {
+    // Regular ReactiveFields repeatedly call their `fn` lambda to calculate the value, to ensure
+    // they always return the latest/correct value, but because AsyncReactiveFields are fundamentally
+    // calculated from DB queries, we can only return the previously-calculated value, if set.
+    if (this.isSet) {
+      return this.fieldValue;
+    } else {
+      throw new Error(`${this.fieldName} has not been derived yet`);
+    }
+  }
+
+  get fieldValue(): V {
+    return getFieldByMetadata(this.entity, this.#opts.field);
+  }
+
+  get isSet() {
+    return isFieldSet(this.entity, this.fieldName);
   }
 
   /** Reruns our async query and stores the latest value. */
@@ -137,29 +155,18 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
       }));
   }
 
-  /** Returns the previously-calculated value. */
-  get get(): V {
-    // Regular ReactiveFields repeatedly call their `fn` lambda to calculate the value, to ensure
-    // they always return the latest/correct value, but because AsyncReactiveFields are fundamentally
-    // calculated from DB queries, we can only return the previously-calculated value, if set.
-    if (this.isSet) {
-      return this.fieldValue;
-    } else {
-      throw new Error(`${this.fieldName} has not been derived yet`);
-    }
+  setFactoryValue(newValue: any): void {
+    this.#useFactoryValue = true;
+    setField(this.entity, this.fieldName, newValue);
   }
 
-  get fieldValue(): V {
-    return getFieldByMetadata(this.entity, this.#opts.field);
+  get fieldName(): keyof T & string {
+    return this.#opts.field.fieldName as keyof T & string;
   }
 
-  get isSet() {
-    return isFieldSet(this.entity, this.fieldName);
-  }
-
-  /** Whether `.get` can return a stored or calculated value without throwing. */
-  get isLoaded(): boolean {
-    return this.isSet;
+  /** Returns the merged hint; see `mergeReactiveHints`. */
+  get reactiveHint(): ReactiveHint<T> {
+    return this.#opts.reactiveHint;
   }
 
   get loadHint(): any {
@@ -170,13 +177,6 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
       this.#opts.loadHint,
     ));
   }
-
-  setFactoryValue(newValue: any): void {
-    this.#useFactoryValue = true;
-    setField(this.entity, this.fieldName, newValue);
-  }
-
-  declare [PropertyT]: T;
 }
 
 class PluginAsyncReactiveField<T extends Entity, H1 extends ReactiveHint<T>, V> extends AsyncReactiveFieldImpl<

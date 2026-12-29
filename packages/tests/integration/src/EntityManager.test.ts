@@ -532,6 +532,21 @@ describe("EntityManager", () => {
     expect(a1.publisher.get!.name).toEqual("p2");
   });
 
+  it("reloads a populated m2o on refresh when the reference is unread", async () => {
+    // Given we populate a book's author without accessing book.author
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const b1 = await em.load(Book, "b:1", "author");
+    // And another transaction updates the book's author in the database to an unloaded author
+    await update("books", { id: 1, author_id: 2 });
+    // When we refresh the EntityManager
+    await em.refresh();
+    // Then book.author resolves to the new author
+    expect(b1.author.get.firstName).toEqual("a2");
+  });
+
   it("refresh an entity with a loaded m2m collection", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
@@ -1946,6 +1961,19 @@ describe("EntityManager", () => {
       expect(b2.author.isLoaded).toBe(true);
       expect(b2.author.get.id).toBe("a:1");
       expect(b2).toMatchEntity({ author: { id: "a:1" } });
+    });
+
+    it("imports a populated m2o when the source reference is unread", async () => {
+      // Given we populate a book's author without accessing book.author
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ author_id: 1, title: "b1" });
+      const [em1, em2] = twoOf(() => newEntityManager());
+      const b1 = await em1.load(Book, "b:1", "author");
+      // When another EntityManager imports the book with its author
+      const b2 = em2.importEntity(b1, "author");
+      // Then the imported book has the author loaded
+      expect(b2.author.isLoaded).toBe(true);
+      expect(b2.author.get.id).toBe("a:1");
     });
 
     it("can import an entity with a loaded o2o", async () => {

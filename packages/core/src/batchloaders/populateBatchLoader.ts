@@ -1,11 +1,11 @@
-import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
+import { getDbId, getForeignKeyDbId, getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
-import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts";
 import {
   AliasAssigner,
   type DbId,
@@ -17,7 +17,7 @@ import {
   kqDot,
 } from "src/index.ts";
 import { type HintNode, buildHintTree } from "src/loading/HintTree.ts";
-import type { LoadHint } from "src/loading/loadHints.ts";
+import { type LoadHint, isUnloadedM2o, m2oNotPeekable, peekUncreatedM2o } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { getRelationFromMaybePolyKey, isPolyHint } from "src/reactivity/reactiveHints.ts";
 import { BasePropertyImpl } from "src/relations/hasProperty.ts";
@@ -56,48 +56,36 @@ export function populateBatchLoader(
       // needs loading, just load everything
       const { preloader } = api;
       // We may not have a layerMeta if we're going through non-field properties
-      if (preloader && layerMeta) {
-        const preloadThisLayer = Object.entries(layerNode.hints).some(([key, hint]) => {
-          for (const entity of hint.entities) {
-            const rel = (entity as any)[key];
-            // Check `=== false` so keys that aren't on this entity (i.e. poly keys like `books@Author` or
-            // subtype-only keys, where `rel?.isLoaded` is undefined) don't trigger a preload, and skip
-            // relations whose data is already in memory or the preloader cache (`isPreloaded`).
-            if (rel?.isLoaded === false && !rel.isPreloaded) return true;
-          }
-          return false;
-        });
-        if (preloadThisLayer) {
-          // Do an up-front SQL call of `select id, ...preloads... from table`,
-          const assigner = new AliasAssigner();
-          const meta = layerMeta;
-          const alias = assigner.getAlias(meta.tableName);
-          const entities = [...layerNode.entities].filter((e) => !e.isNewEntity);
-          const ids = entities.map((e) => getDbId(e)!);
-          // Create a ParsedFindQuery for `addPreloading` to inject joins into
-          const query: ParsedFindQuery = {
-            // We already have the entities loaded, so can do just `SELECT a.id` + the preload columns
-            selects: [kqDot(alias, "id")],
-            tables: [{ alias, join: "primary", table: meta.tableName }],
-            condition: {
-              kind: "exp",
-              op: "and",
-              conditions: [
-                { kind: "column", alias, column: "id", dbType: meta.idDbType, cond: { kind: "in", value: ids } },
-              ],
-            },
-            orderBys: [],
-          };
-          // If we're selecting from small_publishers, join in our base class in case
-          // the preloader wants to join on a column like `publishers.group_id`
-          addTablePerClassJoinsAndClassTag(query, meta, alias, false);
-          const hydrator = preloader.addPreloading(meta, layerNode, query);
-          if (hydrator) {
-            const rows = await api.executeFind(meta, populateOperation, query, {});
-            const entitiesById = indexBy(entities, (e) => getDbId(e)!);
-            const entitiesInOrder = rows.map((row) => entitiesById.get(row["id"] as DbId));
-            hydrator(rows, entitiesInOrder);
-          }
+      if (preloader && layerMeta && needsLayerPreload(layerNode, opts.forceReload)) {
+        // Do an up-front SQL call of `select id, ...preloads... from table`,
+        const assigner = new AliasAssigner();
+        const meta = layerMeta;
+        const alias = assigner.getAlias(meta.tableName);
+        const entities = [...layerNode.entities].filter((e) => !e.isNewEntity);
+        const ids = entities.map((e) => getDbId(e)!);
+        // Create a ParsedFindQuery for `addPreloading` to inject joins into
+        const query: ParsedFindQuery = {
+          // We already have the entities loaded, so can do just `SELECT a.id` + the preload columns
+          selects: [kqDot(alias, "id")],
+          tables: [{ alias, join: "primary", table: meta.tableName }],
+          condition: {
+            kind: "exp",
+            op: "and",
+            conditions: [
+              { kind: "column", alias, column: "id", dbType: meta.idDbType, cond: { kind: "in", value: ids } },
+            ],
+          },
+          orderBys: [],
+        };
+        // If we're selecting from small_publishers, join in our base class in case
+        // the preloader wants to join on a column like `publishers.group_id`
+        addTablePerClassJoinsAndClassTag(query, meta, alias, false);
+        const hydrator = preloader.addPreloading(meta, layerNode, query);
+        if (hydrator) {
+          const rows = await api.executeFind(meta, populateOperation, query, {});
+          const entitiesById = indexBy(entities, (e) => getDbId(e)!);
+          const entitiesInOrder = rows.map((row) => entitiesById.get(row["id"] as DbId));
+          hydrator(rows, entitiesInOrder);
         }
       }
 
@@ -105,6 +93,8 @@ export function populateBatchLoader(
       const batchPromises = new Set<Promise<void>>();
       const relationsToPreload: { preload(): void }[] = [];
       const fallbackPromises: (Promise<any> | undefined)[] = [];
+      // Tracks m2os loaded directly into the identity map so `checkNotFoundM2os` can preload any missing targets.
+      let directM2oLoads: [string, Entity[]][] | undefined;
 
       for (const [key, tree] of Object.entries(layerNode.hints)) {
         const field = layerMeta?.allFields[key];
@@ -112,7 +102,28 @@ export function populateBatchLoader(
         const isPoly = isPolyHint(key);
         let loader: BatchLoader<any> | undefined;
         let batchPromise: Promise<void> | undefined;
+        let directM2oEntities: Entity[] | undefined;
         for (const entity of tree.entities) {
+          // Load uncreated m2os straight into the identity map to avoid allocating `ManyToOneReference` instances.
+          if (!isPoly && !opts.forceReload) {
+            const peeked = peekUncreatedM2o(entity, key);
+            if (peeked !== m2oNotPeekable) {
+              if (isUnloadedM2o(peeked)) {
+                // When `layerMeta` defines this m2o, use its base target metadata so a CTI subtype doesn't narrow
+                // the shared loader. For subtype-only m2os (or unknown `layerMeta`), read the entity's own field.
+                const targetLoader =
+                  field?.kind === "m2o"
+                    ? (loader ??= loadBatchLoader(em, field.otherMetadata()))
+                    : loadBatchLoader(
+                        em,
+                        (getInstanceData(entity).metadata.allFields[key] as ManyToOneField).otherMetadata(),
+                      );
+                batchPromises.add(targetLoader.load(peeked));
+                (directM2oEntities ??= []).push(entity);
+              }
+              continue;
+            }
+          }
           const relation = isPoly ? getRelationFromMaybePolyKey(entity, key) : (entity as any)[key];
           // This happens to let through non-relation hints like 'name' on user, which wasn't intentional,
           // but currently doesn't blow up (somehow), and is depended on by internal tests.
@@ -181,6 +192,7 @@ export function populateBatchLoader(
           fallbackPromises.push(relation.load(opts));
         }
         if (batchPromise) batchPromises.add(batchPromise);
+        if (directM2oEntities) (directM2oLoads ??= []).push([key, directM2oEntities]);
       }
 
       if (batchPromises.size > 0 || fallbackPromises.length > 0) {
@@ -188,6 +200,9 @@ export function populateBatchLoader(
       }
       for (const relation of relationsToPreload) {
         relation.preload();
+      }
+      if (directM2oLoads) {
+        checkNotFoundM2os(directM2oLoads);
       }
 
       // 2nd breadth-width pass to do nested load hints, this will fan out at the sibling level.
@@ -199,12 +214,7 @@ export function populateBatchLoader(
         // Get the children we found, i.e. [a1, a2, a3] -> all of their books
         const childrenByParent = new Map<Entity, Entity[]>();
         for (const entity of tree.entities) {
-          const relation = getRelationFromMaybePolyKey(entity, key);
-          childrenByParent.set(
-            entity,
-            // Population runs in trusted context, so these getters return all values regardless of visibility.
-            relation ? toArray("getWithDeleted" in relation ? relation.getWithDeleted : relation.get) : [],
-          );
+          childrenByParent.set(entity, getChildEntities(entity, key, opts.forceReload));
         }
         if (childrenByParent.size === 0) continue;
 
@@ -245,4 +255,65 @@ function usesStoredValue(relation: unknown): relation is { loadStored(): Promise
     relation instanceof ReactiveReferenceImpl ||
     relation instanceof ReactiveManyToManyImpl
   );
+}
+
+/** Returns whether any relation in `layerNode` still needs SQL preloading. */
+function needsLayerPreload(layerNode: HintNode<Entity>, forceReload: boolean | undefined): boolean {
+  for (const [key, hint] of Object.entries(layerNode.hints)) {
+    for (const entity of hint.entities) {
+      // Check uncreated m2os in the identity map first so this pre-scan does not allocate `ManyToOneReference` instances.
+      if (!forceReload) {
+        const peeked = peekUncreatedM2o(entity, key);
+        if (peeked !== m2oNotPeekable) {
+          // The m2o's target row is not in memory yet, so this layer needs the preloader to fetch it.
+          if (isUnloadedM2o(peeked)) return true;
+          // The m2o is already resolved (unset FK or target already in memory); skip reading `entity[key]`.
+          continue;
+        }
+      }
+      const rel = (entity as any)[key];
+      // Check `=== false` so keys that aren't on this entity (i.e. poly keys like `books@Author` or
+      // subtype-only keys, where `rel?.isLoaded` is undefined) don't trigger a preload, and skip
+      // relations whose data is already in memory or the preloader cache (`isPreloaded`).
+      if (rel?.isLoaded === false && !rel.isPreloaded) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether any uncreated m2o targets were not returned by the batch query and preloads them.
+ *
+ * I.e. `["author", [b1, b2, b3]]` checks whether each book's author was found during the batch load.
+ *
+ * A row can be missing if another transaction deleted it after the child loaded, Postgres RLS hid it, or the
+ * column has no database FK constraint. Calling `preload()` caches `undefined` so `.get` does not throw "was not loaded".
+ */
+function checkNotFoundM2os(directM2oLoads: [string, Entity[]][]): void {
+  for (const [key, entities] of directM2oLoads) {
+    for (const entity of entities) {
+      const peeked = peekUncreatedM2o(entity, key);
+      if (isUnloadedM2o(peeked)) {
+        (entity as any)[key].preload();
+      } else if (peeked === m2oNotPeekable) {
+        // A concurrent caller may have accessed `entity[key]` during the batch load without loading it.
+        const rel = (entity as any)[key];
+        if (!rel.isLoaded) rel.preload();
+      }
+    }
+  }
+}
+
+/** Returns the child entities of `entity[key]` for the next populate layer without allocating uncreated m2os. */
+function getChildEntities(entity: Entity, key: string, forceReload: boolean | undefined): Entity[] {
+  if (!forceReload) {
+    const peeked = peekUncreatedM2o(entity, key);
+    if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
+      // Include deleted targets to match `getWithDeleted` below.
+      return peeked ? [peeked] : [];
+    }
+  }
+  const relation = getRelationFromMaybePolyKey(entity, key);
+  // Population runs in trusted context, so these getters return all values regardless of visibility.
+  return relation ? toArray("getWithDeleted" in relation ? relation.getWithDeleted : relation.get) : [];
 }

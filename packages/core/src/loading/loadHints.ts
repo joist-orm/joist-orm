@@ -1,5 +1,10 @@
-import type { Entity } from "src/Entity.ts";
+import { getInstanceData } from "src/BaseEntity.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
+import { getEmInternalApi } from "src/EntityManager.ts";
+import { isDeleted, stateOf } from "src/InstanceData.ts";
+import type { DbId } from "src/keys.ts";
 import type { NormalizeHint } from "src/normalizeHints.ts";
+import { hasBeforeGetField } from "src/PluginManager.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
 import type {
   AsyncMethod,
@@ -311,6 +316,54 @@ function checkLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H
   }
 }
 
+/** `peekUncreatedM2o` returns this sentinel when the caller must materialize `entity[key]` instead. */
+export const m2oNotPeekable: unique symbol = Symbol("m2oNotPeekable");
+
+export type PeekedM2o = Entity | undefined | DbId | typeof m2oNotPeekable;
+
+/** Checks whether `peekUncreatedM2o` returned an unloaded target's database id. */
+export function isUnloadedM2o(peeked: PeekedM2o): peeked is DbId {
+  return typeof peeked === "number" || typeof peeked === "string";
+}
+
+/**
+ * Resolves an uncreated m2o from the entity's foreign key and the identity map.
+ *
+ * Skipping `entity[key]` avoids allocating `ManyToOneReference` wrappers that are never read, such
+ * as in broad/conditional load hints, filtered subsets, `isLoadedForPopulate` checks, and reverse
+ * reactive walks. If a caller later reads `entity[key].get`, allocation simply defers to that read.
+ *
+ * Returns the target entity, or `undefined` when the foreign key is unset.
+ * Returns the target's `DbId` when it is not in memory, or `m2oNotPeekable` when the caller must read `entity[key]`.
+ */
+export function peekUncreatedM2o(entity: Entity, key: string): PeekedM2o {
+  // Materialized m2os may hold a preloaded `undefined` value.
+  if (stateOf(entity).__relations?.[key] !== undefined) return m2oNotPeekable;
+  const instanceData = getInstanceData(entity);
+  // New entities have no DB row and rely on `ManyToOneReference` for initialization.
+  if (instanceData.isOrWasNew) return m2oNotPeekable;
+  const field = instanceData.metadata.allFields[key];
+  // Fall back for `field.derived` (`ReactiveReference` uses reactive loading) and `field.assertUnchanged`
+  // (must run read-drift checks in `getField`).
+  if (!field || field.kind !== "m2o" || field.derived || field.assertUnchanged) {
+    return m2oNotPeekable;
+  }
+  const api = getEmInternalApi(instanceData.em);
+  // Fall back when a plugin registers `beforeGetField` so `entity[key]` runs the plugin's read hooks.
+  if ((api.pluginManager.fieldReadHooks & hasBeforeGetField) !== 0) return m2oNotPeekable;
+  let dbId: DbId | undefined;
+  const { data } = instanceData;
+  if (key in data) {
+    const stored = data[key];
+    if (stored === undefined || isEntity(stored)) return stored;
+    dbId = stored as DbId;
+  } else {
+    dbId = instanceData.getColumn(field.serde.columns[0].columnName) ?? undefined;
+    if (dbId === undefined) return undefined;
+  }
+  return api.getEntityByDbId(field.otherMetadata(), dbId) ?? dbId;
+}
+
 /**
  * Recursively checks if a relation-only populate hint is loaded on an entity.
  *
@@ -324,6 +377,8 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
   hint: H,
 ): entity is Loaded<T, H> {
   if (typeof hint === "string") {
+    const peeked = peekUncreatedM2o(entity, hint);
+    if (peeked !== m2oNotPeekable) return !isUnloadedM2o(peeked);
     const relation = getRelationFromMaybePolyKey(entity, hint);
     return !!relation && typeof relation.load === "function" && relation.isLoaded;
   } else if (Array.isArray(hint)) {
@@ -334,6 +389,17 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
   } else if (typeof hint === "object") {
     for (const entry of Object.entries(hint as object)) {
       const [key, nestedHint] = entry;
+      const peeked = peekUncreatedM2o(entity, key);
+      if (peeked !== m2oNotPeekable) {
+        if (isUnloadedM2o(peeked)) return false;
+        // Skip the recursive check when `nestedHint` is empty (e.g. `{ author: {} }`).
+        if (isEmptyHint(nestedHint)) continue;
+        // Match `ManyToOneReference.get`, which hides targets pending a hard delete.
+        if (peeked && !isDeleted(peeked) && !isLoadedForPopulate(peeked, nestedHint as LoadHint<typeof peeked>)) {
+          return false;
+        }
+        continue;
+      }
       const relation = getRelationFromMaybePolyKey(entity, key);
       if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
       // Skip `.get` when `nestedHint` is empty, just as string and array hints do (see `checkLoaded`).

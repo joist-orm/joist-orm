@@ -606,6 +606,26 @@ describe("ClassTableInheritance", () => {
     expect(spgPublishers).toMatchEntity([{ name: "sp2", city: "Denver" }]);
   });
 
+  it("populates a specialized m2o across mixed subtypes", async () => {
+    // Given a small publisher in a small publisher group and a large publisher in a base publisher group
+    await insertSmallPublisherGroup({ id: 1, name: "spg1" });
+    await insertPublisherGroup({ id: 2, name: "pg2" });
+    await insertSmallPublisher({ id: 1, name: "sp1", group_id: 1, city: "Denver" });
+    await insertLargePublisher({ id: 2, name: "lp2", group_id: 2 });
+    // And two authors linked to those publishers
+    await insertAuthor({ id: 1, first_name: "a1", publisher_id: 1 });
+    await insertAuthor({ id: 2, first_name: "a2", publisher_id: 2 });
+    const em = newEntityManager();
+    const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+    // When we populate publisher and group across both authors without reading group beforehand
+    const [loadedA1, loadedA2] = await em.populate([a1, a2], { publisher: "group" });
+    // Then each publisher resolves to its own group
+    expect(loadedA1.publisher.get?.group.get?.name).toEqual("spg1");
+    expect(loadedA1.publisher.get?.group.get).toBeInstanceOf(SmallPublisherGroup);
+    expect(loadedA2.publisher.get?.group.get?.name).toEqual("pg2");
+    expect(loadedA2.publisher.get?.group.get).toBeInstanceOf(PublisherGroup);
+  });
+
   it("load throws on loading a small publisher as a large publisher", async () => {
     await insertPublisher({ name: "sp1" });
     const em = newEntityManager();

@@ -310,7 +310,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   /** Returns the stored membership without deriving or queuing join-row changes. */
   current(): readonly U[] {
     return (
-      this.#loaded ?? (getEmInternalApi(this.entity.em).joinRows(this).getOthers(this.columnName, this.entity) as U[])
+      this.#loaded ??
+      (getEmInternalApi(this.entity.em).joinRows(this).getOthers(this.columnName, this.entity) as readonly U[])
     );
   }
 
@@ -330,7 +331,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   maybeCascadeDelete(): void {
     if (this._isCascadeDelete) {
       const jr = getEmInternalApi(this.entity.em).joinRows(this);
-      (jr.getOthers(this.columnName, this.entity) as U[]).forEach((e) => this.entity.em.delete(e));
+      (jr.getOthers(this.columnName, this.entity) as readonly U[]).forEach((e) => this.entity.em.delete(e));
     }
   }
 
@@ -338,7 +339,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     // Required relations may already be detached, so remove stored/pending rows without deriving.
     if (!this.#isJoinTableLoaded) await this._loadFromJoinTable();
     const jr = getEmInternalApi(this.entity.em).joinRows(this);
-    const existing = jr.getOthers(this.columnName, this.entity) as U[];
+    const existing = jr.getOthers(this.columnName, this.entity) as readonly U[];
     for (const entity of existing) jr.addRemove(this, this.entity, entity);
     this.#loaded = [];
     this._resetCache();
@@ -454,7 +455,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   /** Loads the previous membership so recalculation and deletion can remove its join rows. */
-  private async _loadFromJoinTable(): Promise<U[]> {
+  private async _loadFromJoinTable(): Promise<readonly U[]> {
     const { em } = this.entity;
     const api = getEmInternalApi(em);
     if (!this.entity.isNewEntity) {
@@ -466,13 +467,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       });
     }
     this.#isJoinTableLoaded = true;
-    return api.joinRows(this).getOthers(this.columnName, this.entity) as U[];
+    return api.joinRows(this).getOthers(this.columnName, this.entity) as readonly U[];
   }
 
   // This is like calling `setField` but for a m2m relation...
   private _syncJoinTableRows(newSet: ReadonlySet<U>): void {
     const jr = getEmInternalApi(this.entity.em).joinRows(this);
-    const oldSet = new Set(jr.getOthers(this.columnName, this.entity) as U[]);
+    const oldSet = new Set(jr.getOthers(this.columnName, this.entity) as readonly U[]);
     // Find entities to add (in new but not in old)
     for (const entity of newSet) {
       if (!oldSet.has(entity)) {

@@ -7,7 +7,6 @@ import {
   type ManyToManyField,
   type ParsedFindQuery,
   getMetadataForField,
-  isLoadedCollection,
   kq,
   kqDot,
   kqStar,
@@ -88,17 +87,9 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
 
     // Set preloaded relations and call preload() for each entity's m2m collection
     for (const entity of loadedEntities) {
-      const others = joinRows.getOthers(thisColumn, entity);
+      const others = joinRows.getOthers(thisColumn, entity) as readonly U[];
       api.setPreloadedRelation(entity, m2mField.fieldName, others);
       (entity as any)[m2mField.fieldName].preload();
-    }
-
-    // Mark any entity whose m2m is still not loaded as having an empty collection (leaf nodes)
-    for (const entity of loadedEntities) {
-      if (!isLoadedCollection((entity as any)[m2mField.fieldName])) {
-        api.setPreloadedRelation(entity, m2mField.fieldName, []);
-        (entity as any)[m2mField.fieldName].preload();
-      }
     }
   });
 }

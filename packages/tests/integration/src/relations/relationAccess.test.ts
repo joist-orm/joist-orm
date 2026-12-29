@@ -5,6 +5,7 @@ import {
   ManyToManyCollection,
   ManyToOneReferenceImpl,
   Plugin,
+  assertLoaded,
   isInTrustedContext,
   isLoaded,
   isLoadedCollection,
@@ -296,6 +297,66 @@ describe("relationAccess", () => {
         { operation: "m2m-find", trusted: false },
         { operation: "load", trusted: false },
       ]);
+    });
+
+    it("re-evaluates canViewEntity on getWithDeleted when we soft-delete a book", async () => {
+      // Given a tag with two active books
+      await insertAuthor({ first_name: "author" });
+      await insertBook({ title: "first", author_id: 1 });
+      await insertBook({ title: "second", author_id: 1 });
+      await insertTag({ name: "tag" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 1 });
+      // And a visibility plugin that hides soft-deleted books
+      const em = newEntityManager();
+      class HideSoftDeletedBooksPlugin extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          return !(entity instanceof Book) || entity.deletedAt === undefined;
+        }
+      }
+      em.addPlugin(new HideSoftDeletedBooksPlugin());
+      const loaded = await em.load(Tag, "t:1", "books");
+      // And we already read getWithDeleted while both books were active
+      const [first, second] = loaded.books.getWithDeleted;
+      expect(loaded.books.getWithDeleted).toMatchEntity([first, second]);
+      // When we soft-delete the first book
+      first.deletedAt = new Date();
+      // Then getWithDeleted re-runs canViewEntity and omits the soft-deleted book
+      expect(loaded.books.getWithDeleted).toMatchEntity([second]);
+    });
+
+    it("runs canViewEntity once per tag on load and reuses the cached view on get", async () => {
+      // Given a book with one visible tag and one hidden tag
+      await insertAuthor({ first_name: "author" });
+      await insertBook({ title: "book", author_id: 1 });
+      await insertTag({ name: "visible" });
+      await insertTag({ name: "secret" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 1, tag_id: 2 });
+      const em = newEntityManager();
+      let checks = 0;
+      class HideSecretTagsPlugin extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          if (entity instanceof Tag) {
+            checks++;
+            return entity.name !== "secret";
+          }
+          return true;
+        }
+      }
+      em.addPlugin(new HideSecretTagsPlugin());
+      const book = await em.load(Book, "b:1");
+      // When we load the book's tags
+      const loaded = await book.tags.load();
+      // Then load checks each tag once and hides the secret tag
+      expect(loaded).toMatchEntity([{ name: "visible" }]);
+      expect(checks).toEqual(2);
+      // When we read get immediately afterward
+      assertLoaded(book, "tags");
+      const cached = book.tags.get;
+      // Then get returns the same array without re-running canViewEntity
+      expect(cached).toBe(loaded);
+      expect(checks).toEqual(2);
     });
   });
 

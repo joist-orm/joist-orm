@@ -1,4 +1,4 @@
-import { type Entity, Plugin } from "joist-orm";
+import { type Entity, type LoadedCollection, Plugin } from "joist-orm";
 import {
   countOfBookToTags,
   del,
@@ -1440,6 +1440,165 @@ describe("ManyToManyCollection", () => {
       // Then Joist cascades the delete to t2 and leaves t1 alone
       expect(t2.isDeletedEntity).toBe(true);
       expect(t1.isDeletedEntity).toBe(false);
+    });
+
+    it("hides a soft-deleted book after we read getWithDeleted first", async () => {
+      // Given a tag with an active book and a soft-deleted book
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 1, deleted_at: jan1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 1 });
+      const em = newEntityManager();
+      const tag = await em.load(Tag, "t:1", "books");
+      // When we read getWithDeleted before reading get
+      const allBooks = tag.books.getWithDeleted;
+      // Then getWithDeleted returns both books in a frozen array
+      expect(allBooks).toMatchEntity([{ title: "b1" }, { title: "b2" }]);
+      expect(Object.isFrozen(allBooks)).toBe(true);
+      // When we then read get
+      const activeBooks = tag.books.get;
+      // Then get returns only the active book in a frozen array
+      expect(activeBooks).toMatchEntity([{ title: "b1" }]);
+      expect(Object.isFrozen(activeBooks)).toBe(true);
+    });
+
+    it("keeps an earlier get snapshot frozen and unchanged after add, remove, and set", async () => {
+      // Given a book with two loaded tags and a third unassigned tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertTag({ name: "t3" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 1, tag_id: 2 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      const t3 = await em.load(Tag, "t:3");
+      // And we already read the book's tags
+      const snapshot = book.tags.get;
+      const [t1, t2] = snapshot;
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      // When we add a tag to the book
+      book.tags.add(t3);
+      // Then the earlier snapshot still contains only the original two tags
+      expect(snapshot).toMatchEntity([t1, t2]);
+      // When we remove a tag from the book
+      book.tags.remove(t1);
+      // Then the earlier snapshot still contains only the original two tags
+      expect(snapshot).toMatchEntity([t1, t2]);
+      // When we replace the book's tags via set
+      book.tags.set([t3]);
+      // Then the earlier snapshot still contains only the original two tags
+      expect(snapshot).toMatchEntity([t1, t2]);
+    });
+
+    it("keeps an earlier get snapshot unchanged when the opposite side adds or removes a member", async () => {
+      // Given a book with two loaded tags and a third unassigned tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertTag({ name: "t3" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 1, tag_id: 2 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      const t3 = await em.load(Tag, "t:3");
+      // And we already read the book's tags
+      const snapshot = book.tags.get;
+      const [t1, t2] = snapshot;
+      // When t3 adds the book from the opposite side
+      t3.books.add(book);
+      // Then the earlier snapshot stays unchanged while the book lists t3
+      expect(snapshot).toMatchEntity([t1, t2]);
+      expect(book.tags.get).toMatchEntity([t1, t2, t3]);
+      // When t1 removes the book from the opposite side
+      t1.books.remove(book);
+      // Then the earlier snapshot still contains t1 and t2
+      expect(snapshot).toMatchEntity([t1, t2]);
+      expect(book.tags.get).toMatchEntity([t2, t3]);
+    });
+
+    it("keeps an earlier get snapshot unchanged after we delete the owner", async () => {
+      // Given a book with a loaded tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      // And we already read the book's tags
+      const snapshot = book.tags.get;
+      // When we delete the book
+      em.delete(book);
+      // Then the earlier snapshot stays frozen and still contains the tag
+      expect(snapshot).toMatchEntity([{ name: "t1" }]);
+      expect(Object.isFrozen(snapshot)).toBe(true);
+    });
+
+    it("keeps another book's empty tags isolated when we add a tag to the first book", async () => {
+      // Given two books with no tags
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 1 });
+      const em = newEntityManager();
+      const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"], "tags");
+      // And we already read the second book's tags
+      const emptyBefore = b2.tags.get;
+      // When we add a new tag to the first book
+      const t1 = newTag(em, { name: "t1" });
+      b1.tags.add(t1);
+      // Then the second book's tags stay empty and unchanged
+      expect(b1.tags.get).toMatchEntity([t1]);
+      expect(b2.tags.get).toEqual([]);
+      expect(emptyBefore).toEqual([]);
+    });
+
+    it.each(["forceReload", "refresh"] as const)(
+      "keeps a pending tag on an empty book across %s without affecting other empty books",
+      async (reload) => {
+        // Given two persisted books with no tags
+        await insertAuthor({ first_name: "a1" });
+        await insertBook({ title: "b1", author_id: 1 });
+        await insertBook({ title: "b2", author_id: 1 });
+        const em = newEntityManager();
+        const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"], "tags");
+        const emptyBefore = b2.tags.get;
+        // And we add an unsaved tag to the first book
+        const t1 = newTag(em, { name: "t1" });
+        b1.tags.add(t1);
+        // When we reload the first book
+        if (reload === "forceReload") await b1.populate({ hint: "tags", forceReload: true });
+        else await em.refresh(b1);
+        // Then the first book still has the pending tag while the second book stays empty
+        expect(b1.tags.get).toMatchEntity([t1]);
+        expect(b2.tags.get).toEqual([]);
+        expect(emptyBefore).toEqual([]);
+      },
+    );
+
+    it("keeps a pending-set snapshot frozen while still allowing later add and remove before load", async () => {
+      // Given a book with unloaded tags and two loaded tags
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1");
+      const [t1, t2] = await em.loadAll(Tag, ["t:1", "t:2"]);
+      // And we replace the unloaded collection and read its pending snapshot
+      book.tags.set([t1]);
+      const tags = book.tags as LoadedCollection<Book, Tag>;
+      const snapshot = tags.get;
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      // When we add t2 and remove t1 before the collection loads
+      book.tags.add(t2);
+      book.tags.remove(t1);
+      // Then the earlier snapshot stays unchanged and the collection reflects the edits
+      expect(snapshot).toMatchEntity([t1]);
+      expect(tags.get).toMatchEntity([t2]);
     });
   });
 

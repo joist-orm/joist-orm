@@ -2437,7 +2437,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
       // Clear reactivity before invalidating caches so `onInvalidate` callbacks see `isMaybePendingRecalc === false`.
       this.#rm.clear();
-      // Drop stale-read tracking, increment `epoch` (so downstream fields re-check `isLoadedForRecalc` even on a no-op
+      // Drop stale-read tracking, increment `loadVersion` (so downstream fields re-check `isLoadedForRecalc` even on a no-op
       // flush), and invalidate any ORM-managed fields updated during flush.
       this.#cacheManager.onFlush(ormManagedChangedFields);
       return [...allFlushedEntities].sort((a, b) => getInstanceData(a).entityIndex - getInstanceData(b).entityIndex);
@@ -2761,7 +2761,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
     // Adding an entity makes many-to-one references to it loaded before a caller calls `load()`.
     // I.e. once a1 is in memory, `b1.author.isLoaded` is true, so `b1.search` can recalculate.
-    // Refreshed rows already invalidated their cache targets and incremented `epoch` via `invalidateEntities` above.
+    // Refreshed rows already invalidated their cache targets and incremented `loadVersion` via `invalidateEntities` above.
     if (hasNewEntity) {
       this.#cacheManager.onAnyLoad();
     }

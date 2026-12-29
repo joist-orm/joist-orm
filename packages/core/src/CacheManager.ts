@@ -27,8 +27,8 @@ import { fail } from "src/utils.ts";
 export class CacheManager {
   // Per-target version counters checked by relations and derived fields on read (slot 0 is `ANY_WRITE_TARGET_ID`).
   readonly #targetVersions = new Uint32Array(getCacheTargetCount());
-  // Joist increments this counter on every load and mutation (see `epoch`).
-  #epoch = 0;
+  // Joist increments this counter on every load and mutation (see `loadVersion`).
+  #loadVersion = 0;
   // Write-then-read: target ids with an upstream mutation waiting for recalc at `em.flush()` (see `PendingRecalcTargets`).
   // Without this, a stored value read after a mutation (i.e. `newBook(...)` then `a1.numberOfBooks.get` while
   // `a1.books` is unloaded) would stay cached on the stale value until `em.flush()` runs `recalc()`.
@@ -60,14 +60,14 @@ export class CacheManager {
    *   unloaded (loading more data can never flip `true -> false`). `true` is also the long-lived steady state—if
    *   1,000 loaded entities are in memory and an unrelated field changes or another entity loads, those 1,000
    *   `true` caches should survive.
-   * - `isLoaded === false` uses `epoch`: loads flip `false -> true` without calling `setField` (and hydrating an
+   * - `isLoaded === false` uses `loadVersion`: loads flip `false -> true` without calling `setField` (and hydrating an
    *   `Author` doesn't tell us which `m2o` references elsewhere in the schema just became loaded). Because `false`
    *   is transient—mostly needed across a synchronous read/populate wave (like 10k children checking a shared
    *   parent before `await`)—a global integer gives O(1) caching with zero allocations and a single increment per
    *   load or mutation.
    */
-  get epoch(): number {
-    return this.#epoch;
+  get loadVersion(): number {
+    return this.#loadVersion;
   }
 
   /**
@@ -101,33 +101,34 @@ export class CacheManager {
   }
 
   /**
-   * Increments `epoch` so `isLoaded` getters re-check cached `false` results, and bumps versions for any stale
+   * Increments `loadVersion` so `isLoaded` getters re-check cached `false` results, and bumps versions for any stale
    * target ids from `recordStaleRead`.
    *
    * Call this after an entity or relation finishes loading.
    */
   onAnyLoad(): void {
     if (!this.#staleReadTargetIds.size) {
-      this.#epoch++;
+      this.#loadVersion++;
       return;
     }
-    // Any-write caches (such as `hasProperty`) may have read a stale field; this also increments `#epoch`.
+    // Any-write caches (such as `hasProperty`) may have read a stale field; this also increments `#loadVersion`.
     this.invalidateAnyWrite();
     for (const targetId of this.#staleReadTargetIds) this.#targetVersions[targetId]++;
     this.#staleReadTargetIds.clear();
   }
 
   /**
-   * Clears stale-read tracking, increments `epoch`, and invalidates any ORM-managed fields updated during `em.flush()`
+   * Clears stale-read tracking, increments `loadVersion`, and invalidates any ORM-managed fields updated during `em.flush()`
    * without calling `setField` (such as driver-assigned `id`s).
    *
-   * Call after `em.flush()` clears `ReactionsManager`. Dropping `#staleReadTargetIds` avoids spurious resets on
-   * false-positive stale reads (since flush recalculated every genuinely dirty field), and incrementing `epoch`
-   * lets cached `isLoaded`/`isLoadedForRecalc` `false` checks re-evaluate now that no fields are pending recalculation
-   * (i.e. a no-op flush after creating and deleting a book lets a downstream field see `favoriteBook` as fresh again).
+   * Call this after `em.flush()` clears `ReactionsManager`. Incrementing `loadVersion` lets cached `false` checks
+   * in `isLoaded` and `isLoadedForRecalc` re-evaluate once flush clears pending recalculations.
+   *
+   * I.e. a no-op flush after creating and deleting a book lets a downstream field see `favoriteBook` as fresh again.
    */
   onFlush(ormManagedChangedFields?: Iterable<Field>): void {
     this.#pendingRecalc.clear();
+    // Flush recalculated every genuinely dirty field, so clear stale reads to avoid spurious resets on false positives.
     this.#staleReadTargetIds.clear();
     if (ormManagedChangedFields) {
       this.invalidateAnyWrite();
@@ -135,7 +136,7 @@ export class CacheManager {
         if (field.downstreamCacheTargetIds) this.#bumpVersions(field.downstreamCacheTargetIds);
       }
     } else {
-      this.#epoch++;
+      this.#loadVersion++;
     }
   }
 
@@ -194,7 +195,7 @@ export class CacheManager {
     // Other caches cannot read an unloaded, unset relation, so its first load cannot make them stale.
     // A pending `set()` makes `.get` readable before the database rows load.
     if (!relation.isLoaded && !relation.hasBeenSet) {
-      this.#epoch++;
+      this.#loadVersion++;
       return;
     }
     const meta = getMetadata(relation.entity);
@@ -215,11 +216,11 @@ export class CacheManager {
   }
 
   /**
-   * Increments `epoch` and `ANY_WRITE_TARGET_ID` to invalidate cached unloaded checks and caches
+   * Increments `loadVersion` and `ANY_WRITE_TARGET_ID` to invalidate cached unloaded checks and caches
    * that check `ANY_WRITE_TARGET_ID` on read (see `ANY_WRITE_TARGET_ID`).
    */
   invalidateAnyWrite(): void {
-    this.#epoch++;
+    this.#loadVersion++;
     this.#targetVersions[ANY_WRITE_TARGET_ID]++;
   }
 

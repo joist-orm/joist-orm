@@ -61,7 +61,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   private loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
-  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #isLoaded: true | number | undefined;
   #get: readonly U[] | undefined;
   #getWithDeleted: readonly U[] | undefined;
@@ -86,9 +86,9 @@ export class CustomCollection<T extends Entity, U extends Entity>
   get isLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
     if (this.#isLoaded === true) return true;
-    if (this.#isLoaded === cacheManager.epoch) return false;
+    if (this.#isLoaded === cacheManager.loadVersion) return false;
     if (!this.opts.isLoaded(this.entity)) {
-      this.#isLoaded = cacheManager.epoch;
+      this.#isLoaded = cacheManager.loadVersion;
       return false;
     }
     this.#isLoaded = true;

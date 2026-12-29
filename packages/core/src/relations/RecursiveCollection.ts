@@ -89,7 +89,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   U[]
 > {
   abstract fieldName: string;
-  // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
+  // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #loaded: true | number | undefined;
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
@@ -139,9 +139,9 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     // Clear `#loaded` after writes. I.e. `author.mentor.set(unloaded)` makes a loaded chain unloaded.
     const cacheManager = this._maybeResetCache();
     if (this.#loaded === true) return true;
-    if (this.#loaded === cacheManager.epoch) return false;
+    if (this.#loaded === cacheManager.loadVersion) return false;
     if (!this.isGraphLoaded()) {
-      this.#loaded = cacheManager.epoch;
+      this.#loaded = cacheManager.loadVersion;
       return false;
     }
     this.#loaded = true;

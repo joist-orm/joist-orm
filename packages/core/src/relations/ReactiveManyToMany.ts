@@ -74,7 +74,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #loaded: readonly U[] | undefined;
   // Recalculation needs the old membership even when the derivation hint is already loaded.
   #isJoinTableLoaded: boolean;
-  // Stores `true` when join rows are loaded and `loadHint` has fresh values, `cacheManager.epoch` when not,
+  // Stores `true` when join rows are loaded and `loadHint` has fresh values, `cacheManager.loadVersion` when not,
   // or `undefined` before checking.
   #hintLoaded: true | number | undefined = undefined;
   // Tracks whether `#loaded` holds cached `"stored"` or `"calculated"` members; see `ReactiveFieldImpl.#cacheState`.
@@ -200,12 +200,12 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     if (!this.#isJoinTableLoaded) return false;
     const cacheManager = this._maybeResetCache();
     if (this.#hintLoaded === true) return true;
-    if (this.#hintLoaded === cacheManager.epoch) return false;
+    if (this.#hintLoaded === cacheManager.loadVersion) return false;
     if (isLoadedForRecalc(this.entity, this.loadHint)) {
       this.#hintLoaded = true;
       return true;
     }
-    this.#hintLoaded = cacheManager.epoch;
+    this.#hintLoaded = cacheManager.loadVersion;
     return false;
   }
 

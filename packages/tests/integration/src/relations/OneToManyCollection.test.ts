@@ -24,6 +24,31 @@ import {
 import { jan1 } from "../testDates";
 
 describe("OneToManyCollection", () => {
+  it("excludes books from find as soon as set removes them", async () => {
+    // Given an author whose books are still unloaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const author = await newEntityManager().load(Author, "a:1");
+    // When Ann clears her books before Joist loads them
+    author.books.set([]);
+    // Then find respects the new membership even though the database still lists the draft
+    expect(await author.books.find("b:1")).toBeUndefined();
+  });
+
+  it("excludes books loaded separately after the author clears an unloaded collection", async () => {
+    // Given an author with a draft
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1");
+    // And Ann clears her books before loading them
+    author.books.set([]);
+    // When a reader loads the draft before Joist saves the change
+    const book = await em.load(Book, "b:1");
+    // Then the draft's stored author ID cannot put it back in Ann's collection
+    expect(await author.books.includes(book)).toBe(false);
+  });
+
   it("loads collections", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "t1", author_id: 1 });

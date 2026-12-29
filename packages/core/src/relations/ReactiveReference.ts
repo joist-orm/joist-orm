@@ -237,10 +237,6 @@ export class ReactiveReferenceImpl<
     return true;
   }
 
-  toString(): string {
-    return `ReactiveReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, id: ${this.idMaybe})`;
-  }
-
   // Internal API
 
   /**

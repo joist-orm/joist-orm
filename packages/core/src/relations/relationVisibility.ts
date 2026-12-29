@@ -56,7 +56,6 @@ export class VisibleMembersCache<U extends Entity> {
       return cached.visible;
     }
 
-    // Checking the bit first skips `CustomCollection.fieldName`, which searches the entity's keys.
     if (plugins.fieldReadHooks & hasBeforeGetField) {
       plugins.beforeGetField(entity, this.relation.fieldName);
     }

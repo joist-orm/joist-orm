@@ -11,6 +11,7 @@ import {
   type ReactiveHint,
   convertToLoadHint,
 } from "src/reactivity/reactiveHints.ts";
+import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { PropertyT } from "src/relations/PropertySymbols.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCycleError.ts";
 import { checkVisiblePropertyValue, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
@@ -109,7 +110,10 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 }
 
 /** Loads dependencies and caches `.get` values for `hasProperty` and `hasReactiveProperty`. */
-export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
+export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V>
+  extends AbstractPropertyImpl<T>
+  implements Property<T, V>
+{
   declare [PropertyT]: T;
 
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
@@ -119,11 +123,10 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   #value: V | typeof notCached = notCached;
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded` and `#value` (-1 before the first sync).
   #cacheVersion = -1;
-  readonly entity: T;
   protected readonly opts: BasePropertyOpts<T, H, V>;
 
   constructor(entity: T, opts: BasePropertyOpts<T, H, V>) {
-    this.entity = entity;
+    super(entity);
     this.opts = opts;
   }
 

@@ -1,8 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { type Collection, isLoaded } from "src/index.ts";
 import type { LoadHint, Loaded } from "src/loading/loadHints.ts";
-import { lazyField } from "src/newEntity.ts";
-import { CustomCollection, type CustomCollectionOpts } from "src/relations/CustomCollection.ts";
+import { type CustomCollectionOpts, hasCustomCollection } from "src/relations/CustomCollection.ts";
 
 type HasManyDerivedOpts<T extends Entity, U extends Entity, H extends LoadHint<T>> = {
   load?: (entity: T, opts: { forceReload?: boolean }) => Promise<any>;
@@ -32,5 +31,5 @@ export function hasManyDerived<T extends Entity, U extends Entity, H extends Loa
     loadHint,
     ...(rest as any),
   };
-  return lazyField((entity: T) => CustomCollection.create<T, U>(entity, sharedOpts));
+  return hasCustomCollection<T, U>(sharedOpts);
 }

@@ -255,10 +255,6 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
     return false;
   }
 
-  toString(): string {
-    return `RecursiveParentsCollectionImpl(entity: ${this.entity}, fieldName: ${this.fieldName})`;
-  }
-
   // Internal API
 
   collectMembers(): U[] {
@@ -355,10 +351,6 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
 
   get hasBeenSet(): boolean {
     return false;
-  }
-
-  toString(): string {
-    return `RecursiveChildrenCollectionImpl(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
 
   // Internal API
@@ -467,10 +459,6 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
 
   get hasBeenSet(): boolean {
     return false;
-  }
-
-  toString(): string {
-    return `RecursiveM2mCollectionImpl(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
 
   // Internal API

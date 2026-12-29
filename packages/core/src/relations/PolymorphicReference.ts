@@ -155,14 +155,6 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     return this.#hasBeenSet;
   }
 
-  toString(): string {
-    return `PolymorphicReference(entity: ${this.entity}, fieldName: ${
-      this.fieldName
-    }, otherType: ${this._currentComponent?.otherMetadata().type}, otherFieldName: ${
-      this._currentComponent?.otherFieldName
-    }, id: ${this.idMaybe})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {

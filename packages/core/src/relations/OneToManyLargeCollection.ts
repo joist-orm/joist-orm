@@ -6,6 +6,7 @@ import { type EntityMetadata, type LargeOneToManyField, getMetadataForField } fr
 import { getStoredField } from "src/fields.ts";
 import { type ManyToOneReferenceImpl, ensureNotDeleted, getMetadata, toDbId } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
+import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { filterVisible } from "src/relations/relationVisibility.ts";
@@ -19,18 +20,20 @@ export function hasLargeMany<T extends Entity, U extends Entity>(): LargeCollect
   });
 }
 
-export class OneToManyLargeCollection<T extends Entity, U extends Entity> implements LargeCollection<T, U> {
+export class OneToManyLargeCollection<T extends Entity, U extends Entity>
+  extends AbstractPropertyImpl<T>
+  implements LargeCollection<T, U>
+{
   declare [RelationT]: T;
   declare [RelationU]: U;
 
-  readonly #entity: T;
   readonly #field: LargeOneToManyField;
   // Allocate these arrays on the first edit so unmodified collections don't retain empty arrays.
   #locallyAdded: U[] | undefined;
   #locallyRemoved: U[] | undefined;
 
   constructor(entity: T, field: LargeOneToManyField) {
-    this.#entity = entity;
+    super(entity);
     this.#field = field;
   }
 
@@ -93,14 +96,6 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
 
   get hasBeenSet(): boolean {
     return false;
-  }
-
-  get entity(): T {
-    return this.#entity;
-  }
-
-  toString(): string {
-    return `OneToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
   // Internal API

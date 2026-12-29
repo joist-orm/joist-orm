@@ -135,10 +135,6 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return true;
   }
 
-  toString(): string {
-    return `ReactiveManyToMany(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
-  }
-
   // Internal API
 
   /**

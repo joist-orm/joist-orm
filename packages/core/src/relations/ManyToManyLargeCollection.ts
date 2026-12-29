@@ -5,6 +5,7 @@ import { type IdOf, appendStack, getEmInternalApi, hasVisibilityHook } from "src
 import { type EntityMetadata, getMetadataForField } from "src/EntityMetadata.ts";
 import { type ManyToManyCollection, ensureNotDeleted, getMetadata, toDbId } from "src/index.ts";
 import { lazyField, resolveOtherMeta } from "src/newEntity.ts";
+import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleMutation, filterVisible } from "src/relations/relationVisibility.ts";
@@ -54,18 +55,20 @@ export function hasLargeManyToMany<T extends Entity, U extends Entity>(
   });
 }
 
-export class ManyToManyLargeCollection<T extends Entity, U extends Entity> implements LargeCollection<T, U> {
+export class ManyToManyLargeCollection<T extends Entity, U extends Entity>
+  extends AbstractPropertyImpl<T>
+  implements LargeCollection<T, U>
+{
   declare [RelationT]: T;
   declare [RelationU]: U;
 
-  readonly #entity: T;
   readonly #opts: ManyToManyLargeCollectionOpts<T, U>;
   // Allocate these arrays on the first edit so unmodified collections don't retain empty arrays.
   #locallyAdded: U[] | undefined;
   #locallyRemoved: U[] | undefined;
 
   constructor(entity: T, opts: ManyToManyLargeCollectionOpts<T, U>) {
-    this.#entity = entity;
+    super(entity);
     this.#opts = opts;
   }
 
@@ -149,14 +152,6 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
   get hasBeenSet(): boolean {
     return false;
-  }
-
-  get entity(): T {
-    return this.#entity;
-  }
-
-  toString(): string {
-    return `ManyToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
   // Internal API

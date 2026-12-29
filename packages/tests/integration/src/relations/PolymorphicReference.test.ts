@@ -431,16 +431,14 @@ describe("PolymorphicReference", () => {
     expect(reloaded.scope.get).toBeUndefined();
   });
 
-  it("formats an undefined id in toString when the reference is unset", () => {
+  it("formats the entity and field name in toString when the reference is unset", () => {
     // Given a comment whose optional scope is unset
     const em = newEntityManager();
     const comment = newComment(em);
     // When the caller calls toString on the comment's unset scope
     const label = comment.scope.toString();
-    // Then toString returns the field name and undefined id instead of throwing
-    expect(label).toBe(
-      "PolymorphicReference(entity: Comment#1, fieldName: scope, otherType: undefined, otherFieldName: undefined, id: undefined)",
-    );
+    // Then toString returns the entity and field name without throwing
+    expect(label).toBe("Comment#1.scope");
   });
 
   it("keeps query scopes usable alongside the scope relation", async () => {

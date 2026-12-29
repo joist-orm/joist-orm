@@ -7,6 +7,7 @@ import { type LoadHint, isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { type LazyRelation, lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
+import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type AsyncMethod, type AsyncMethodM, AsyncMethodPopulateSecret } from "src/relations/hasAsyncMethod.ts";
 
 /**
@@ -48,12 +49,10 @@ export function hasReactiveAsyncMethod<T extends Entity, const H extends Reactiv
   });
 }
 
-export class ReactiveAsyncMethodImpl<
-  T extends Entity,
-  H extends ReactiveHint<T>,
-  A extends unknown[],
-  V,
-> implements AsyncMethod<T, A, V> {
+export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>, A extends unknown[], V>
+  extends AbstractPropertyImpl<T>
+  implements AsyncMethod<T, A, V>
+{
   // `declare` avoids a slot on every instance. It also keeps CommonJS from reading `AsyncMethodM` too early, because
   // `hasAsyncMethod.ts` imports us (through `loadHints.ts`) before it creates the symbol.
   declare [AsyncMethodM]: undefined;
@@ -66,10 +65,8 @@ export class ReactiveAsyncMethodImpl<
   #cacheVersion = -1;
   #loadPromise: Promise<unknown> | undefined;
 
-  constructor(
-    readonly entity: T,
-    opts: ReactiveAsyncMethodOpts<T, H, A, V>,
-  ) {
+  constructor(entity: T, opts: ReactiveAsyncMethodOpts<T, H, A, V>) {
+    super(entity);
     this.#opts = opts;
   }
 

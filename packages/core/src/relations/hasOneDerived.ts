@@ -1,8 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { isLoaded } from "src/index.ts";
 import type { LoadHint, Loaded } from "src/loading/loadHints.ts";
-import { lazyField } from "src/newEntity.ts";
-import { CustomReference, type CustomReferenceOpts } from "src/relations/CustomReference.ts";
+import { type CustomReferenceOpts, hasCustomReference } from "src/relations/CustomReference.ts";
 import { type Reference } from "src/relations/Reference.ts";
 
 /**
@@ -26,5 +25,5 @@ export function hasOneDerived<
     isLoaded: (entity) => isLoaded(entity, loadHint as LoadHint<T>),
     loadHint,
   };
-  return lazyField((entity: T) => CustomReference.create<T, U, N>(entity, opts));
+  return hasCustomReference<T, U, N>(opts);
 }

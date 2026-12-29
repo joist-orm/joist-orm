@@ -88,10 +88,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return false;
   }
 
-  toString(): string {
-    return `ReactiveManyToManyOtherSide(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {

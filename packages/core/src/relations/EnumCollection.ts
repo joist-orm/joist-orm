@@ -243,9 +243,9 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   /** The current (non-deleted) codes for `entity`, sorted by enum id for a stable order. */
   private _codesFor(entity: Entity): E[] {
-    return (this._joinRows.getOthers(this.columnName, entity) as number[])
-      .sort((a, b) => a - b)
-      .map((id) => this.#field.enumDetailType.findById(id)!.code as E);
+    const ids = this._joinRows.getOthers(this.columnName, entity) as readonly number[];
+    if (ids.length === 0) return [];
+    return [...ids].sort((a, b) => a - b).map((id) => this.#field.enumDetailType.findById(id)!.code as E);
   }
 
   private _idOf(code: E): number {

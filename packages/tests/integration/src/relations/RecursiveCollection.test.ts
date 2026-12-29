@@ -1,4 +1,4 @@
-import { RecursiveCycleError, withLoaded } from "joist-orm";
+import { RecursiveCycleError, assertLoaded, withLoaded } from "joist-orm";
 import {
   insertAuthor,
   insertAuthorSchedule,
@@ -749,6 +749,25 @@ describe("RecursiveCollection", () => {
       const u2 = await em.load(User, "u:2", { parentsRecursive: {}, childrenRecursive: {} });
       expect(u2.parentsRecursive.get).toMatchEntity([{ name: "u1" }]);
       expect(u2.childrenRecursive.get).toMatchEntity([{ name: "u3" }]);
+    });
+
+    it("keeps another user's empty recursive children isolated when we add a child to the first user", async () => {
+      // Given two users with no children
+      await insertUser({ name: "u1" });
+      await insertUser({ name: "u2" });
+      const em = newEntityManager();
+      const [u1, u2] = await em.loadAll(User, ["u:1", "u:2"], "childrenRecursive");
+      // And we already read the second user's empty children
+      assertLoaded(u2, "children");
+      const emptyBefore = u2.children.get;
+      // When we add a new child to the first user
+      const u3 = newUser(em, { name: "u3" });
+      u1.children.add(u3);
+      // Then the second user's children and recursive children stay empty
+      expect(u1.childrenRecursive.get).toMatchEntity([u3]);
+      expect(u2.children.get).toEqual([]);
+      expect(u2.childrenRecursive.get).toEqual([]);
+      expect(emptyBefore).toEqual([]);
     });
   });
 

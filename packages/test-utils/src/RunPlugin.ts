@@ -229,7 +229,7 @@ export class RunPlugin extends Plugin {
     // Re-publish each touched collection's codes and mark it loaded.
     touched.forEach((oldCollection) => {
       const joinRows = api.joinRows(oldCollection);
-      const codes = (joinRows.getOthers(oldCollection.columnName, oldCollection.entity) as number[]).map(
+      const codes = (joinRows.getOthers(oldCollection.columnName, oldCollection.entity) as readonly number[]).map(
         (id) => oldCollection.otherEnum!.findById(id)!.code,
       );
       api.setPreloadedRelation(oldCollection.entity, oldCollection.fieldName, codes);
@@ -377,7 +377,7 @@ function processJoinRows(
       } else if (newEntity.isNewEntity || getInstanceData(oldEntity).isOrWasNew) {
         // Newly-created mirrored entities have no membership from before this run. Factory-created entities
         // can also have an unloaded reactive inverse; their index contains all membership since creation.
-        entities = joinRows.getOthers(column, oldEntity) as Entity[];
+        entities = [...(joinRows.getOthers(column, oldEntity) as readonly Entity[])];
       }
 
       // Forked collections can have a stored snapshot without join rows in this EM. Seed that snapshot

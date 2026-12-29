@@ -12,7 +12,7 @@ import type { EnumMetadata } from "src/EnumMetadata.ts";
 import type { JoinRowTodo } from "src/flush/Todo.ts";
 import { type DbId } from "src/keys.ts";
 import type { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
-import { remove } from "src/utils.ts";
+import { EMPTY_FROZEN, remove } from "src/utils.ts";
 
 /**
  * A simplified interface for ManyToManyCollection-like relations.
@@ -270,13 +270,29 @@ export class JoinRows {
     }
   }
 
-  getOthers(columnName: string, entity: Entity, persistedOnly = false): JoinColumnValue[] {
+  /**
+   * Returns `entity`'s non-deleted joined values in stable order; pass `persistedOnly` to skip unflushed adds.
+   *
+   * Returns `EMPTY_FROZEN` when empty, or a fresh exact-sized array otherwise.
+   */
+  getOthers(columnName: string, entity: Entity, persistedOnly = false): readonly JoinColumnValue[] {
     const others = this.index.getOthers(columnName, entity);
-    if (others.length === 0) return [];
-    const [c1, c2] = Object.keys(others[0].columns);
-    // Self-referencing rows can contain the same entity in both columns, so identity cannot tell the sides apart.
-    const c = c1 === columnName ? c2 : c1;
-    return others.filter((o) => !o.deleted && (!persistedOnly || o.persisted)).map((row) => row.columns[c]);
+    if (others.length === 0) return EMPTY_FROZEN;
+    const otherColumn = columnName === this.m2m.columnName ? this.m2m.otherColumnName : this.m2m.columnName;
+    // Count matching rows first so we allocate an exact-sized array without an intermediate `.filter()` copy.
+    let count = 0;
+    for (let i = 0; i < others.length; i++) {
+      const o = others[i];
+      if (!o.deleted && (!persistedOnly || o.persisted)) count++;
+    }
+    if (count === 0) return EMPTY_FROZEN;
+    const result = new Array<JoinColumnValue>(count);
+    let out = 0;
+    for (let i = 0; i < others.length; i++) {
+      const o = others[i];
+      if (!o.deleted && (!persistedOnly || o.persisted)) result[out++] = o.columns[otherColumn];
+    }
+    return result;
   }
 
   /** Drops all in-memory rows where `entity` is on `columnName`, e.g. when it is being deleted. */
@@ -441,10 +457,10 @@ class ManyToManyIndex {
   }
 
   /** Cheat and use the index to return "the other entities" for `entity`. */
-  getOthers(columnName: string, entity: JoinColumnValue): JoinRow[] {
+  getOthers(columnName: string, entity: JoinColumnValue): readonly JoinRow[] {
     // It's empty m2m collection won't have any other entities, and so no index entries
     const map = this.indexes[columnName].get(entity);
-    if (!map) return [];
+    if (!map || map.size === 0) return EMPTY_FROZEN;
     // Sort for a stable order regardless of how many batches contributed rows — the underlying
     // Map preserves insertion order, which depends on DataLoader timing and is non-deterministic
     // across processes. New rows (no key yet) sort last.

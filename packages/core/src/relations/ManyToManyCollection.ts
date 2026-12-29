@@ -2,7 +2,6 @@ import { getDbId } from "src/BaseEntity.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
 import { manyToManyFindDataLoader } from "src/dataloaders/manyToManyFindDataLoader.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
-import { isSoftDeleted } from "src/fields.ts";
 import {
   type Collection,
   type DbId,
@@ -21,6 +20,7 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
+import { selectCollectionView } from "src/relations/collectionViews.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import {
@@ -29,7 +29,7 @@ import {
   filterVisible,
   replaceVisible,
 } from "src/relations/relationVisibility.ts";
-import { fail, maybeAdd, maybeRemove, remove } from "src/utils.ts";
+import { EMPTY_FROZEN, fail, maybeAdd, maybeRemove, remove } from "src/utils.ts";
 
 /** An alias for creating `ManyToManyCollections`s. */
 export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -61,7 +61,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     super(entity);
     this.#field = field;
     if (getInstanceData(entity).isOrWasNew) {
-      this.#state = new LoadedState<T, U>(this, [], false);
+      this.#state = new LoadedState<T, U>(this, EMPTY_FROZEN, false);
     } else {
       this.#state = new UnloadedPristineState<T, U>(this);
     }
@@ -104,7 +104,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       }
       this.preload();
     }
-    return this._doGet(opts.withDeleted === true);
+    return opts.withDeleted ? this.getWithDeleted : this.get;
   }
 
   async find(id: IdOf<U>): Promise<U | undefined> {
@@ -143,21 +143,21 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   add(other: U, percolated = false): void {
     ensureNotDeleted(this.entity);
     this.#state = this.#state.add(other, percolated);
-    this._resetCache();
+    this.resetCache();
   }
 
   remove(other: U, percolated = false): void {
     ensureNotDeleted(this.entity, "pending");
     this.#state = this.#state.remove(other, percolated);
-    this._resetCache();
+    this.resetCache();
   }
 
   get isLoaded(): boolean {
     return this.#state.isLoaded;
   }
 
-  /** Clears both snapshots without unloading the collection, since deleting or restoring a member skips join-row edits. */
-  private _resetCache(): void {
+  /** Clears the cached `#get` and `#getWithDeleted` views without unloading the collection. */
+  protected resetCache(): void {
     this.#get = undefined;
     this.#getWithDeleted = undefined;
   }
@@ -169,21 +169,37 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   preload(): void {
     const preloaded = getPreloadedForLoad<U>(this);
     if (preloaded) {
-      // `LoadedState` mutates its array in place, so allocate a fresh array instead of reusing `EMPTY_FROZEN`.
-      const mutable = preloaded.length === 0 ? [] : (preloaded as U[]);
+      let dbEntities: readonly U[] = preloaded;
       // UnloadedAddedRemovedState merges its own edits. A reload or a pending set needs
       // the join rows too, e.g. tags.add(t) followed by tags.set([]) must cancel the insert.
       if (this.isLoaded || this.hasBeenSet) {
-        const rows = getEmInternalApi(this.entity.em).joinRows(this);
-        for (const added of rows.addedFor(this, this.entity)) maybeAdd(mutable, added as U);
+        const added = getEmInternalApi(this.entity.em).joinRows(this).addedFor(this, this.entity) as U[];
+        if (added.length > 0) {
+          // Never mutate `preloaded`, which may be `EMPTY_FROZEN` or an already-frozen array.
+          let merged: U[] | undefined;
+          for (const e of added) {
+            if (!(merged ?? dbEntities).includes(e)) {
+              (merged ??= [...dbEntities]).push(e);
+            }
+          }
+          // Copy `merged` via spread so V8 allocates an exact-sized array without `.push()` slack
+          // before `_buildView` freezes it in place.
+          if (merged) dbEntities = [...merged];
+        }
       }
-      this.#state = this.#state.applyLoad(mutable);
+      this.#state = this.#state.applyLoad(dbEntities);
+      this.resetCache();
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
 
-  import(other: ManyToManyCollection<T, U>, _: unknown, mapEntities: (e: U[] | undefined) => U[] | undefined): void {
+  import(
+    other: ManyToManyCollection<T, U>,
+    _: unknown,
+    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): void {
     this.#state = other.#state.import(this, mapEntities);
+    this.resetCache();
   }
 
   get get(): U[] {
@@ -194,21 +210,17 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return this._doGet(true);
   }
 
-  /** Cache membership before plugins apply the current caller's visibility rules. */
+  /** Returns the cached frozen view, rebuilding it via `_buildView` after any version bump or mutation. */
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     this._maybeResetCache();
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
-    if (cached) return cached;
+    if (cached !== undefined) return cached;
 
-    const entities = this.#state.doGet();
-    if (withDeleted) {
-      // The state mutates its array in place, so freeze a separate snapshot.
-      this.#getWithDeleted = Object.freeze([...entities]) as U[];
-      return this.#getWithDeleted;
-    }
-    this.#get = Object.freeze(this._filterDeleted(entities)) as U[];
-    return this.#get;
+    const view = this._buildView(this.#state.doGet(), withDeleted);
+    if (withDeleted) this.#getWithDeleted = view;
+    else this.#get = view;
+    return view;
   }
 
   /** Clears both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
@@ -216,23 +228,22 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
-      this._resetCache();
+      this.resetCache();
       this.#cacheVersion = version;
     }
   }
 
-  /** Excludes deleted members according to the collection's soft-delete settings. */
-  private _filterDeleted(entities: U[]): U[] {
-    // Keep the filter's closure out of _doGet so V8 doesn't allocate a context on cache hits.
-    // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
-    const includeSoftDeleted = this.#field.softDeletes === "include";
-    return entities.filter((e) => !e.isDeletedEntity && (includeSoftDeleted || !isSoftDeleted(e)));
+  /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted`. */
+  private _buildView(src: readonly U[] | Set<U>, withDeleted: boolean): U[] {
+    // Relations configured with `softDeletes: "include"` keep soft-deleted members in `.get` and `.load`.
+    const list = selectCollectionView(src, withDeleted, this.#field.softDeletes === "include");
+    return (Object.isFrozen(list) ? list : Object.freeze(list)) as U[];
   }
 
   set(values: readonly U[]): void {
     ensureNotDeleted(this.entity);
     this.#state = this.#state.set(values);
-    this._resetCache();
+    this.resetCache();
   }
 
   removeAll(): void {
@@ -246,8 +257,8 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   // impl details
 
   setFromOpts(others: U[]): void {
-    this.#state = new LoadedState<T, U>(this, [], false);
-    this._resetCache();
+    this.#state = new LoadedState<T, U>(this, EMPTY_FROZEN, false);
+    this.resetCache();
     others.forEach((o) => this.add(o));
   }
 
@@ -266,10 +277,8 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       const m2m = other[this.otherFieldName] as any as ManyToManyCollection<U, T>;
       m2m.remove(this.entity);
     });
-    if (this.#state instanceof LoadedState) {
-      this.#state.setLoaded([]);
-      this._resetCache();
-    }
+    this.#state = new LoadedState<T, U>(this, EMPTY_FROZEN, this.hasBeenSet);
+    this.resetCache();
   }
 
   get meta(): EntityMetadata {
@@ -324,26 +333,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   declare [RelationU]: U;
 }
 
-/**
- * State interface for ManyToManyCollection state machine.
- *
- * State transitions:
- * ```
- * Constructor (existing entity) → UnloadedPristine
- * Constructor (new entity)      → Loaded
- *
- * UnloadedPristine + add/remove → UnloadedAddedRemoved
- * UnloadedPristine + set        → PendingSet
- * UnloadedPristine + applyLoad  → Loaded
- *
- * UnloadedAddedRemoved + set       → PendingSet
- * UnloadedAddedRemoved + applyLoad → Loaded (merges tracked adds/removes)
- *
- * PendingSet + applyLoad → Loaded (diffs pending values against DB)
- *
- * Loaded + applyLoad (forceReload) → Loaded (refreshed)
- * ```
- */
 /** Intercepts public access while inverse percolation continues to use complete membership. */
 class PluginManyToManyCollection<T extends Entity, U extends Entity> extends ManyToManyCollection<T, U> {
   readonly #visible = new VisibleMembersCache<U>(this);
@@ -356,8 +345,11 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
     return this.#visible.read(super.getWithDeleted, true);
   }
 
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.#visible.read(await super.load(opts), opts.withDeleted);
+  protected override resetCache(): void {
+    super.resetCache();
+    // `_buildView` can return the same frozen backing array for `getWithDeleted` after a soft delete,
+    // so reset `#visible` to force `VisibleMembersCache` to re-run `canViewEntity`.
+    this.#visible.reset();
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
@@ -389,6 +381,26 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
   }
 }
 
+/**
+ * State interface for ManyToManyCollection state machine.
+ *
+ * State transitions:
+ * ```
+ * Constructor (existing entity) → UnloadedPristine
+ * Constructor (new entity)      → Loaded
+ *
+ * UnloadedPristine + add/remove → UnloadedAddedRemoved
+ * UnloadedPristine + set        → PendingSet
+ * UnloadedPristine + applyLoad  → Loaded
+ *
+ * UnloadedAddedRemoved + set       → PendingSet
+ * UnloadedAddedRemoved + applyLoad → Loaded (merges tracked adds/removes)
+ *
+ * PendingSet + applyLoad → Loaded (diffs pending values against DB)
+ *
+ * Loaded + applyLoad (forceReload) → Loaded (refreshed)
+ * ```
+ */
 interface M2MState<T extends Entity, U extends Entity> {
   /** Adds an entity; may transition UnloadedPristine → UnloadedAddedRemoved. */
   add(other: U, percolated: boolean): M2MState<T, U>;
@@ -396,18 +408,24 @@ interface M2MState<T extends Entity, U extends Entity> {
   remove(other: U, percolated: boolean): M2MState<T, U>;
   /** Sets the collection; transitions UnloadedPristine/UnloadedAddedRemoved → PendingSet. */
   set(values: readonly U[]): M2MState<T, U>;
-  /** Returns the current entities; throws if not loaded (except PendingSet returns pending values). */
-  doGet(): U[];
+  /**
+   * Returns this state's backing array (which may be frozen) or `Set`; throws when the collection is unloaded,
+   * except in `PendingSetState`.
+   */
+  doGet(): readonly U[] | Set<U>;
   /** Finds an entity in memory by `DbId`, or returns `undefined` if this state doesn't hold it. */
   find(otherId: DbId): U | undefined;
   /** Checks if entity is in memory; returns undefined if async lookup needed. */
   includesInMemory(other: U): boolean | undefined;
   /** Applies loaded DB entities; always transitions to Loaded. */
-  applyLoad(dbEntities: U[]): LoadedState<T, U>;
+  applyLoad(dbEntities: readonly U[]): LoadedState<T, U>;
   /** Returns current entities for cascade delete (works in any state). */
-  current(): U[];
+  current(): readonly U[] | Set<U>;
   /** Creates a copy of this state for a different collection (used by em.clone). */
-  import(m2m: ManyToManyCollection<T, U>, mapEntities: (e: U[] | undefined) => U[] | undefined): M2MState<T, U>;
+  import(
+    m2m: ManyToManyCollection<T, U>,
+    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): M2MState<T, U>;
   readonly isLoaded: boolean;
   readonly hasBeenSet: boolean;
 }
@@ -440,10 +458,10 @@ class UnloadedPristineState<T extends Entity, U extends Entity> implements M2MSt
   }
 
   set(values: readonly U[]): M2MState<T, U> {
-    return new PendingSetState<T, U>(this.#m2m, [...values]);
+    return new PendingSetState<T, U>(this.#m2m, values);
   }
 
-  doGet(): U[] {
+  doGet(): readonly U[] {
     throw new Error(`${this.#m2m.entity}.${this.#m2m.fieldName}.get was called when not loaded`);
   }
 
@@ -455,15 +473,18 @@ class UnloadedPristineState<T extends Entity, U extends Entity> implements M2MSt
     return undefined;
   }
 
-  applyLoad(dbEntities: U[]): LoadedState<T, U> {
+  applyLoad(dbEntities: readonly U[]): LoadedState<T, U> {
     return new LoadedState<T, U>(this.#m2m, dbEntities, false);
   }
 
-  current(): U[] {
-    return [];
+  current(): readonly U[] {
+    return EMPTY_FROZEN;
   }
 
-  import(m2m: ManyToManyCollection<T, U>, _mapEntities: (e: U[] | undefined) => U[] | undefined): M2MState<T, U> {
+  import(
+    m2m: ManyToManyCollection<T, U>,
+    _mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): M2MState<T, U> {
     return new UnloadedPristineState<T, U>(m2m);
   }
 }
@@ -505,10 +526,10 @@ class UnloadedAddedRemovedState<T extends Entity, U extends Entity> implements M
   }
 
   set(values: readonly U[]): M2MState<T, U> {
-    return new PendingSetState<T, U>(this.#m2m, [...values]);
+    return new PendingSetState<T, U>(this.#m2m, values);
   }
 
-  doGet(): U[] {
+  doGet(): readonly U[] {
     throw new Error(`${this.#m2m.entity}.${this.#m2m.fieldName}.get was called when not loaded`);
   }
 
@@ -521,7 +542,7 @@ class UnloadedAddedRemovedState<T extends Entity, U extends Entity> implements M
     return undefined;
   }
 
-  applyLoad(dbEntities: U[]): LoadedState<T, U> {
+  applyLoad(dbEntities: readonly U[]): LoadedState<T, U> {
     const loaded = [...dbEntities];
     for (const e of this.#added) {
       if (!loaded.includes(e)) {
@@ -533,14 +554,18 @@ class UnloadedAddedRemovedState<T extends Entity, U extends Entity> implements M
       remove(loaded, e);
       this.#m2m.registerJoinRowRemove(e);
     }
-    return new LoadedState<T, U>(this.#m2m, loaded, false);
+    // Copy `loaded` via spread to trim growth slack before `_buildView` freezes it; see `preload`.
+    return new LoadedState<T, U>(this.#m2m, loaded.length === 0 ? EMPTY_FROZEN : [...loaded], false);
   }
 
-  current(): U[] {
+  current(): readonly U[] {
     return this.#added;
   }
 
-  import(m2m: ManyToManyCollection<T, U>, mapEntities: (e: U[] | undefined) => U[] | undefined): M2MState<T, U> {
+  import(
+    m2m: ManyToManyCollection<T, U>,
+    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): M2MState<T, U> {
     const added = mapEntities(this.#added);
     const removed = mapEntities(this.#removed);
     return new UnloadedAddedRemovedState<T, U>(m2m, added ?? [], removed ?? []);
@@ -552,18 +577,18 @@ class PendingSetState<T extends Entity, U extends Entity> implements M2MState<T,
   readonly isLoaded = false;
   readonly hasBeenSet = true;
   #m2m: ManyToManyCollection<T, U>;
-  #pendingSet: U[];
+  // Store pending values in a `Set` so `_buildView` copies them instead of freezing them in place
+  // while `add` and `remove` can still mutate this state.
+  #pendingSet: Set<U>;
 
-  constructor(m2m: ManyToManyCollection<T, U>, pendingSet: U[]) {
+  constructor(m2m: ManyToManyCollection<T, U>, pendingSet: readonly U[]) {
     this.#m2m = m2m;
-    this.#pendingSet = pendingSet;
+    this.#pendingSet = new Set(pendingSet);
     getEmInternalApi(m2m.entity.em).pendingLoads.add(m2m);
   }
 
   add(other: U, percolated: boolean): M2MState<T, U> {
-    if (!this.#pendingSet.includes(other)) {
-      this.#pendingSet.push(other);
-    }
+    this.#pendingSet.add(other);
     if (!percolated) {
       this.#m2m.registerJoinRowAdd(other);
       this.#m2m.percolateAdd(other);
@@ -576,65 +601,74 @@ class PendingSetState<T extends Entity, U extends Entity> implements M2MState<T,
       this.#m2m.registerJoinRowRemove(other);
       this.#m2m.percolateRemove(other);
     }
-    remove(this.#pendingSet, other);
+    this.#pendingSet.delete(other);
     return this;
   }
 
   set(values: readonly U[]): M2MState<T, U> {
-    this.#pendingSet = [...values];
+    this.#pendingSet = new Set(values);
     return this;
   }
 
-  doGet(): U[] {
+  doGet(): Set<U> {
     return this.#pendingSet;
   }
 
   find(otherId: DbId): U | undefined {
-    return this.#pendingSet.find((u) => getDbId(u) === otherId);
+    for (const u of this.#pendingSet) {
+      if (getDbId(u) === otherId) return u;
+    }
+    return undefined;
   }
 
-  includesInMemory(other: U): boolean | undefined {
-    return this.#pendingSet.includes(other);
+  includesInMemory(other: U): boolean {
+    return this.#pendingSet.has(other);
   }
 
-  applyLoad(dbEntities: U[]): LoadedState<T, U> {
-    const loaded = [...dbEntities];
+  applyLoad(dbEntities: readonly U[]): LoadedState<T, U> {
+    // Keep matching entities from `dbEntities` in database order, then append new ones in `#pendingSet` order.
+    const loaded = new Set(dbEntities);
     const pending = this.#pendingSet;
-    for (const other of [...loaded]) {
-      if (!pending.includes(other)) {
-        remove(loaded, other);
+    for (const other of dbEntities) {
+      if (!pending.has(other)) {
+        loaded.delete(other);
         this.#m2m.registerJoinRowRemove(other);
         this.#m2m.percolateRemove(other);
       }
     }
     for (const other of pending) {
-      if (!loaded.includes(other)) {
-        loaded.push(other);
+      if (!loaded.has(other)) {
+        loaded.add(other);
         this.#m2m.registerJoinRowAdd(other);
         this.#m2m.percolateAdd(other);
       }
     }
-    return new LoadedState<T, U>(this.#m2m, loaded, true);
+    return new LoadedState<T, U>(this.#m2m, loaded.size === 0 ? EMPTY_FROZEN : [...loaded], true);
   }
 
-  current(): U[] {
+  current(): Set<U> {
     return this.#pendingSet;
   }
 
-  import(m2m: ManyToManyCollection<T, U>, mapEntities: (e: U[] | undefined) => U[] | undefined): M2MState<T, U> {
-    const pendingSet = mapEntities(this.#pendingSet);
-    return new PendingSetState<T, U>(m2m, pendingSet ?? []);
+  import(
+    m2m: ManyToManyCollection<T, U>,
+    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): M2MState<T, U> {
+    const pendingSet = mapEntities([...this.#pendingSet]);
+    return new PendingSetState<T, U>(m2m, pendingSet ?? EMPTY_FROZEN);
   }
 }
 
-/** State when collection is loaded - all operations work directly on loaded array. */
+/** State for a loaded collection, where all operations work directly on the loaded entities. */
 class LoadedState<T extends Entity, U extends Entity> implements M2MState<T, U> {
   readonly isLoaded = true;
   #m2m: ManyToManyCollection<T, U>;
-  #loaded: U[];
+  // `#loaded` holds the loader's array until the first mutation, since most collections are read-only and never
+  // need a `Set`. Because `_buildView` can freeze that array in place, `_mutableLoaded` copies it into a mutable `Set`.
+  #loaded: readonly U[] | Set<U>;
   #hasBeenSet: boolean;
 
-  constructor(m2m: ManyToManyCollection<T, U>, loaded: U[], hasBeenSet: boolean) {
+  constructor(m2m: ManyToManyCollection<T, U>, loaded: readonly U[], hasBeenSet: boolean) {
     this.#m2m = m2m;
     this.#loaded = loaded;
     this.#hasBeenSet = hasBeenSet;
@@ -644,9 +678,15 @@ class LoadedState<T extends Entity, U extends Entity> implements M2MState<T, U> 
     return this.#hasBeenSet;
   }
 
+  /** Returns our own `Set` of the loaded entities, for callers that will change it. */
+  private _mutableLoaded(): Set<U> {
+    const loaded = this.#loaded;
+    return loaded instanceof Set ? loaded : (this.#loaded = new Set(loaded));
+  }
+
   add(other: U, percolated: boolean): M2MState<T, U> {
-    if (this.#loaded.includes(other)) return this;
-    this.#loaded.push(other);
+    if (this.includesInMemory(other)) return this;
+    this._mutableLoaded().add(other);
     if (!percolated) {
       this.#m2m.registerJoinRowAdd(other);
       this.#m2m.percolateAdd(other);
@@ -659,7 +699,9 @@ class LoadedState<T extends Entity, U extends Entity> implements M2MState<T, U> 
       this.#m2m.registerJoinRowRemove(other);
       this.#m2m.percolateRemove(other);
     }
-    remove(this.#loaded, other);
+    if (this.includesInMemory(other)) {
+      this._mutableLoaded().delete(other);
+    }
     return this;
   }
 
@@ -667,6 +709,8 @@ class LoadedState<T extends Entity, U extends Entity> implements M2MState<T, U> 
     this.#hasBeenSet = true;
     const loaded = new Set(this.#loaded);
     const valuesSet = new Set(values);
+    // Call `this.remove` and `this.add` on the state (not on `#m2m`), because `PluginManyToManyCollection.set`
+    // already ran visibility hooks for the whole `set` call.
     for (const other of loaded) {
       if (!valuesSet.has(other)) {
         this.remove(other, false);
@@ -680,37 +724,38 @@ class LoadedState<T extends Entity, U extends Entity> implements M2MState<T, U> 
     return this;
   }
 
-  doGet(): U[] {
+  doGet(): readonly U[] | Set<U> {
     return this.#loaded;
   }
 
   find(otherId: DbId): U | undefined {
-    return this.#loaded.find((u) => getDbId(u) === otherId);
+    for (const u of this.#loaded) {
+      if (getDbId(u) === otherId) return u;
+    }
+    return undefined;
   }
 
-  includesInMemory(other: U): boolean | undefined {
-    return this.#loaded.includes(other);
+  includesInMemory(other: U): boolean {
+    return this.#loaded instanceof Set ? this.#loaded.has(other) : this.#loaded.includes(other);
   }
 
-  applyLoad(dbEntities: U[]): LoadedState<T, U> {
+  applyLoad(dbEntities: readonly U[]): LoadedState<T, U> {
     this.#loaded = dbEntities;
     return this;
   }
 
-  current(): U[] {
+  current(): readonly U[] | Set<U> {
     return this.#loaded;
   }
 
-  import(m2m: ManyToManyCollection<T, U>, mapEntities: (e: U[] | undefined) => U[] | undefined): M2MState<T, U> {
-    const loaded = mapEntities(this.#loaded);
-    return new LoadedState<T, U>(m2m, loaded ?? [], this.#hasBeenSet);
-  }
-
-  getLoaded(): U[] {
-    return this.#loaded;
-  }
-
-  setLoaded(entities: U[]): void {
-    this.#loaded = entities;
+  import(
+    m2m: ManyToManyCollection<T, U>,
+    mapEntities: (e: readonly U[] | undefined) => U[] | undefined,
+  ): M2MState<T, U> {
+    const isEmpty = this.#loaded instanceof Set ? this.#loaded.size === 0 : this.#loaded.length === 0;
+    const loaded = isEmpty
+      ? EMPTY_FROZEN
+      : (mapEntities(this.#loaded instanceof Set ? [...this.#loaded] : this.#loaded) ?? EMPTY_FROZEN);
+    return new LoadedState<T, U>(m2m, loaded, this.#hasBeenSet);
   }
 }

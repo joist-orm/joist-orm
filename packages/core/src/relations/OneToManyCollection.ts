@@ -2,7 +2,7 @@ import { getDbId } from "src/BaseEntity.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
-import { getStoredField, isSoftDeleted } from "src/fields.ts";
+import { getStoredField } from "src/fields.ts";
 import {
   type Collection,
   type DbId,
@@ -21,6 +21,7 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
+import { selectCollectionView } from "src/relations/collectionViews.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -288,29 +289,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted` and sorting if configured. */
   private _buildView(src: readonly U[] | Set<U>, withDeleted: boolean): U[] {
     // Relations configured with `softDeletes: "include"` keep soft-deleted members in `.get` and `.load`.
-    const includeSoftDeleted = this.#field.softDeletes === "include";
-    let list: U[];
-    // True when `list` aliases `O2MLoadedState.#loaded` directly, so `sortView` copies before reordering.
-    let isBackingArray = false;
-
-    if (src instanceof Set) {
-      if (src.size === 0) return EMPTY_FROZEN as unknown as U[];
-      list = withDeleted ? [...src] : filterDeletedSet(src, includeSoftDeleted);
-    } else {
-      if (src.length === 0) return EMPTY_FROZEN as unknown as U[];
-      if (withDeleted) {
-        list = src as U[];
-        isBackingArray = true;
-      } else {
-        const filtered = filterDeletedArray(src, includeSoftDeleted);
-        if (filtered === undefined) {
-          list = src as U[];
-          isBackingArray = true;
-        } else {
-          list = filtered;
-        }
-      }
-    }
+    let list = selectCollectionView(src, withDeleted, this.#field.softDeletes === "include");
 
     const orderBy = this.#field.orderBy;
     if (orderBy && list.length > 1) {
@@ -320,6 +299,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
         (sortField?.kind === "primitive" && !sortField.derived && !sortField.lazy) ||
         (sortField?.kind === "enum" && !sortField.derived);
       const compare = makeComparator<U>(field, direction, isDirectSortField);
+      // When `list === src`, `list` aliases `O2MLoadedState.#loaded`, so `sortView` copies it before reordering.
+      const isBackingArray = list === src;
       // Reactive and reference sort keys use business getters, not just their stored column values.
       list =
         !isDirectSortField && hasVisibilityHook(this.entity)
@@ -828,55 +809,6 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
   }
 }
 
-/**
- * Copies non-deleted members from `src` into an exact-sized array, or returns `undefined` when every member stays.
- *
- * Returning `undefined` lets `_buildView` freeze and return `src` directly without allocating a copy.
- */
-function filterDeletedArray<U extends Entity>(src: readonly U[], includeSoftDeleted: boolean): U[] | undefined {
-  const len = src.length;
-  for (let i = 0; i < len; i++) {
-    if (isHidden(src[i], includeSoftDeleted)) {
-      // Every member before `i` stays. I.e. for `[b1, b2, deletedB3, b4]`, `i = 2` so `kept` starts at 2.
-      // Count remaining kept members first so we allocate an exact-sized array instead of a V8 `.push()` buffer.
-      let kept = i;
-      for (let j = i + 1; j < len; j++) {
-        if (!isHidden(src[j], includeSoftDeleted)) kept++;
-      }
-      if (kept === 0) return EMPTY_FROZEN as unknown as U[];
-      const result = new Array<U>(kept);
-      for (let j = 0; j < i; j++) result[j] = src[j];
-      let out = i;
-      for (let j = i + 1; j < len; j++) {
-        if (!isHidden(src[j], includeSoftDeleted)) result[out++] = src[j];
-      }
-      return result;
-    }
-  }
-  return undefined;
-}
-
-/** Copies non-deleted members from `src` into an exact-sized array, or returns `EMPTY_FROZEN` when none remain. */
-function filterDeletedSet<U extends Entity>(src: ReadonlySet<U>, includeSoftDeleted: boolean): U[] {
-  let kept = 0;
-  for (const e of src) {
-    if (!isHidden(e, includeSoftDeleted)) kept++;
-  }
-  if (kept === 0) return EMPTY_FROZEN as unknown as U[];
-  if (kept === src.size) return [...src];
-  const result = new Array<U>(kept);
-  let i = 0;
-  for (const e of src) {
-    if (!isHidden(e, includeSoftDeleted)) result[i++] = e;
-  }
-  return result;
-}
-
-/** Returns whether a non-`withDeleted` view omits `entity`. */
-function isHidden(entity: Entity, includeSoftDeleted: boolean): boolean {
-  return entity.isDeletedEntity || (!includeSoftDeleted && isSoftDeleted(entity));
-}
-
 /** Builds the `orderBy` comparator once per sort so each comparison skips checking the field kind. */
 function makeComparator<U extends Entity>(
   field: string,
@@ -889,14 +821,14 @@ function makeComparator<U extends Entity>(
 }
 
 /** Returns `list` sorted by `compare`. */
-function sortView<U>(list: U[], isBackingArray: boolean, compare: (a: U, b: U) => number): U[] {
+function sortView<U>(list: readonly U[], isBackingArray: boolean, compare: (a: U, b: U) => number): readonly U[] {
   if (isBackingArray) {
     // `list` aliases `O2MLoadedState.#loaded`, which may be frozen or shared across views.
     // Return it as-is when already ordered, or copy before sorting so we never mutate `#loaded`.
     if (isSorted(list, compare)) return list;
-    list = [...list];
+    return [...list].sort(compare);
   }
-  return list.sort(compare);
+  return (list as U[]).sort(compare);
 }
 
 /** Returns whether `list` is already ordered according to `compare`. */

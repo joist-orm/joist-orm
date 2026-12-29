@@ -58,7 +58,13 @@ export function setSyncDefaults(entity: Entity): void {
           // A sync default usually would never be for a reference, because reference defaults usually
           // require a field hint (so would be async) to get "the other entity". However, something like:
           // `config.setDefault("original", (self) => self);` is technically valid.
-          value.set(maybeFn instanceof Function ? maybeFn(entity) : maybeFn);
+          const val = maybeFn instanceof Function ? maybeFn(entity) : maybeFn;
+          // Calling `value.set(undefined)` records the field in `data` as explicitly set, which would
+          // block a later `setSyncDefaults` pass (i.e. after `em.upsert` applies input fields) from
+          // re-running this default once its inputs exist.
+          if (val !== undefined) {
+            value.set(val);
+          }
         }
       }
     }

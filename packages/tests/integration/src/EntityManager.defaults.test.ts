@@ -1,5 +1,5 @@
-import { EntityMetadata, noValue, testing } from "joist-orm";
-import { Author, Book, SmallPublisher, newAuthor, newBook, newUser } from "src/entities";
+import { EntityMetadata, LoadedReference, assertLoaded, noValue, testing } from "joist-orm";
+import { Author, Book, SmallPublisher, User, newAuthor, newBook, newUser } from "src/entities";
 import { select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
@@ -98,6 +98,106 @@ describe("EntityManager.defaults", () => {
     await em.flush();
     // The spotlightAuthor stays unassigned
     expect(p).toMatchEntity({ spotlightAuthor: undefined });
+  });
+
+  it("skips an async m2o default when em.create passes undefined", async () => {
+    const em = newEntityManager();
+    // Given we create a publisher with spotlightAuthor set to undefined
+    const p = em.create(SmallPublisher, { name: "p1", city: "c1", spotlightAuthor: undefined });
+    // And the publisher has an author eligible for the spotlightAuthor default
+    newAuthor(em, { publisher: p });
+    // When we flush
+    await em.flush();
+    // Then spotlightAuthor stays undefined
+    expect(p).toMatchEntity({ spotlightAuthor: undefined });
+  });
+
+  it("skips an async m2o default when a caller clears the reference via its id setter", async () => {
+    const em = newEntityManager();
+    // Given a new publisher with an author eligible for the spotlightAuthor default
+    const p = em.create(SmallPublisher, { name: "p1", city: "c1" });
+    newAuthor(em, { publisher: p });
+    // And we clear spotlightAuthor via its id setter
+    (p.spotlightAuthor as LoadedReference<SmallPublisher, Author, undefined>).id = undefined;
+    // When we flush
+    await em.flush();
+    // Then spotlightAuthor stays undefined
+    expect(p).toMatchEntity({ spotlightAuthor: undefined });
+  });
+
+  it("skips an async m2o default when em.fork copies an explicit undefined", async () => {
+    const em = newEntityManager();
+    // Given we create a publisher with spotlightAuthor set to undefined
+    const p = em.create(SmallPublisher, { name: "p1", city: "c1", spotlightAuthor: undefined });
+    // And the publisher has an author eligible for the spotlightAuthor default
+    newAuthor(em, { publisher: p });
+    // When we fork the EntityManager with pending changes and flush the fork
+    const forkedEm = em.fork({ allowPendingChanges: true });
+    await forkedEm.flush();
+    // Then the async default still leaves spotlightAuthor undefined in the fork
+    const forkedPublisher = forkedEm.entities.find((e): e is SmallPublisher => e instanceof SmallPublisher)!;
+    expect(forkedPublisher).toMatchEntity({ spotlightAuthor: undefined });
+  });
+
+  it("skips a sync m2o default when em.create passes undefined", async () => {
+    const em = newEntityManager();
+    // Given an author exists for the sync default on User.authorManyToOne
+    const a = newAuthor(em);
+    // When we create one user without authorManyToOne and another with authorManyToOne set to undefined
+    const defaulted = em.create(User, { name: "u1", email: "with-default-author@example.com" });
+    const cleared = em.create(User, {
+      name: "u2",
+      email: "with-default-author@example.com",
+      authorManyToOne: undefined,
+    });
+    // Then the first user gets the default author while the second stays unset
+    expect(defaulted.authorManyToOne.get).toBe(a);
+    assertLoaded(cleared, "authorManyToOne");
+    expect(cleared.authorManyToOne.get).toBeUndefined();
+  });
+
+  it("skips a sync m2o default when em.upsert passes null", async () => {
+    const em = newEntityManager();
+    // Given an author exists for the sync default on User.authorManyToOne
+    newAuthor(em);
+    // When we upsert a new user with authorManyToOne set to null
+    const u = await em.upsert(User, {
+      name: "u1",
+      email: "with-default-author@example.com",
+      authorManyToOne: null,
+    });
+    // Then the sync default leaves authorManyToOne undefined
+    assertLoaded(u, "authorManyToOne");
+    expect(u.authorManyToOne.get).toBeUndefined();
+  });
+
+  it("still runs an async m2o default after a caller reads the unset reference", async () => {
+    const em = newEntityManager();
+    // Given a new publisher with an author eligible for the spotlightAuthor default
+    const p = em.create(SmallPublisher, { name: "p1", city: "c1" });
+    const a = newAuthor(em, { publisher: p });
+    // And we read the unset reference before flushing
+    expect(p.spotlightAuthor.isLoaded).toBe(true);
+    expect(p.spotlightAuthor.get).toBeUndefined();
+    expect(p.spotlightAuthor.idIfSet).toBeUndefined();
+    expect(() => p.spotlightAuthor.id).toThrow("Reference SmallPublisher#1.spotlightAuthor is unset");
+    // When we flush
+    await em.flush();
+    // Then the async default still populates spotlightAuthor
+    expect(p).toMatchEntity({ spotlightAuthor: a });
+  });
+
+  it("keeps hasBeenSet false after a sync m2o default returns undefined and a caller reads the reference", async () => {
+    const em = newEntityManager();
+    // Given a new user whose sync m2o default returns undefined
+    const u = em.create(User, { name: "u1", email: "plain@example.com" });
+    // When we read the unset reference
+    expect(u.authorManyToOne.isLoaded).toBe(true);
+    expect(u.authorManyToOne.get).toBeUndefined();
+    expect(u.authorManyToOne.idIfSet).toBeUndefined();
+    expect(() => u.authorManyToOne.id).toThrow("Reference User#1.authorManyToOne is unset");
+    // Then hasBeenSet stays false
+    expect(u.authorManyToOne.hasBeenSet).toBe(false);
   });
 
   it("re-tries defaults during em.flush", async () => {

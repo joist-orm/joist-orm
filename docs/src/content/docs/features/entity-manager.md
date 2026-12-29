@@ -192,4 +192,4 @@ If the connection drops while `em.flush()` is waiting for Postgres, the flush th
 
 To limit how long a write can take, set `statement_timeout` on your pool, because Postgres enforces this setting on the server side, so the whole flush rolls back atomically.
 
-Specifically, Joist's `PostgresDriver` and `PostgresJsDriver` do not support client-side `query_timeout` (in `node-pg` or `postgres.js`). Because it's client-side, it cannot ensure that the pipeline of statements was rolled back. If you need this capability, please upvote or comment on [this issue](https://github.com/joist-orm/joist-orm/issues/2315).
+`PostgresDriver` supports `node-pg`'s client-side `query_timeout`: when the pool sets it, `em.flush()` waits for its writes before sending `COMMIT`, at the cost of one extra round trip per flush, so a write that times out cannot be committed anyway. `PostgresJsDriver` does not support `postgres.js`'s `query_timeout` yet, because it pipelines all writes and the `COMMIT` together; use `statement_timeout` there.

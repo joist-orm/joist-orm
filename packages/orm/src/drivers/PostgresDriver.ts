@@ -66,6 +66,8 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   readonly #preloadPlugin: PreloadPlugin | undefined;
   /** Undefined if the `preparedStatements` option is off. */
   readonly #statementNames: StatementNames | undefined;
+  /** True when the pool sets pg's client-side `query_timeout`, so `flush` waits for its writes before `COMMIT`. */
+  readonly #queryTimeout: boolean;
   private readonly onQuery: PostgresDriverOpts["onQuery"];
   readonly lazyRows: boolean;
   /** Its presence is the lazy-read capability signal checked by EntityManager. */
@@ -75,7 +77,7 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     readonly pool: pg.Pool,
     opts?: PostgresDriverOpts,
   ) {
-    failIfQueryTimeout(pool);
+    this.#queryTimeout = poolHasQueryTimeout(pool);
     this.onQuery = opts?.onQuery;
     this.#preloadPlugin = opts?.preloadPlugin;
     this.#statementNames = opts?.preparedStatements === false ? undefined : new StatementNames();
@@ -176,10 +178,18 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       // Without any writes, i.e. after adding and removing the same new tag, let `transaction` send the `COMMIT`. It
       // checks whether Postgres rolled back instead. With writes, we don't need to check, because they would fail too.
       if (writes.length === 0) commit = false;
-      if (commit) this.onQuery?.("COMMIT;");
 
       const sent = finishWrites(writes, this.#sendWrites(client, writes), joinRows);
-      if (commit) {
+      if (commit && this.#queryTimeout) {
+        // With pg's client-side `query_timeout`, Postgres doesn't know when a write times out. Wait for the writes
+        // before sending `COMMIT`, so a write that times out closes the connection before the `COMMIT` is sent. This
+        // costs one extra round trip per flush.
+        await sent;
+        this.onQuery?.("COMMIT;");
+        failIfRolledBack((await client.query("COMMIT")).command);
+        em.txn = undefined;
+      } else if (commit) {
+        this.onQuery?.("COMMIT;");
         // Send an early `COMMIT`, i.e. without waiting for the writes. If a write fails, i.e. with an oplock failure,
         // Postgres aborts the transaction, and turns this `COMMIT` into a rollback. The `COMMIT` itself doesn't return
         // an error, so we also await `sent`, which throws the write's error.
@@ -454,20 +464,16 @@ const runtimeRequire = createRequire(import.meta.url);
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PgQuery: any = runtimeRequire("pg/lib/query");
 /**
- * Throws if the `pool` sets `query_timeout`, because a flush that times out could still be saved.
+ * Returns whether the `pool` uses pg's client-side `query_timeout`.
  *
- * `query_timeout` is a timer inside node-pg, so Postgres doesn't know when it fires. If `flush` has already sent the
- * `COMMIT`, Postgres finishes the slow write, and then commits it, even though `em.flush` threw.
+ * `query_timeout` is a timer inside node-pg, so Postgres doesn't know when it fires. When it is set, `flush` waits for
+ * its writes before sending `COMMIT`, so a write that times out closes the connection before the `COMMIT` is sent.
+ * That costs those applications one extra round trip per flush.
  */
-function failIfQueryTimeout(pool: pg.Pool): void {
+function poolHasQueryTimeout(pool: pg.Pool): boolean {
   // Ask a new, unconnected client, because `query_timeout` can also come from the connection string or `pg.defaults`
   const client = new pg.Client(pool.options) as pg.Client & { connectionParameters: pg.ClientConfig };
-  if (!client.connectionParameters.query_timeout) return;
-  throw new Error(
-    "Joist doesn't support pg's `query_timeout`, because a flush that times out could still be saved. " +
-      "Use `statement_timeout` instead. If you need `query_timeout`, please upvote or comment on " +
-      "https://github.com/joist-orm/joist-orm/issues/2315",
-  );
+  return Boolean(client.connectionParameters.query_timeout);
 }
 
 /** Listens for a connection's `error` events, so that Node doesn't exit (see `PostgresDriver.#connect`). */

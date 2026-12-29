@@ -222,7 +222,7 @@ describe("PostgresDriver.transaction", () => {
   });
 
   it("does not leave pending writes unhandled when onQuery throws on COMMIT", async () => {
-    // Given a child we loaded and renamed, with an oplock conflict on its next UPDATE
+    // Given a child we loaded and renamed, an oplock conflict on its next UPDATE, and a COMMIT observer that throws
     await insertChild({ name: "c1" });
     function onQuery(query: string) {
       if (query === "COMMIT;") throw new Error("onQuery failed");
@@ -231,7 +231,6 @@ describe("PostgresDriver.transaction", () => {
     const child = await em.load(Child, "child:1");
     child.name = "c2";
     await update("children", { id: 1, updated_at: new Date("2050-01-01T00:00:00Z") });
-    // And a spy on the pool's only connection, to see which SQL was submitted
     const queried: string[] = [];
     const client = await pool.connect();
     const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;

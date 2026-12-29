@@ -191,19 +191,19 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       this._clearEdits();
       getEmInternalApi(this.entity.em).pendingLoads.add(this);
     }
-    this.resetCache();
+    this._resetCache();
   }
 
   add(other: U, percolated = false): void {
     ensureNotDeleted(this.entity);
     this._addMember(other, percolated);
-    this.resetCache();
+    this._resetCache();
   }
 
   remove(other: U, percolated = false): void {
     ensureNotDeleted(this.entity, "pending");
     this._removeMember(other, percolated);
-    this.resetCache();
+    this._resetCache();
   }
 
   removeAll(): void {
@@ -255,7 +255,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
         }
       }
       this._applyLoad(dbEntities);
-      this.resetCache();
+      this._resetCache();
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
@@ -269,14 +269,14 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     this.#flags = source.#flags;
     this.#loaded = nextLoaded;
     this._clearEdits();
-    this.resetCache();
+    this._resetCache();
   }
 
   setFromOpts(others: U[]): void {
     this.#flags = IS_LOADED;
     this.#loaded = EMPTY_FROZEN;
     this._clearEdits();
-    this.resetCache();
+    this._resetCache();
     others.forEach((o) => this.add(o));
   }
 
@@ -301,7 +301,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     this.#flags = IS_LOADED | (this.#flags & HAS_BEEN_SET);
     this.#loaded = EMPTY_FROZEN;
     this._clearEdits();
-    this.resetCache();
+    this._resetCache();
   }
 
   get field(): ManyToManyField {
@@ -341,7 +341,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   /** Clears the cached `#get` and `#extra.getWithDeleted` views without unloading the collection. */
-  protected resetCache(): void {
+  protected _resetCache(): void {
     this.#get = undefined;
     if (this.#extra?.getWithDeleted !== undefined) {
       this.#extra.getWithDeleted = undefined;
@@ -377,7 +377,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     const targetId = requireCacheTargetId(this.#field, this.fieldName);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
-      this.resetCache();
+      this._resetCache();
       this.#cacheVersion = version;
     }
   }
@@ -488,7 +488,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   /**
    * Adds `other` in memory and, when `!percolated`, records the join row and updates the inverse side.
    *
-   * Bypasses subclass visibility hooks; callers must call `resetCache()`.
+   * Bypasses subclass visibility hooks; callers must call `_resetCache()`.
    */
   private _addMember(other: U, percolated: boolean): void {
     if (this.isLoaded) {
@@ -510,7 +510,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   /**
    * Removes `other` in memory and, when `!percolated`, records the join row and updates the inverse side.
    *
-   * Bypasses subclass visibility hooks; callers must call `resetCache()`.
+   * Bypasses subclass visibility hooks; callers must call `_resetCache()`.
    */
   private _removeMember(other: U, percolated: boolean): void {
     if (!percolated) {
@@ -590,8 +590,8 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
     super.remove(other, percolated);
   }
 
-  protected override resetCache(): void {
-    super.resetCache();
+  protected override _resetCache(): void {
+    super._resetCache();
     // `_buildView` can return the same frozen backing array for `getWithDeleted` after a soft delete,
     // so reset `#visible` to force `VisibleMembersCache` to re-run `canViewEntity`.
     this.#visible.reset();

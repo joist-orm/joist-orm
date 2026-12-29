@@ -282,7 +282,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       // Skip percolation because the imported children already point to this entity.
       getEmInternalApi(this.entity.em).pendingLoads.add(this);
     }
-    this.resetCache();
+    this._resetCache();
   }
 
   current(opts?: { withDeleted?: boolean }): U[] {
@@ -294,7 +294,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#flags = IS_LOADED;
     this.#loaded = EMPTY_FROZEN;
     this._clearEdits();
-    this.resetCache();
+    this._resetCache();
     others.forEach((o) => this.add(o));
   }
 
@@ -315,7 +315,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** @internal */
   registerAsMutated(): void {
-    this.resetCache();
+    this._resetCache();
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
@@ -357,7 +357,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#flags = IS_LOADED;
     this.#loaded = EMPTY_FROZEN;
     this._clearEdits();
-    this.resetCache();
+    this._resetCache();
   }
 
   get fieldName(): keyof T & string {
@@ -380,7 +380,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#field.otherColumnName;
   }
 
-  protected resetCache(): void {
+  protected _resetCache(): void {
     this.#get = undefined;
     if (this.#extra?.getWithDeleted !== undefined) {
       this.#extra.getWithDeleted = undefined;
@@ -433,7 +433,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     const targetId = requireCacheTargetId(this.#field, this.fieldName);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
-      this.resetCache();
+      this._resetCache();
       this.#cacheVersion = version;
     }
   }
@@ -464,7 +464,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       this.#loaded = dbEntities;
     }
     if (wasLoaded) {
-      this.resetCache();
+      this._resetCache();
     }
   }
 
@@ -505,7 +505,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
         this.entity.em.delete(other);
       }
     }
-    this.resetCache();
+    this._resetCache();
   }
 
   /** Returns whether `set()` populated this collection before it loaded from the database. */
@@ -615,8 +615,8 @@ class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneT
     super.set(replaceVisible(this.entity, this.fieldName, values, () => super.getWithDeleted) as readonly U[]);
   }
 
-  protected override resetCache(): void {
-    super.resetCache();
+  protected override _resetCache(): void {
+    super._resetCache();
     this.#visible.reset();
   }
 

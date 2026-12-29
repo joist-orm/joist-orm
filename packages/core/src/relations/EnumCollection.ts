@@ -76,7 +76,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   declare [RelationU]: E;
 
   readonly #field: ManyToManyEnumField;
-  #loaded: boolean;
+  #isLoaded: boolean;
   #get: E[] | undefined;
   // Matches CacheManager's version when we cached `#get` (-1 before the first sync).
   #cacheVersion = -1;
@@ -88,7 +88,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   constructor(entity: T, field: ManyToManyEnumField) {
     super(entity);
     this.#field = field;
-    this.#loaded = getInstanceData(entity).isOrWasNew;
+    this.#isLoaded = getInstanceData(entity).isOrWasNew;
   }
 
   async load(opts?: { forceReload?: boolean }): Promise<readonly E[]> {
@@ -117,12 +117,12 @@ export class EnumCollectionImpl<T extends Entity, E>
   }
 
   get isLoaded(): boolean {
-    return this.#loaded;
+    return this.#isLoaded;
   }
 
   get get(): E[] {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.#loaded) {
+    if (!this.#isLoaded) {
       throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
     }
     this._maybeResetCache();
@@ -135,7 +135,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   async includes(code: E): Promise<boolean> {
     ensureNotDeleted(this.entity, "pending");
     if (this.#pendingSet) return this.#pendingSet.includes(code);
-    if (this.#loaded) return this.get.includes(code);
+    if (this.#isLoaded) return this.get.includes(code);
     if (this.entity.isNewEntity) return false;
     await this.load();
     return this.get.includes(code);
@@ -144,7 +144,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   set(codes: readonly E[]): void {
     ensureNotDeleted(this.entity);
     this.#hasBeenSet = true;
-    if (!this.#loaded) {
+    if (!this.#isLoaded) {
       this.#pendingSet = [...codes];
       getEmInternalApi(this.entity.em).pendingLoads.add(this as any);
       return;
@@ -158,7 +158,7 @@ export class EnumCollectionImpl<T extends Entity, E>
       if (!this.#pendingSet.includes(code)) this.#pendingSet.push(code);
       return;
     }
-    if (this.#loaded && this.get.includes(code)) return;
+    if (this.#isLoaded && this.get.includes(code)) return;
     this._joinRows.addNew(this, this.entity, this._idOf(code));
   }
 
@@ -173,7 +173,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   removeAll(): void {
     ensureNotDeleted(this.entity);
-    if (!this.#loaded) throw new Error("removeAll was called when not loaded");
+    if (!this.#isLoaded) throw new Error("removeAll was called when not loaded");
     for (const code of this.get) this.remove(code);
   }
 
@@ -193,7 +193,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   preload(): void {
     if (getPreloadedForLoad(this)) {
-      this.#loaded = true;
+      this.#isLoaded = true;
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
@@ -206,12 +206,12 @@ export class EnumCollectionImpl<T extends Entity, E>
    */
   import(other: EnumCollectionImpl<T, E>, mapEntity: (entity: Entity) => Entity): void {
     if (!other.isLoaded) return;
-    this.#loaded = true;
+    this.#isLoaded = true;
     this._joinRows.importRows(this, other, mapEntity);
   }
 
   setFromOpts(codes: E[]): void {
-    this.#loaded = true;
+    this.#isLoaded = true;
     this.#get = undefined;
     for (const code of codes ?? []) this.add(code);
   }

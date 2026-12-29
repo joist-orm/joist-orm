@@ -113,11 +113,11 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   declare [PropertyT]: T;
 
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
-  #loaded: true | number | undefined;
+  #hintLoaded: true | number | undefined;
   #isCheckingLoaded = false;
   #loadPromise: Promise<V> | undefined;
   #value: V | typeof notCached = notCached;
-  // Stores `CacheManager`'s version for `targetId` when we last synced `#loaded` and `#value` (-1 before the first sync).
+  // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded` and `#value` (-1 before the first sync).
   #cacheVersion = -1;
   readonly entity: T;
   protected readonly opts: BasePropertyOpts<T, H, V>;
@@ -139,15 +139,15 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
 
   get isLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
-    if (this.#loaded === true) return true;
-    if (this.#loaded === cacheManager.loadVersion) return false;
-    return this.checkLoaded(cacheManager);
+    if (this.#hintLoaded === true) return true;
+    if (this.#hintLoaded === cacheManager.loadVersion) return false;
+    return this._isHintLoaded(cacheManager);
   }
 
   get get(): V {
     const cacheManager = this._maybeResetCache();
     if (this.#value !== notCached) return this.#value;
-    return this.compute(cacheManager);
+    return this._calculate(cacheManager);
   }
 
   // Internal API
@@ -160,10 +160,10 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     if (forceReload) this._resetCache();
     await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload });
     // Clear `#value` in case `.get` cached a result while `populate` ran. Sync `#cacheVersion` after `populate`,
-    // because its `onAnyLoad` calls can advance our target version, and the next read would otherwise clear `#loaded`.
+    // because its `onAnyLoad` calls can advance our target version, and the next read would otherwise clear `#hintLoaded`.
     this._resetCache();
     this._maybeResetCache();
-    this.#loaded = true;
+    this.#hintLoaded = true;
   }
 
   get fieldName(): string {
@@ -172,22 +172,25 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
 
   abstract get loadHint(): H;
 
+  /** Returns the `CacheManager` target id that invalidates `#hintLoaded` and `#value`. */
+  protected abstract get cacheTargetId(): number;
+
   /** Walks `loadHint` and caches `true` or `cacheManager.loadVersion` to avoid repeated traversals. */
-  protected checkLoaded(cacheManager: CacheManager): boolean {
+  protected _isHintLoaded(cacheManager: CacheManager): boolean {
     if (this.#isCheckingLoaded) {
       throw new RecursiveCycleError({ entity: this.entity, fieldName: this.fieldName }, [this.entity]);
     }
     this.#isCheckingLoaded = true;
     try {
-      // When a mutation advances our target version, `_maybeResetCache` clears `#loaded`, so we check our load hint again.
+      // When a mutation advances our target version, `_maybeResetCache` clears `#hintLoaded`, so we check our load hint again.
       // Derived fields report `isLoaded === true` when their stored value is readable. I.e. `commentParentInfo`
       // reads `numberOfBooks` and stays loaded even after the author gains a book while `books` is unloaded.
       if (isLoaded(this.entity, this.loadHint)) {
-        this.#loaded = true;
+        this.#hintLoaded = true;
         return true;
       }
       // Store `cacheManager.loadVersion` so repeated checks stay O(1) until a load or mutation increments it.
-      this.#loaded = cacheManager.loadVersion;
+      this.#hintLoaded = cacheManager.loadVersion;
       return false;
     } finally {
       this.#isCheckingLoaded = false;
@@ -195,24 +198,21 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   }
 
   /** Computes and caches `#value` unless the callback mutates a watched field while running. */
-  protected compute(cacheManager: CacheManager): V {
+  protected _calculate(cacheManager: CacheManager): V {
     const version = this.#cacheVersion;
     const value = this.opts.fn(this.entity as Loaded<T, H>);
     // A property callback can mutate entities while running and trigger a re-entrant read that updates `#cacheVersion`.
     // Skip caching if our target version changed so we never keep a stale value.
-    if (cacheManager.versionOf(this.targetId) === version) {
+    if (cacheManager.versionOf(this.cacheTargetId) === version) {
       this.#value = value;
     }
     return value;
   }
 
-  /** Returns the `CacheManager` target id that invalidates `#loaded` and `#value`. */
-  protected abstract get targetId(): number;
-
-  /** Clears `#loaded` and `#value` when `CacheManager` advances past `#cacheVersion`. */
+  /** Clears `#hintLoaded` and `#value` when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(this.targetId);
+    const version = cacheManager.versionOf(this.cacheTargetId);
     if (this.#cacheVersion !== version) {
       this._resetCache();
       this.#cacheVersion = version;
@@ -221,7 +221,7 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   }
 
   private _resetCache(): void {
-    this.#loaded = undefined;
+    this.#hintLoaded = undefined;
     this.#value = notCached;
   }
 }
@@ -238,7 +238,7 @@ export class PropertyImpl<T extends Entity, H extends LoadHint<T>, V> extends Ba
     return this.opts.loadHint;
   }
 
-  protected get targetId(): number {
+  protected get cacheTargetId(): number {
     return ANY_WRITE_TARGET_ID;
   }
 }
@@ -265,7 +265,7 @@ export class ReactivePropertyImpl<T extends Entity, H extends ReactiveHint<T>, V
     return (cache[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
 
-  protected get targetId(): number {
+  protected get cacheTargetId(): number {
     return requireCacheTargetId(this.opts.lazy, this.fieldName);
   }
 }
@@ -292,9 +292,9 @@ function withPropertyPlugins<TBase extends PropertyCstr>(Base: TBase): TBase {
       const plugins = getEmInternalApi(this.entity.em).pluginManager;
       // Check the caller's access to this property before computing or returning a cached value.
       plugins.beforeGetField(this.entity, this.fieldName);
-      // Returns a cached value directly, or invokes `compute` in trusted context on a miss.
+      // Returns a cached value directly, or invokes `_calculate` in trusted context on a miss.
       const value = super.get;
-      // Run `canViewEntity` outside `compute` so `#value` keeps the unfiltered result for trusted callers.
+      // Run `canViewEntity` outside `_calculate` so `#value` keeps the unfiltered result for trusted callers.
       // Untrusted callers also see changes after `invalidatePermissions` without rerunning the callback.
       return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
     }
@@ -306,19 +306,19 @@ function withPropertyPlugins<TBase extends PropertyCstr>(Base: TBase): TBase {
       return runInTrustedContext(() => super.loadDependencies(forceReload));
     }
 
-    protected override checkLoaded(cacheManager: CacheManager): boolean {
+    protected override _isHintLoaded(cacheManager: CacheManager): boolean {
       // Check dependencies in trusted context so `isLoaded` walks hidden entities and protected relations
       // without throwing or missing unloaded hints.
       return isInTrustedContext()
-        ? super.checkLoaded(cacheManager)
-        : runInTrustedContext(() => super.checkLoaded(cacheManager));
+        ? super._isHintLoaded(cacheManager)
+        : runInTrustedContext(() => super._isHintLoaded(cacheManager));
     }
 
-    protected override compute(cacheManager: CacheManager) {
+    protected override _calculate(cacheManager: CacheManager) {
       // Run the callback in trusted context so it can read protected fields and hidden entities.
       return isInTrustedContext()
-        ? super.compute(cacheManager)
-        : runInTrustedContext(() => super.compute(cacheManager));
+        ? super._calculate(cacheManager)
+        : runInTrustedContext(() => super._calculate(cacheManager));
     }
   }
   return PluginProperty as unknown as TBase;

@@ -160,7 +160,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   /** Whether `.get` will return fresh (non-stale) members, so a downstream derived field can recalculate from us. */
   get isLoadedForRecalc(): boolean {
-    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this._cacheTargetId)) {
+    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this.cacheTargetId)) {
       return this._isHintLoaded();
     }
     return this.#loaded !== undefined || this._isHintLoaded();
@@ -323,13 +323,17 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
 
+  get cacheTargetId(): number {
+    return requireCacheTargetId(this.#opts.field, this.fieldName);
+  }
+
   /** Returns the cached members or recalculates them when their dependencies have changed and are loaded. */
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     const cacheManager = this._maybeResetCache();
     if (this.#cacheState) return this._readViews(this.#loaded!, withDeleted);
 
-    const shouldRecalc = this.#loaded === undefined || cacheManager.isPendingRecalc(this._cacheTargetId);
+    const shouldRecalc = this.#loaded === undefined || cacheManager.isPendingRecalc(this.cacheTargetId);
     if (shouldRecalc && this._isHintLoaded()) {
       return this._readViews(this._calculate(), withDeleted);
     }
@@ -339,7 +343,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     }
 
     this.#cacheState = "stored";
-    cacheManager.recordStaleRead(this._cacheTargetId, this.#opts.field);
+    cacheManager.recordStaleRead(this.cacheTargetId, this.#opts.field);
     return this._readViews(this.#loaded, withDeleted);
   }
 
@@ -396,7 +400,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       this.#loaded = newValue;
       // Sync after `_syncJoinTableRows` because an upstream reactive field recalculated inside `fn`
       // (or a self-referential m2m) can bump our target version while computing these fresh members.
-      this.#cacheVersion = cacheManager.versionOf(this._cacheTargetId);
+      this.#cacheVersion = cacheManager.versionOf(this.cacheTargetId);
       this.#cacheState = "calculated";
       this._resetViews();
     }
@@ -421,14 +425,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return (this.#get = view);
   }
 
-  private get _cacheTargetId(): number {
-    return requireCacheTargetId(this.#opts.field, this.fieldName);
-  }
-
   /** Clears `#hintLoaded`, `#cacheState`, and frozen views when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(this._cacheTargetId);
+    const version = cacheManager.versionOf(this.cacheTargetId);
     if (this.#cacheVersion !== version) {
       this._resetCache();
       this.#cacheVersion = version;

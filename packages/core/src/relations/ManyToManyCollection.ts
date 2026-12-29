@@ -20,6 +20,7 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
+import { type CollectionExtra, HAS_BEEN_SET, IS_LOADED, newCollectionExtra } from "src/relations/Collection.ts";
 import { mapEntities, selectCollectionView } from "src/relations/collectionViews.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -30,33 +31,6 @@ import {
   replaceVisible,
 } from "src/relations/relationVisibility.ts";
 import { EMPTY_FROZEN, fail, remove } from "src/utils.ts";
-
-// `#flags` holds two orthogonal bits:
-//   - `0` (`!IS_LOADED && !HAS_BEEN_SET`): unloaded (edits live in `#extra`)
-//   - `HAS_BEEN_SET`: pending set (`#loaded` holds the pending `Set<U>`)
-//   - `IS_LOADED`: loaded (`#loaded` holds `readonly U[] | Set<U>`)
-//   - `IS_LOADED | HAS_BEEN_SET`: loaded after `set()`
-//
-// State transitions:
-//   Constructor (new entity)             → `IS_LOADED` (`EMPTY_FROZEN`)
-//   Constructor (existing entity)        → `0`
-//   unloaded + add/remove                → `0` (records edits in `#extra`)
-//   unloaded + set                       → `HAS_BEEN_SET`
-//   unloaded + load/preload              → `IS_LOADED` (merges `#extra` edits if present)
-//   pending set + add/remove/set         → `HAS_BEEN_SET`
-//   pending set + load/preload           → `IS_LOADED | HAS_BEEN_SET` (diffs against database rows)
-//   loaded + set                         → `IS_LOADED | HAS_BEEN_SET`
-//   loaded + forceReload                 → keeps current bits (replaces `#loaded` with DB rows and pending additions)
-const IS_LOADED = 1;
-const HAS_BEEN_SET = 2;
-
-/** Holds rarely used fields for `ManyToManyCollection` so read-only collections stay small. */
-type M2MExtra<U> = {
-  added: Set<U> | undefined;
-  removed: Set<U> | undefined;
-  getWithDeleted: U[] | undefined;
-  loadPromise: Promise<void> | undefined;
-};
 
 /** An alias for creating `ManyToManyCollection`s. */
 export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -75,7 +49,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   declare [RelationU]: U;
 
   readonly #field: ManyToManyField;
-  // Stores the `IS_LOADED` and `HAS_BEEN_SET` bits defined above.
+  // See `Collection.ts` for the load states shared with `OneToManyCollection`.
   #flags: number;
   // Records `CacheManager`'s version from the last `_maybeResetCache()` call, or `-1` before syncing.
   #cacheVersion = -1;
@@ -87,7 +61,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   // Caches the `.get` view directly on the collection so read-only `.get` calls never allocate `#extra`.
   #get: U[] | undefined;
   // `_getExtra()` allocates this on demand, and `_maybeClearExtra()` releases it once all four fields are `undefined`.
-  #extra: M2MExtra<U> | undefined;
+  #extra: CollectionExtra<U> | undefined;
 
   // I.e. when entity = Book:
   // fieldName == tags, because it's our collection to tags
@@ -105,9 +79,9 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     }
   }
 
-  async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<ReadonlyArray<U>> {
+  async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
+    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
       if (this.isPreloaded) {
         this.preload();
       } else {
@@ -128,7 +102,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
         });
       }
     }
-    return opts.withDeleted ? this.getWithDeleted : this.get;
+    return opts?.withDeleted ? this.getWithDeleted : this.get;
   }
 
   get isLoaded(): boolean {
@@ -237,10 +211,10 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   toString(): string {
-    return `OneToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
+    return `ManyToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  // impl details
+  // Internal API
 
   get isPreloaded(): boolean {
     return isPreloaded(this);
@@ -367,7 +341,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     }
   }
 
-  /** Returns the cached frozen view, rebuilding it via `_buildView` after any version bump or mutation. */
+  /** Returns a frozen view of the current members, optionally including deleted entities. */
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (this.#loaded === undefined) {
@@ -464,14 +438,8 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   }
 
   /** Returns `#extra`, allocating it on demand. */
-  private _getExtra(): M2MExtra<U> {
-    // Initialize all four fields upfront so every `M2MExtra` object shares one V8 hidden class.
-    return (this.#extra ??= {
-      added: undefined,
-      removed: undefined,
-      getWithDeleted: undefined,
-      loadPromise: undefined,
-    });
+  private _getExtra(): CollectionExtra<U> {
+    return (this.#extra ??= newCollectionExtra<U>());
   }
 
   /** Clears `#extra.added` and `#extra.removed`, and releases `#extra` when its other fields are `undefined`. */

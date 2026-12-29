@@ -21,6 +21,7 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
+import { type CollectionExtra, HAS_BEEN_SET, IS_LOADED, newCollectionExtra } from "src/relations/Collection.ts";
 import { mapEntities, selectCollectionView } from "src/relations/collectionViews.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
@@ -28,32 +29,6 @@ import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { EMPTY_FROZEN, compareValues } from "src/utils.ts";
-
-// `#flags` holds two orthogonal bits:
-//   - `0` (`!IS_LOADED && !HAS_BEEN_SET`): unloaded (edits live in `#extra`)
-//   - `HAS_BEEN_SET`: pending set (`#loaded` holds the pending `Set<U>`)
-//   - `IS_LOADED`: loaded (`#loaded` holds `readonly U[] | Set<U>`)
-//   - `IS_LOADED | HAS_BEEN_SET`: loaded after `set()`
-//
-// State transitions:
-//   Constructor (new entity)             → `IS_LOADED` (`EMPTY_FROZEN`)
-//   Constructor (existing entity)        → `0` (copies pending percolates into `#extra`)
-//   unloaded + add/remove                → `0` (records edits in `#extra`)
-//   unloaded + set                       → `HAS_BEEN_SET`
-//   unloaded + load/preload              → `IS_LOADED` (merges `#extra` edits if present)
-//   pending set + add/remove/set         → `HAS_BEEN_SET`
-//   pending set + load/preload           → `IS_LOADED | HAS_BEEN_SET` (diffs against database rows)
-//   loaded + forceReload                 → `IS_LOADED` (reapplies unflushed `#extra` edits)
-const IS_LOADED = 1;
-const HAS_BEEN_SET = 2;
-
-/** Holds rarely used fields for `OneToManyCollection` so read-only collections stay small. */
-type O2MExtra<U> = {
-  added: Set<U> | undefined;
-  removed: Set<U> | undefined;
-  allSorted: U[] | undefined;
-  loadPromise: Promise<void> | undefined;
-};
 
 /** An alias for creating `OneToManyCollection`s. */
 export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -73,18 +48,18 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   declare [RelationU]: U;
 
   readonly #field: OneToManyField;
-  // Stores the `IS_LOADED` and `HAS_BEEN_SET` bits defined above.
+  // See `Collection.ts` for the load states shared with `ManyToManyCollection`.
   #flags: number;
-  // Records `CacheManager`'s version when we cached `#getSorted` or `#extra.allSorted`, or `-1` when uncached.
+  // Records `CacheManager`'s version from the last `_maybeResetCache()` call, or `-1` before syncing.
   #cacheVersion = -1;
   // While loaded, holds a read-only array so `_buildView` can freeze clean results in place.
   // The first edit calls `_mutableLoaded()` to copy that array into a `Set`.
   // While pending-set, holds the pending `Set`; while unloaded, stays `undefined`.
   #loaded: readonly U[] | Set<U> | undefined;
   // Caches the `.get` view directly on the collection so read-only `.get` calls never allocate `#extra`.
-  #getSorted: U[] | undefined;
+  #get: U[] | undefined;
   // `_getExtra()` allocates this on demand, and `_maybeClearExtra()` releases it once all four fields are `undefined`.
-  #extra: O2MExtra<U> | undefined;
+  #extra: CollectionExtra<U> | undefined;
 
   constructor(entity: T, field: OneToManyField) {
     super(entity);
@@ -103,10 +78,9 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     }
   }
 
-  // opts is an internal parameter
-  async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
+  async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
+    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
       if (this.isPreloaded) {
         this.preload();
       } else {
@@ -131,7 +105,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return (this.#flags & IS_LOADED) !== 0;
   }
 
-  // todo: this only be a readonly U[]
   get get(): U[] {
     return this._doGet(false);
   }
@@ -151,7 +124,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
         if (getDbId(u) === otherId) return u;
       }
     }
-    if (this.isLoaded) return undefined;
+    // A pending `set()` already defines the full membership, even before Joist diffs it against the database.
+    if (this.#loaded !== undefined) return undefined;
     const ownerId = getDbId(this.entity);
     if (ownerId === undefined) return undefined;
     return oneToManyFindDataLoader(this.entity.em, this)
@@ -162,6 +136,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   async includes(other: U): Promise<boolean> {
+    // A child loaded after `set()` still points at its old parent until Joist reconciles the pending set.
+    if (this._isUnloadedSet) return (this.#loaded as Set<U>).has(other);
     return sameEntityForField(
       this.otherMeta.allFields[this.otherFieldName],
       getStoredField(other, this.otherFieldName),
@@ -238,15 +214,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.set([]);
   }
 
-  public get hasBeenSet(): boolean {
+  get hasBeenSet(): boolean {
     return (this.#flags & HAS_BEEN_SET) !== 0;
   }
 
-  public toString(): string {
+  toString(): string {
     return `OneToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  // internal impl
+  // Internal API
 
   get isPreloaded(): boolean {
     return isPreloaded(this);
@@ -335,7 +311,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
-  // Exposed for changes
+  // `entity.changes` reads these edits before flush. A pending `set()` supplies all proposed additions.
   added(): U[] {
     if (this._isUnloadedSet) {
       return [...(this.#loaded as Set<U>)];
@@ -347,8 +323,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#extra?.removed ? [...this.#extra.removed] : [];
   }
 
-  /** Called after `em.flush` to reset our dirty tracking. */
-  public resetAddedRemoved(): void {
+  /** Clears tracked additions and removals after `em.flush` saves them. */
+  resetAddedRemoved(): void {
     this._clearEdits();
   }
 
@@ -376,31 +352,30 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.resetCache();
   }
 
-  // These are public to our internal implementation but not exposed in the Collection API
-  public get fieldName(): keyof T & string {
+  get fieldName(): keyof T & string {
     return this.#field.fieldName as keyof T & string;
   }
 
-  public get otherFieldName(): keyof U & string {
+  get otherFieldName(): keyof U & string {
     return this.#field.otherFieldName as keyof U & string;
   }
 
-  public get meta(): EntityMetadata {
+  get meta(): EntityMetadata {
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
   }
 
-  public get otherMeta(): EntityMetadata {
+  get otherMeta(): EntityMetadata {
     return this.#field.otherMetadata();
   }
 
-  public get otherColumnName(): string {
+  get otherColumnName(): string {
     return this.#field.otherColumnName;
   }
 
   protected resetCache(): void {
-    this.#getSorted = undefined;
-    if (this.#extra?.allSorted !== undefined) {
-      this.#extra.allSorted = undefined;
+    this.#get = undefined;
+    if (this.#extra?.getWithDeleted !== undefined) {
+      this.#extra.getWithDeleted = undefined;
       this._maybeClearExtra();
     }
   }
@@ -408,16 +383,16 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (this.#loaded === undefined) {
-      throw new Error("get was called when not loaded");
+      throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
     }
     this._maybeResetCache();
-    const cached = withDeleted ? this.#extra?.allSorted : this.#getSorted;
+    const cached = withDeleted ? this.#extra?.getWithDeleted : this.#get;
     if (cached !== undefined) return cached;
 
-    const sorted = this._buildView(this.#loaded, withDeleted);
-    if (withDeleted) this._getExtra().allSorted = sorted;
-    else this.#getSorted = sorted;
-    return sorted;
+    const view = this._buildView(this.#loaded, withDeleted);
+    if (withDeleted) this._getExtra().getWithDeleted = view;
+    else this.#get = view;
+    return view;
   }
 
   /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted` and sorting if configured. */
@@ -435,7 +410,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       const compare = makeComparator<U>(field, direction, isDirectSortField);
       // When `list === src`, `list` aliases `#loaded`, so `sortView` copies it before reordering.
       const isBackingArray = list === src;
-      // Reactive and reference sort keys use business getters, not just their stored column values.
+      // Read reactive and reference sort keys in trusted context so the caller's visibility rules cannot change the order.
       list =
         !isDirectSortField && hasVisibilityHook(this.entity)
           ? runInTrustedContext(() => sortView(list, isBackingArray, compare))
@@ -530,9 +505,9 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#flags === HAS_BEEN_SET;
   }
 
-  /** Returns `#extra`, allocating all four fields upfront so every instance shares one V8 hidden class. */
-  private _getExtra(): O2MExtra<U> {
-    return (this.#extra ??= { added: undefined, removed: undefined, allSorted: undefined, loadPromise: undefined });
+  /** Returns `#extra`, allocating it on demand. */
+  private _getExtra(): CollectionExtra<U> {
+    return (this.#extra ??= newCollectionExtra<U>());
   }
 
   /** Clears tracked adds and removes on `#extra` and releases `#extra` when no other fields remain. */
@@ -548,7 +523,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   /** Releases `#extra` once all four fields are undefined so read-only collections stay small. */
   private _maybeClearExtra(): void {
     const extra = this.#extra;
-    if (extra && !extra.added && !extra.removed && !extra.allSorted && !extra.loadPromise) {
+    if (extra && !extra.added && !extra.removed && !extra.getWithDeleted && !extra.loadPromise) {
       this.#extra = undefined;
     }
   }

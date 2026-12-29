@@ -10,6 +10,7 @@ import {
 import {
   Author,
   Book,
+  BookReview,
   ChildGroup,
   ChildItem,
   Image,
@@ -27,15 +28,19 @@ import {
   User,
   newAuthor,
   newBook,
+  newBookReview,
   newChildItem,
+  newLargePublisher,
   newParentGroup,
   newParentItem,
   newPublisher,
+  newSmallPublisher,
 } from "src/entities";
 import {
   insertAuthor,
   insertAuthorToTag,
   insertBook,
+  insertBookReview,
   insertLargePublisher,
   insertPublisher,
   insertSmallPublisher,
@@ -1221,6 +1226,152 @@ describe("reactions", () => {
       expect(t2.asyncDerived.get).toBe("SyncDerivedOld AsyncDerived");
       expect(t3.asyncDerived.get).toBe("SyncDerivedNew AsyncDerived");
     });
+  });
+
+  describe("created and deleted entities", () => {
+    it.withCtx("runs reactions when another reaction creates an entity", async ({ em }) => {
+      // Given a new author and a parent group whose reaction creates a second author
+      em.create(Author, { firstName: "a1" });
+      const pg = newParentGroup(em);
+      let a2: Author | undefined;
+      pg.transientFields.onReaction = (group) => {
+        group.transientFields.onReaction = undefined;
+        a2 = group.em.create(Author, { firstName: "a2" });
+      };
+      // When we flush
+      await em.flush();
+      // Then the second author runs its reactions and computes its book count
+      expect(a2).toBeDefined();
+      expect(a2!.transientFields.reactions.direct).toBe(1);
+      expect(a2!.transientFields.reactions.m2o).toBe(1);
+      expect(a2!.transientFields.reactions.observedNickNames).toEqual(["", "a2"]);
+      expect(a2!.numberOfBooks.get).toBe(0);
+    });
+
+    it.withCtx("runs reactions and reactive queries for new entities", async ({ em }) => {
+      // Given a new publisher with no reviews and a new publisher with one book review
+      const pEmpty = newSmallPublisher(em, { name: "pEmpty" });
+      const pWithReview = newSmallPublisher(em, { name: "pWithReview" });
+      const a = newAuthor(em, { publisher: pWithReview });
+      const b = newBook(em, { author: a });
+      newBookReview(em, { book: b, rating: 5 });
+      // When we flush
+      await em.flush();
+      // Then each publisher runs its reaction and calculates its book review count
+      expect(pEmpty.transientFields.logoColorsReactionInvoked).toBe(1);
+      expect(pEmpty.transientFields.numberOfBookReviewCalcs).toBe(1);
+      expect(pEmpty.numberOfBookReviews.get).toBe(0);
+      expect(pWithReview.transientFields.logoColorsReactionInvoked).toBe(1);
+      expect(pWithReview.transientFields.numberOfBookReviewCalcs).toBe(1);
+      expect(pWithReview.numberOfBookReviews.get).toBe(1);
+    });
+
+    it.withCtx("runs inherited reactions and reactive queries once for each new subtype", async ({ em }) => {
+      // Given a new small publisher and a new large publisher
+      const sp = newSmallPublisher(em, { name: "sp" });
+      const lp = newLargePublisher(em, { name: "lp", spotlightAuthor: newAuthor(em) });
+      // When we flush
+      await em.flush();
+      // Then each publisher runs its inherited reaction and reactive query once
+      expect(sp.transientFields.logoColorsReactionInvoked).toBe(1);
+      expect(lp.transientFields.logoColorsReactionInvoked).toBe(1);
+      expect(sp.transientFields.numberOfBookReviewCalcs).toBe(1);
+      expect(lp.transientFields.numberOfBookReviewCalcs).toBe(1);
+    });
+
+    it.withCtx(
+      "recalculates read-only dependencies for merged entities alongside newly created entities",
+      async ({ em }) => {
+        // Given two graduated authors and one ungraduated author whose book has two non-public reviews
+        await insertAuthor({ id: 1, first_name: "a1", age: 30, graduated: jan1, number_of_public_reviews: 1 });
+        await insertAuthor({ id: 2, first_name: "a2", age: 30, number_of_public_reviews: 0 });
+        await insertAuthor({ id: 3, first_name: "a3", age: 30, graduated: jan1, number_of_public_reviews: 0 });
+        await insertBook({ id: 1, title: "b1", author_id: 1 });
+        await insertBook({ id: 2, title: "b2", author_id: 2 });
+        await insertBook({ id: 3, title: "b3", author_id: 3 });
+        await insertBookReview({ id: 1, book_id: 1, rating: 1, is_public: true });
+        await insertBookReview({ id: 2, book_id: 2, rating: 1, is_public: false });
+        await insertBookReview({ id: 3, book_id: 2, rating: 1, is_public: false });
+        const [a1, a2, a3] = await em.loadAll(Author, ["a:1", "a:2", "a:3"]);
+        const [b1, b2, b3] = await em.loadAll(Book, ["b:1", "b:2", "b:3"]);
+        const [br2Moved, br3Deleted] = await em.loadAll(BookReview, ["br:2", "br:3"]);
+        // When we merge b2 into b1, delete one merged review, create a review on b3, and flush
+        await em.merge(b1, [b2]);
+        em.delete(br3Deleted);
+        const brNew = newBookReview(em, { book: b3, rating: 1 });
+        await em.flush();
+        // Then the moved review and new review both become public, and each author updates its public review count
+        expect(br2Moved.isPublic.get).toBe(true);
+        expect(a1.numberOfPublicReviews.get).toBe(2);
+        expect(a2.numberOfPublicReviews.get).toBe(0);
+        expect(a3.numberOfPublicReviews.get).toBe(1);
+        expect(brNew.isPublic.get).toBe(true);
+      },
+    );
+
+    it.withCtx("runs reactions for a new entity when a field changes and reverts before flush", async ({ em }) => {
+      // Given a new author with no nicknames
+      const a = em.create(Author, { firstName: "a1" });
+      // And we assign a temporary nickname and revert it back to undefined
+      a.nickNames = ["temp"];
+      a.nickNames = undefined;
+      // When we flush
+      await em.flush();
+      // Then the author still runs its nickname reaction
+      expect(a.transientFields.reactions.observedNickNames).toEqual([""]);
+    });
+
+    it.withCtx(
+      "skips a runOnce reaction when a mid-flush change reverts, and runs it on a later update",
+      async ({ em }) => {
+        // Given two existing authors, a new author, and a parent group whose reaction changes and reverts a2
+        await insertAuthor({ id: 1, first_name: "a1", nick_names: ["n1"] });
+        await insertAuthor({ id: 2, first_name: "a2", nick_names: ["n2"] });
+        const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
+        const a3 = em.create(Author, { firstName: "a3" });
+        const pg = newParentGroup(em);
+        // And a1 updates its nicknames before flush
+        a1.nickNames = ["n1-updated"];
+        pg.transientFields.onReaction = (group) => {
+          group.transientFields.onReaction = undefined;
+          a2.nickNames = ["temp"];
+          a2.nickNames = ["n2"];
+        };
+        // When we flush
+        await em.flush();
+        // Then a1 and a3 each run the runOnce reaction, and a2 does not
+        expect(a1.transientFields.reactions.runOnce).toBe(1);
+        expect(a3.transientFields.reactions.runOnce).toBe(1);
+        expect(a2.transientFields.reactions.runOnce).toBe(0);
+        // When a2 updates its nicknames and we flush again
+        a2.nickNames = ["n2-updated"];
+        await em.flush();
+        // Then a2 runs the runOnce reaction
+        expect(a2.transientFields.reactions.runOnce).toBe(1);
+      },
+    );
+
+    it.withCtx(
+      "recalculates a reactive field when a reaction changes and reverts a new entity's field",
+      async ({ em }) => {
+        // Given a new parent group and a new author whose nicknames start unset
+        const pg = newParentGroup(em);
+        const a = em.create(Author, { firstName: "a1", nickNames: undefined });
+        // And the parent group's reaction sets a temporary nickname, yields so nickNamesUpper
+        // calculates from it, and then reverts nicknames back to undefined
+        pg.transientFields.onReaction = async (group) => {
+          group.transientFields.onReaction = undefined;
+          a.nickNames = ["temp"];
+          await Promise.resolve();
+          a.nickNames = undefined;
+        };
+        // When we flush
+        await em.flush();
+        // Then the author keeps undefined nicknames and recalculates nickNamesUpper to empty
+        expect(a.nickNames).toBeUndefined();
+        expect(a.nickNamesUpper.get).toEqual([]);
+      },
+    );
   });
 });
 

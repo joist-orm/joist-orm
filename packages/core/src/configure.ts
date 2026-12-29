@@ -9,6 +9,7 @@ import {
   type EnumField,
   type ManyToOneField,
   type OneToManyField,
+  type ReactablesByPhase,
   getBaseAndSelfMetas,
   getBaseMeta,
   getBaseSelfAndSubMetas,
@@ -113,13 +114,15 @@ function installReactiveMetadataGetters(metas: EntityMetadata[]): void {
     // can queue reactions before anyone reads the lazy metadata getters.
     // Each subtype can add dependencies to an inherited field. Keep them on its own copy in allFields.
     const all = getBaseAndSelfMetas(meta).flatMap((m) => m.config.__data.reactables);
-    meta.reactablesIncludingReadOnly = all;
     const byField = indexReactablesByField(all);
     for (const [name, field] of Object.entries(meta.allFields)) {
       field.downstream = byField.get(name);
     }
-    defineLazyGetter(meta, "reactables", function buildReactables() {
-      return all.filter((r) => r.reactivity === "update");
+    defineLazyGetter(meta, "reactablesByPhase", function buildReactablesByPhase() {
+      return splitReactablesByPhase(all.filter((r) => r.reactivity === "update"));
+    });
+    defineLazyGetter(meta, "reactablesByPhaseIncludingReadOnly", function buildReactablesByPhaseIncludingReadOnly() {
+      return splitReactablesByPhase(all);
     });
     defineLazyGetter(meta, "reactiveRules", function buildReactiveRules() {
       // We use "AndSub" because `reactiveRules` is called with `todo.metadata`, which is always
@@ -555,6 +558,17 @@ function copyRunBeforeBooksToBaseType(meta: EntityMetadata[]): void {
       b.config.__data.runHooksBefore.push(...m.config.__data.runHooksBefore);
     }
   }
+}
+
+/** Splits reactables into flush-phase buckets (see `ReactablesByPhase`). */
+function splitReactablesByPhase(reactables: readonly Reactable[]): ReactablesByPhase {
+  const nonQueries: Reactable[] = [];
+  const queries: Reactable[] = [];
+  for (const r of reactables) {
+    if (r.kind === "query") queries.push(r);
+    else nonQueries.push(r);
+  }
+  return { all: reactables, reactables: nonQueries, reactiveQueries: queries };
 }
 
 /** Groups reactables by source field so setters can find dependencies without scanning every reactable. */

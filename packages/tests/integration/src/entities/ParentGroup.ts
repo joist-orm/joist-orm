@@ -18,6 +18,7 @@ export class ParentGroup extends ParentGroupCodegen {
   public transientFields = {
     observedBulkData: [] as (Object | undefined)[],
     onBulkDataInvalidate: undefined as (() => void) | undefined,
+    onReaction: undefined as ((pg: ParentGroup) => void | Promise<void>) | undefined,
     setBulkDataInFlush: undefined as Object | undefined,
     reactions: {
       parentItemsUpdatedAt: 0,
@@ -29,6 +30,9 @@ export class ParentGroup extends ParentGroupCodegen {
 config.addReaction({ parentItems: "updatedAt" }, (pg) => {
   pg.transientFields.reactions.parentItemsUpdatedAt += 1;
 });
+
+// Runs a test hook during a flush reaction using only a primitive hint (`"name"`), so it needs no async relation load
+config.addReaction("onReaction", "name", (pg) => pg.transientFields.onReaction?.(pg));
 
 // For testing the lazy field `bulkData` gets preloaded when another field in the rule is changed
 config.addRule({ requiredData: {}, bulkData: {} }, (pg) => {

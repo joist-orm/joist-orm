@@ -6,16 +6,11 @@ import { fail } from "src/utils.ts";
 // Shared empty fallback for `#invalidateBatch` callbacks so fields without downstream targets don't allocate `[]`.
 const emptyTargetIds: readonly number[] = [];
 
-/** A relation or property that caches state in memory (e.g. an `isLoaded` flag or a frozen `.get` array). */
-export interface Cacheable {
-  resetCache(): void;
-}
-
 /**
- * A `Cacheable` target with a schema-wide `cacheTargetId`, so `CacheManager` resets it only when a
- * trigger field that invalidates that target id changes.
+ * A cache registered with `CacheManager` under a schema-wide `cacheTargetId`, so `CacheManager`
+ * calls `resetCache()` eagerly when a trigger field for that target id changes.
  */
-export interface ReactiveCacheable extends Cacheable {
+export interface ReactiveCacheable {
   fieldName: string;
   /**
    * This registered cache's target id in `CacheManager.#cachesByTargetId` (not a trigger list).
@@ -24,6 +19,7 @@ export interface ReactiveCacheable extends Cacheable {
    * creates fake instances before boot finishes.
    */
   cacheTargetId?: number;
+  resetCache(): void;
 }
 
 /**
@@ -40,10 +36,10 @@ export interface ReactiveCacheable extends Cacheable {
  *   invalidate when that field changes.
  *
  * Instead of `CacheManager` tracking every cached relation instance to notify it on invalidation,
- * built-in collections check in with `CacheManager` on their next read (`#targetVersions[targetId]`)
- * to see "am I stale?", avoiding per-instance `Set` registration altogether. Targets that still need
- * eager `resetCache()` calls on writes (e.g. `onInvalidate` hooks or `registerAnyWrite`) register in
- * `#cachesByTargetId[targetId]` or `#anyWriteCaches`.
+ * built-in collections, custom and recursive relations, and properties check in with `CacheManager`
+ * on their next read (`#targetVersions[targetId]`) to see "am I stale?", avoiding per-instance `Set`
+ * registration altogether. Reactive derived fields, references, m2ms, and async methods still register
+ * in `#cachesByTargetId[targetId]` for eager `resetCache()` calls.
  *
  * I.e. `Publisher.foo` has target id 5 and watches `Book.title`, so `Book.title.downstreamCacheTargetIds`
  * includes 5. Changing any book's title increments `#targetVersions[5]` and resets every registered
@@ -55,10 +51,9 @@ export class CacheManager {
   readonly #targetVersions = new Uint32Array(getCacheTargetCount());
   // Read-then-write: live caches registered for eager `resetCache()` calls, indexed by target id.
   // I.e. `a1.numberOfBooks.get` registers in `#cachesByTargetId[5]`, then a later `newBook(...)` resets it.
-  #cachesByTargetId: (Set<Cacheable> | undefined)[] = [];
-  // Count of target ids with registered caches. When zero, writes skip `union()`, sorting, and Set lookups.
+  #cachesByTargetId: (Set<ReactiveCacheable> | undefined)[] = [];
+  // Count of target ids with registered caches. When zero, writes skip `union()` and `#cachesByTargetId` lookups.
   #activeTargets = 0;
-  #anyWriteCaches = new Set<Cacheable>();
   // Joist increments this counter on every load and mutation (see `epoch`).
   #epoch = 0;
   // Write-then-read: target ids with an upstream mutation waiting for recalc at `em.flush()` (see `PendingRecalcTargets`).
@@ -88,10 +83,10 @@ export class CacheManager {
    * when they return `false`, instead of calling `register`, because `true -> false` and `false -> true` have
    * opposite triggers and lifetimes:
    *
-   * - `isLoaded === true` uses `register` (`CacheTargets`): only mutations can make a loaded graph become unloaded
-   *   (loading more data can never flip `true -> false`). `true` is also the long-lived steady state—if 1,000
-   *   loaded entities are in memory and an unrelated field changes or another entity loads, those 1,000 `true`
-   *   caches should survive.
+   * - `isLoaded === true` uses target versions or `register` (`CacheTargets`): only mutations can make a loaded
+   *   graph become unloaded (loading more data can never flip `true -> false`). `true` is also the long-lived
+   *   steady state—if 1,000 loaded entities are in memory and an unrelated field changes or another entity loads,
+   *   those 1,000 `true` caches should survive.
    * - `isLoaded === false` uses `epoch`: loads flip `false -> true` without calling `setField` (and hydrating an
    *   `Author` doesn't tell us which `m2o` references elsewhere in the schema just became loaded). Using `register`
    *   for `false` would register every unloaded instance into `#cachesByTargetId` and run resets on every load,
@@ -147,11 +142,6 @@ export class CacheManager {
     return this.#pendingRecalc.has(targetId);
   }
 
-  /** Registers `target` to reset on any entity mutation in this EntityManager. */
-  registerAnyWrite(target: Cacheable): void {
-    this.#anyWriteCaches.add(target);
-  }
-
   /**
    * Increments `epoch` so `isLoaded` getters re-check cached `false` results, and resets any stale target ids
    * registered via `register(target, storedField)`.
@@ -162,16 +152,15 @@ export class CacheManager {
     this.#epoch++;
     if (!this.#staleTargetIds.size) return;
     // Any-write caches (such as `hasProperty`) may have read a stale field.
-    // Clear them first so `onInvalidate` callbacks see fresh state even if a callback throws.
+    // Bump `ANY_WRITE_TARGET_ID` first so `onInvalidate` callbacks see fresh state.
+    // Otherwise, a throwing callback would abort `#reset` before `ANY_WRITE_TARGET_ID` advances.
     this.invalidateAnyWrite();
     if (this.#activeTargets) {
-      // Sort ascending so built-in collections (lowest target ids) reset before reactive `onInvalidate` callbacks run.
-      const targetIds = [...this.#staleTargetIds].sort((a, b) => a - b);
-      // Clear before callbacks run so an `onInvalidate` hook that reads a still-stale field registers it again.
+      // Snapshot and clear before callbacks run so an `onInvalidate` hook that reads a still-stale field registers it again.
+      const targetIds = [...this.#staleTargetIds];
       this.#staleTargetIds.clear();
       this.#reset(targetIds);
     } else {
-      // Skip sorting because `#activeTargets` is zero, so this path only bumps target versions without running `onInvalidate` callbacks.
       for (const targetId of this.#staleTargetIds) this.#targetVersions[targetId]++;
       this.#staleTargetIds.clear();
     }
@@ -200,7 +189,7 @@ export class CacheManager {
   /** Resets any-write caches and every cache that depends on the changed field. */
   invalidateField(field: Field): void {
     this.#pendingRecalc.add(field.downstreamCacheTargetIds);
-    // Clear any-write caches first so `onInvalidate` callbacks see fresh collections even if a callback throws.
+    // Bump `ANY_WRITE_TARGET_ID` before resetting registered caches (see `onAnyLoad`).
     this.invalidateAnyWrite();
     if (field.downstreamCacheTargetIds) this.#invalidateTargets(field.downstreamCacheTargetIds);
   }
@@ -220,7 +209,7 @@ export class CacheManager {
   invalidateFields(fields: Iterable<Field>): void {
     for (const field of fields) this.#pendingRecalc.add(field.downstreamCacheTargetIds);
     // Trackable built-in collections read their own target version, so `invalidateAnyWrite` resets only
-    // `hasProperty`, custom relations, and untrackable `orderBy` collections.
+    // version-checked caches that track `ANY_WRITE_TARGET_ID`.
     this.invalidateAnyWrite();
     this.#invalidateBatch(fields, (field) => field.downstreamCacheTargetIds ?? emptyTargetIds);
   }
@@ -267,13 +256,13 @@ export class CacheManager {
     this.#invalidateBatch(fields, (field) => field.relationCacheTargetIds!);
   }
 
-  /** Resets all any-write caches (custom relations, untracked properties, and collections with untrackable sort keys). */
+  /**
+   * Increments `epoch` and `ANY_WRITE_TARGET_ID` to invalidate cached unloaded checks and caches
+   * that check `ANY_WRITE_TARGET_ID` on read (see `ANY_WRITE_TARGET_ID`).
+   */
   invalidateAnyWrite(): void {
     this.#epoch++;
     this.#targetVersions[ANY_WRITE_TARGET_ID]++;
-    if (!this.#anyWriteCaches.size) return;
-    for (const target of this.#anyWriteCaches) target.resetCache();
-    this.#anyWriteCaches.clear();
   }
 
   /** Bumps versions for `targetIds` and resets any registered caches. */
@@ -290,7 +279,7 @@ export class CacheManager {
     if (this.#activeTargets) {
       this.#reset(union(items, getTargetIds));
     } else {
-      // Skip `union()` and sorting because `#activeTargets` is zero; bumping a version twice equals bumping it once.
+      // Skip `union()` because `#activeTargets` is zero; bumping a version twice equals bumping it once.
       for (const item of items) this.#bumpVersions(getTargetIds(item));
     }
   }
@@ -302,23 +291,23 @@ export class CacheManager {
   }
 
   /**
-   * Bumps each target's version and resets its registered caches in ascending id order.
+   * Bumps all target versions for `targetIds`, then resets any registered caches.
    *
    * Finishes resetting all targets before rethrowing the first callback error so a throw cannot leave later targets stale.
    */
-  #reset(targetIds: Iterable<number>): void {
+  #reset(targetIds: readonly number[] | ReadonlySet<number>): void {
+    // Bump all target versions before running `resetCache()` callbacks.
+    // Otherwise an `onInvalidate` callback reading a higher-id version-checked cache (like `hasReactiveProperty`) would see stale data.
+    for (const targetId of targetIds) this.#targetVersions[targetId]++;
     let firstFailure: { error: unknown } | undefined;
     for (const targetId of targetIds) {
-      // Bump each target's version right before resetting its registered caches so higher-id targets stay
-      // untouched until their turn, matching the ascending-id order of `onInvalidate` callbacks.
-      this.#targetVersions[targetId]++;
-      const set = this.#cachesByTargetId[targetId];
-      if (!set) continue;
+      const caches = this.#cachesByTargetId[targetId];
+      if (!caches?.size) continue;
       // Detach before callbacks run so they can register fresh results under this target id.
       this.#cachesByTargetId[targetId] = undefined;
       this.#activeTargets--;
       try {
-        resetAll(set);
+        resetAll(caches);
       } catch (error) {
         firstFailure ??= { error };
       }
@@ -328,7 +317,7 @@ export class CacheManager {
 }
 
 /** Resets every target before rethrowing the first callback error, so a throw cannot leave later targets stale. */
-function resetAll(targets: Iterable<Cacheable>): void {
+function resetAll(targets: Iterable<ReactiveCacheable>): void {
   let firstFailure: { error: unknown } | undefined;
   for (const target of targets) {
     try {
@@ -341,11 +330,10 @@ function resetAll(targets: Iterable<Cacheable>): void {
 }
 
 /** Returns each target id once per batch. A second reset would clear fresh results from the first callback. */
-function union<T>(items: Iterable<T>, getTargetIds: (item: T) => readonly number[]): number[] {
+function union<T>(items: Iterable<T>, getTargetIds: (item: T) => readonly number[]): Set<number> {
   const result = new Set<number>();
   for (const item of items) for (const targetId of getTargetIds(item)) result.add(targetId);
-  // Restore collection-first order across fields (see CacheTargets).
-  return [...result].sort((a, b) => a - b);
+  return result;
 }
 
 /**

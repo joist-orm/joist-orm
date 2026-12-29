@@ -1,4 +1,5 @@
-import type { Cacheable } from "src/CacheManager.ts";
+import type { CacheManager } from "src/CacheManager.ts";
+import { ANY_WRITE_TARGET_ID } from "src/CacheTargets.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
 import { type LoadHint, type Reference, ensureNotDeleted, fail, getMetadata, getProperties } from "src/index.ts";
@@ -46,7 +47,7 @@ export type CustomReferenceOpts<T extends Entity, U extends Entity, N extends ne
  */
 export class CustomReference<T extends Entity, U extends Entity, N extends never | undefined>
   extends AbstractRelationImpl<T, U>
-  implements Reference<T, U, N>, Cacheable
+  implements Reference<T, U, N>
 {
   /** Selects public interception once for custom, derived, and through references. */
   static create<T extends Entity, U extends Entity, N extends never | undefined>(
@@ -63,6 +64,8 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   #hasBeenSet = false;
   // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
   #isLoaded: true | number | undefined;
+  // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#isLoaded` (-1 before the first sync).
+  #cacheVersion = -1;
 
   constructor(
     entity: T,
@@ -80,20 +83,26 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get isLoaded(): boolean {
+    const cacheManager = this._maybeResetCache();
     if (this.#isLoaded === true) return true;
-    const { cacheManager } = getEmInternalApi(this.entity.em);
     if (this.#isLoaded === cacheManager.epoch) return false;
     if (!this.opts.isLoaded(this.entity)) {
       this.#isLoaded = cacheManager.epoch;
       return false;
     }
-    cacheManager.registerAnyWrite(this);
     this.#isLoaded = true;
     return true;
   }
 
-  resetCache(): void {
-    this.#isLoaded = undefined;
+  /** Clears `#isLoaded` when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): CacheManager {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    const version = cacheManager.versionOf(ANY_WRITE_TARGET_ID);
+    if (this.#cacheVersion !== version) {
+      this.#isLoaded = undefined;
+      this.#cacheVersion = version;
+    }
+    return cacheManager;
   }
 
   get loadHint(): LoadHint<T> | undefined {
@@ -109,11 +118,11 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
         await this.loadPromise;
         this.loadPromise = undefined;
         const { cacheManager } = getEmInternalApi(this.entity.em);
-        this.#isLoaded = true;
+        // Sync `#cacheVersion` after `onAnyLoad`. When stale reads are pending, `onAnyLoad` bumps
+        // `ANY_WRITE_TARGET_ID`, and the next read would otherwise clear `#isLoaded`.
         cacheManager.onAnyLoad();
-        // On `forceReload`, `this` may already be in `#anyWriteCaches`, so `cacheManager.onAnyLoad()` can clear `#isLoaded`.
+        this._maybeResetCache();
         this.#isLoaded = true;
-        cacheManager.registerAnyWrite(this);
       } else {
         await this.loadPromise;
       }

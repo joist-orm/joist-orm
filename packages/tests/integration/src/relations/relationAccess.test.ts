@@ -10,7 +10,18 @@ import {
   isLoadedCollection,
   runInTrustedContext,
 } from "joist-orm";
-import { Author, Book, BookReview, PublisherGroup, SmallPublisher, Tag, newBook } from "src/entities";
+import {
+  Author,
+  Book,
+  BookReview,
+  Comment,
+  Publisher,
+  PublisherGroup,
+  SmallPublisher,
+  Tag,
+  newBook,
+  newComment,
+} from "src/entities";
 import {
   insertAuthor,
   insertAuthorToTag,
@@ -647,6 +658,61 @@ describe("relationAccess", () => {
       // Then the property returns both comments and reuses the cached canonical list
       expect(author.latestComments.get.map((c) => c.id)).toEqual(["comment:1", "comment:2"]);
       expect(readComments).toHaveBeenCalledTimes(1);
+    });
+
+    it("recalculates a reactive property in trusted context after a watched field changes", async () => {
+      // Given a review with a comment whose text makes isPublic2 true
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ title: "First", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      await insertComment({ text: "Great", parent_book_review_id: 1 });
+      // And a plugin blocks untrusted callers from reading `comment` directly
+      const em = newEntityManager();
+      em.addPlugin(new ProtectedFieldsHookPlugin(["comment"]));
+      const review = await em.load(BookReview, "br:1", "isPublic2");
+      const comment = await em.load(Comment, "comment:1");
+      // And the untrusted caller reads and caches isPublic2
+      expect(review.isPublic2.get).toBe(true);
+      // When the comment text changes to a value that hides the review
+      comment.text = "Ignore";
+      // Then an untrusted caller gets false because isPublic2 recalculates in trusted context
+      expect(review.isPublic2.get).toBe(false);
+    });
+
+    it("recalculates a property in trusted context after a mutation", async () => {
+      // Given an author whose publisher has one comment
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+      await insertComment({ text: "First", parent_publisher_id: 1 });
+      // And a plugin blocks untrusted callers from reading `publisher` directly
+      const em = newEntityManager();
+      em.addPlugin(new ProtectedFieldsHookPlugin(["publisher"]));
+      const author = await em.load(Author, "a:1", "latestComments");
+      const publisher = await em.load(Publisher, "p:1");
+      // And the untrusted caller reads and caches latestComments
+      expect(author.latestComments.get.map((c) => c.id)).toEqual(["comment:1"]);
+      // When the publisher gains a second comment
+      const c2 = newComment(em, { text: "Second", parent: publisher });
+      // Then an untrusted caller sees both comments because latestComments recalculates in trusted context
+      expect(author.latestComments.get).toMatchEntity(["comment:1", c2]);
+    });
+
+    it("re-checks isLoaded in trusted context after a mutation replaces a dependency", async () => {
+      // Given an author whose publisher has its comments loaded, plus a second unloaded publisher
+      await insertPublisher({ id: 1, name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+      // And a plugin blocks untrusted callers from reading `publisher` directly
+      const em = newEntityManager();
+      em.addPlugin(new ProtectedFieldsHookPlugin(["publisher"]));
+      const author = await em.load(Author, "a:1", "latestComments");
+      const p2 = await em.load(Publisher, "p:2");
+      // And the untrusted caller caches isLoaded as true
+      expect(author.latestComments.isLoaded).toBe(true);
+      // When trusted code moves the author to p2 whose comments are unloaded
+      runInTrustedContext(() => author.publisher.set(p2));
+      // Then isLoaded re-checks in trusted context and reports the unloaded dependency
+      expect(author.latestComments.isLoaded).toBe(false);
     });
   });
 

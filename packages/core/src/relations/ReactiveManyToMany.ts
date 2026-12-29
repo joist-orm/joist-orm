@@ -1,5 +1,6 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
-import type { Cacheable, ReactiveCacheable } from "src/CacheManager.ts";
+import type { ReactiveCacheable } from "src/CacheManager.ts";
+import { ANY_WRITE_TARGET_ID } from "src/CacheTargets.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import {
   type Entity,
@@ -67,13 +68,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #cacheState: false | "stored" | "calculated" = false;
   #loadPromise: Promise<void> | undefined;
   #recalcPromise: Promise<void> | undefined;
-  // Can we reuse the frozen `.get` and `.getWithDeleted` arrays? Joist clears `#views` on any mutation in this EM.
-  //
-  // `.get` must hide a soft-deleted member even if `reactiveHint` doesn't include `deletedAt`.
-  // So we register `this` with `cacheManager.register` and `#views` with `registerAnyWrite`.
-  // If we passed `this` to `registerAnyWrite`, Joist would clear `#cacheState` even after an unrelated edit.
-  // When a dependency already changed in this EM, Joist would then recalculate membership on the next read.
-  readonly #views = new MembershipViews<U>();
+  // Frozen `.get` and `.getWithDeleted` snapshots. Unlike `#cacheState`, these track `ANY_WRITE_TARGET_ID`
+  // so `.get` hides a soft-deleted member even when `reactiveHint` doesn't include `deletedAt`.
+  // Keeping them separate avoids clearing `#cacheState` and recalculating membership after unrelated edits.
+  #get: U[] | undefined;
+  #getWithDeleted: U[] | undefined;
+  // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#get` and `#getWithDeleted` (-1 before the first sync).
+  #viewsVersion = -1;
 
   constructor(
     entity: T,
@@ -154,7 +155,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
         const { cacheManager } = getEmInternalApi(this.entity.em);
         this.#hintLoaded = true;
         this.#cacheState = false;
-        this.#views.resetCache();
+        this._resetViews();
         cacheManager.register(this);
         // Recalculate and sync `JoinRows` before notifying waiting caches so `onInvalidate` sees the new members.
         this._calculate(true);
@@ -201,7 +202,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   resetCache(): void {
     this.#hintLoaded = undefined;
     this.#cacheState = false;
-    this.#views.resetCache();
+    this._resetViews();
   }
 
   /**
@@ -214,10 +215,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     ensureNotDeleted(this.entity, "pending");
     if (!this.#cacheState || forceRecalc) {
       const unpersisted = this._calculate(forceRecalc);
-      // During validation, `_calculate` leaves `#loaded` and `#views` untouched, so return a fresh view directly.
+      // During validation, `_calculate` leaves `#loaded` and the cached views untouched, so return a fresh view directly.
       if (unpersisted) return freezeMembersView(unpersisted, withDeleted);
     }
-    return this.#views.read(this.entity, this.#loaded ?? [], withDeleted);
+    return this._readViews(this.#loaded ?? [], withDeleted);
   }
 
   /**
@@ -262,7 +263,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       this._syncJoinTableRows(newSet);
       this.#loaded = newValue;
       this.#cacheState = "calculated";
-      this.#views.resetCache();
+      this._resetViews();
       cacheManager.register(this);
     } else if (this.#loaded === undefined) {
       const noun = this.entity.isNewEntity ? "derived" : "loaded";
@@ -404,8 +405,28 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   private _markLoaded(loaded: U[]): void {
     this.#loaded = loaded;
     this.#cacheState = false;
-    this.#views.resetCache();
+    this._resetViews();
     getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+  }
+
+  /** Returns a cached frozen view of `members`, clearing stale snapshots when any write occurred. */
+  private _readViews(members: readonly U[], withDeleted: boolean): U[] {
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(ANY_WRITE_TARGET_ID);
+    if (this.#viewsVersion !== version) {
+      this._resetViews();
+      this.#viewsVersion = version;
+    }
+    const cached = withDeleted ? this.#getWithDeleted : this.#get;
+    if (cached) return cached;
+    const view = freezeMembersView(members, withDeleted);
+    if (withDeleted) return (this.#getWithDeleted = view);
+    return (this.#get = view);
+  }
+
+  /** Clears both frozen member views without changing `#cacheState`. */
+  private _resetViews(): void {
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
   }
 
   /** Loads the previous membership so recalculation and deletion can remove its join rows. */
@@ -444,26 +465,6 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   declare [RelationT]: T;
   declare [RelationU]: U;
-}
-
-/** Caches the frozen arrays for `.get` and `.getWithDeleted` so repeated reads can reuse them. */
-class MembershipViews<U extends Entity> implements Cacheable {
-  #get: U[] | undefined;
-  #getWithDeleted: U[] | undefined;
-
-  read(entity: Entity, members: readonly U[], withDeleted: boolean): U[] {
-    const cached = withDeleted ? this.#getWithDeleted : this.#get;
-    if (cached) return cached;
-    getEmInternalApi(entity.em).cacheManager.registerAnyWrite(this);
-    const view = freezeMembersView(members, withDeleted);
-    if (withDeleted) return (this.#getWithDeleted = view);
-    return (this.#get = view);
-  }
-
-  resetCache(): void {
-    this.#get = undefined;
-    this.#getWithDeleted = undefined;
-  }
 }
 
 /** Projects derived membership after business logic has evaluated its complete dependencies. */

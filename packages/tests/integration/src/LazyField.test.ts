@@ -99,6 +99,25 @@ describe("LazyField", () => {
     `);
   });
 
+  it("loads the column when a caller retries after a failed load", async () => {
+    // Given a ParentGroup with bulk data in the database
+    await insertParentGroup({ name: "pg1", bulk_data: { key: "value" } });
+    const em = newEntityManager();
+    const pg = await em.load(ParentGroup, "parentGroup:1");
+    // And the first lazy-column query fails
+    const spy = jest.spyOn(em.driver, "executeFind").mockRejectedValueOnce(new Error("temporary error"));
+    try {
+      await expect(pg.bulkData.load()).rejects.toThrow("temporary error");
+      // When the caller retries loading bulkData
+      const data = await pg.bulkData.load();
+      // Then Joist runs the query again and loads the column
+      expect(data).toEqual({ key: "value" });
+      expect(pg.bulkData.isLoaded).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("is immediately readable on a new entity without loading", async () => {
     const em = newEntityManager();
     const pg = em.create(ParentGroup, { name: "pg1", bulkData: { key: "value" }, requiredData: {} });

@@ -54,31 +54,35 @@ export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends 
 > {
   declare [AsyncMethodM]: undefined;
 
-  private loaded = false;
-  private loadPromise: Promise<any> | undefined;
   readonly #entity: T;
   readonly #opts: AsyncMethodOpts<T, H, A, V>;
+  #hintLoaded = false;
+  #loadPromise: Promise<void> | undefined;
 
   constructor(entity: T, opts: AsyncMethodOpts<T, H, A, V>) {
     this.#entity = entity;
     this.#opts = opts;
   }
 
-  /** Args might be either the user-provided args, or the populate `opts` if we're being preloaded. */
+  /** Loads the dependencies and runs the method. `em.populate` loads only the dependencies. */
   async load(...args: A): Promise<V> {
-    // Are we being called by `em.populate`? If so, we don't have the real args, so avoid invoking fn
-    const isPopulate = args && typeof args[0] === "object" && AsyncMethodPopulateSecret in (args as any)[0];
-    if (!this.loaded) {
-      this.loadPromise ??= this.#entity.em
+    const first = args[0];
+    const isPopulate = first !== null && typeof first === "object" && AsyncMethodPopulateSecret in first;
+    if (!this.#hintLoaded) {
+      await (this.#loadPromise ??= this.#entity.em
         .populate(this.#entity, this.#opts.loadHint)
-        .then((loaded) => (this.loaded = true));
-      await this.loadPromise;
+        .then(() => {
+          this.#hintLoaded = true;
+        })
+        .finally(() => {
+          this.#loadPromise = undefined;
+        }));
     }
-    return isPopulate ? (undefined as any) : this.call(...args);
+    return isPopulate ? (undefined as V) : this.call(...args);
   }
 
-  get isLoaded() {
-    return this.loaded || isLoaded(this.#entity, this.#opts.loadHint);
+  get isLoaded(): boolean {
+    return this.#hintLoaded || isLoaded(this.#entity, this.#opts.loadHint);
   }
 
   call(...args: A): V {

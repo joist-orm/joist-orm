@@ -82,7 +82,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded` and `#cacheState`
   // (-1 before the first sync).
   #cacheVersion = -1;
-  #loadPromise: Promise<void> | undefined;
+  #loadStoredPromise: Promise<void> | undefined;
   #recalcPromise: Promise<void> | undefined;
   // Frozen `.get` and `.getWithDeleted` snapshots. Unlike `#cacheState`, these track `viewCacheTargetId`
   // so `.get` hides or restores a deleted member even when `reactiveHint` doesn't include `deletedAt`.
@@ -122,12 +122,12 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     ensureNotDeleted(this.entity, "pending");
     if (this.entity.isNewEntity) return this.recalc(opts);
     if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
-    await (this.#loadPromise ??= this._loadFromJoinTable()
+    await (this.#loadStoredPromise ??= this._loadFromJoinTable()
       .then((loaded) => {
         this._markLoaded(loaded);
       })
       .finally(() => {
-        this.#loadPromise = undefined;
+        this.#loadStoredPromise = undefined;
       }));
     return this._doGet(opts?.withDeleted === true);
   }
@@ -158,7 +158,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
       return this._doGet(opts?.withDeleted === true, this.#cacheState !== "calculated");
     }
     const { em } = this.entity;
-    // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our join rows
+    // Separate from `#loadStoredPromise`, so a recalc doesn't reuse an in-flight load of our join rows
     await (this.#recalcPromise ??= Promise.all([
       em.populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload }),
       !this.#isJoinTableLoaded || opts?.forceReload ? this._loadFromJoinTable() : undefined,

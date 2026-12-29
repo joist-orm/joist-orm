@@ -698,6 +698,24 @@ describe("ManyToManyCollection", () => {
     expect(includes2).toBe(true);
   });
 
+  it("returns false from includes on both sides when a caller removes a tag from an unloaded collection", async () => {
+    // Given a book that has the Fiction tag, while both sides of the relation are unloaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    await insertTag({ name: "Fiction" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    const tag = await em.load(Tag, "t:1");
+    // When the caller removes the tag before loading book.tags
+    book.tags.remove(tag);
+    // Then includes returns false on both sides without querying the stale join row
+    resetQueryCount();
+    expect(await book.tags.includes(tag)).toBe(false);
+    expect(await tag.books.includes(book)).toBe(false);
+    expect(numberOfQueries).toBe(0);
+  });
+
   it("can forceReload a new many-to-many that is empty", async () => {
     const em = newEntityManager();
     const author = newAuthor(em);
@@ -1682,5 +1700,22 @@ describe("ManyToManyCollection", () => {
     expect(foundRemoved).toBeUndefined();
     expect(foundKept).toMatchEntity(t1);
     expect(numberOfQueries).toEqual(0);
+  });
+
+  it("excludes a tag from find when a caller removes it from an unloaded collection", async () => {
+    // Given a book that has the Fiction tag, while book.tags is unloaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    await insertTag({ name: "Fiction" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    const tag = await em.load(Tag, "t:1");
+    // When the caller removes the tag before loading book.tags
+    book.tags.remove(tag);
+    // Then find omits the removed tag even though the join row is still in the database
+    resetQueryCount();
+    expect(await book.tags.find(tag.id)).toBeUndefined();
+    expect(numberOfQueries).toBe(0);
   });
 });

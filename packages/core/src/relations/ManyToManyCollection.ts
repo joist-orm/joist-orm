@@ -130,6 +130,14 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       }
     }
     if (this.#loaded !== undefined) return undefined;
+    // Return `undefined` when a caller removed this member before loading, because the database still has
+    // the join row until `em.flush`.
+    const removed = this.#extra?.removed;
+    if (removed) {
+      for (const u of removed) {
+        if (getDbId(u) === otherId) return undefined;
+      }
+    }
     const ownerId = getDbId(this.entity);
     if (ownerId === undefined) return undefined;
     const includes = await manyToManyFindDataLoader(this.entity.em, this)
@@ -466,12 +474,15 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return loaded instanceof Set ? loaded : (this.#loaded = new Set(loaded));
   }
 
-  /** Returns whether `other` is in memory, or `undefined` when this collection is unloaded and has not added `other`. */
+  /** Returns whether `other` is in memory, or `undefined` when this collection is unloaded and has neither added nor removed `other`. */
   private _includesInMemory(other: U): boolean | undefined {
     if (this.#loaded !== undefined) {
       return this.#loaded instanceof Set ? this.#loaded.has(other) : this.#loaded.includes(other);
     }
-    return this.#extra?.added?.has(other) ? true : undefined;
+    if (this.#extra?.added?.has(other)) return true;
+    // Return `false` when a caller removed `other` before loading, because the database still has the join row until `em.flush`.
+    if (this.#extra?.removed?.has(other)) return false;
+    return undefined;
   }
 
   /**

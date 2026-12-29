@@ -41,8 +41,8 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
   // Even though a large collection can never be loaded, we do track local
   // mutations so that `find` can be accurate.
-  private locallyAdded: U[] = [];
-  private locallyRemoved: U[] = [];
+  #locallyAdded: U[] = [];
+  #locallyRemoved: U[] = [];
   isLoaded = false;
 
   constructor(
@@ -68,12 +68,12 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
 
     // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
     // so we can probe our local collection, but if we don't find anything, we still have to query
-    const localAdd = this.locallyAdded.find((u) => getDbId(u) === otherId);
+    const localAdd = this.#locallyAdded.find((u) => getDbId(u) === otherId);
     if (localAdd) {
       return localAdd;
     }
 
-    const localRemove = this.locallyRemoved.find((u) => getDbId(u) === otherId);
+    const localRemove = this.#locallyRemoved.find((u) => getDbId(u) === otherId);
     if (localRemove) {
       return undefined;
     }
@@ -94,12 +94,12 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
   }
 
   async includes(other: U): Promise<boolean> {
-    const localAdd = this.locallyAdded.includes(other);
+    const localAdd = this.#locallyAdded.includes(other);
     if (localAdd) {
       return true;
     }
 
-    const localRemove = this.locallyRemoved.includes(other);
+    const localRemove = this.#locallyRemoved.includes(other);
     if (localRemove) {
       return false;
     }
@@ -118,30 +118,32 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
   }
 
   add(other: U, percolated = false): void {
-    remove(this.locallyRemoved, other);
-    if (!this.locallyAdded.includes(other)) {
-      this.locallyAdded.push(other);
+    remove(this.#locallyRemoved, other);
+    if (!this.#locallyAdded.includes(other)) {
+      this.#locallyAdded.push(other);
     }
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
   }
 
   remove(other: U, percolated = false): void {
-    remove(this.locallyAdded, other);
-    if (!this.locallyRemoved.includes(other)) {
-      this.locallyRemoved.push(other);
+    remove(this.#locallyAdded, other);
+    if (!this.#locallyRemoved.includes(other)) {
+      this.#locallyRemoved.push(other);
     }
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).remove(this.entity, true);
   }
 
-  get hasBeenSet() {
+  get hasBeenSet(): boolean {
     return false;
   }
 
-  public toString(): string {
+  toString(): string {
     return `ManyToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  public get meta(): EntityMetadata {
+  // Internal API
+
+  get meta(): EntityMetadata {
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
   }
 }

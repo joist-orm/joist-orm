@@ -87,7 +87,7 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
     this._getOtherRelation(other).set(undefined);
   }
 
-  get hasBeenSet() {
+  get hasBeenSet(): boolean {
     return false;
   }
 
@@ -98,6 +98,8 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
   toString(): string {
     return `OneToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
+
+  // Internal API
 
   get fieldName(): keyof T & string {
     return this.#field.fieldName as keyof T & string;
@@ -111,7 +113,6 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
   }
 
-  // These are public to our internal implementation but not exposed in the Collection API
   get otherMeta(): EntityMetadata<U> {
     return this.#field.otherMetadata();
   }

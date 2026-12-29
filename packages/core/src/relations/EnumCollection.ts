@@ -80,7 +80,7 @@ export class EnumCollectionImpl<T extends Entity, E>
   #get: E[] | undefined;
   // Matches CacheManager's version when we cached `#get` (-1 before the first sync).
   #cacheVersion = -1;
-  #loadPromise: any;
+  #loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
   /** Holds a pending `set()` when called on an unloaded collection, resolved at load. */
   #pendingSet: E[] | undefined;
@@ -91,9 +91,9 @@ export class EnumCollectionImpl<T extends Entity, E>
     this.#loaded = getInstanceData(entity).isOrWasNew;
   }
 
-  async load(opts: { forceReload?: boolean } = {}): Promise<ReadonlyArray<E>> {
+  async load(opts?: { forceReload?: boolean }): Promise<readonly E[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.#loaded || (opts.forceReload && !this.entity.isNewEntity)) {
+    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
       if (this.isPreloaded) {
         this.preload();
       } else {
@@ -185,6 +185,8 @@ export class EnumCollectionImpl<T extends Entity, E>
     return `EnumCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, enum: ${this.#field.enumDetailType.name})`;
   }
 
+  // Internal API
+
   get isPreloaded(): boolean {
     return isPreloaded(this);
   }
@@ -232,6 +234,8 @@ export class EnumCollectionImpl<T extends Entity, E>
     return this.#field.fieldName;
   }
 
+  // `JoinRows` and the batch loaders use the `ManyToManyLike` interface.
+  // `otherMeta` and `otherFieldName` return `undefined` because the join points to an enum table.
   get otherFieldName(): undefined {
     return undefined;
   }
@@ -248,8 +252,6 @@ export class EnumCollectionImpl<T extends Entity, E>
     return this.#field.enumDetailType;
   }
 
-  // The `ManyToManyLike` surface, so JoinRows/batch loaders can use us directly. There is no
-  // `otherMeta`/`otherFieldName` because the "other" side is an enum table, not an entity.
   get joinTableName(): string {
     return this.#field.joinTableName;
   }

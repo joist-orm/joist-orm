@@ -1,5 +1,5 @@
-import { Critic, newCritic } from "src/entities";
-import { insertCritic, insertTag, select } from "src/entities/inserts";
+import { Author, Critic, newCritic } from "src/entities";
+import { insertAuthor, insertCritic, insertTag, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("AsyncReactiveReference", () => {
@@ -156,5 +156,25 @@ describe("AsyncReactiveReference", () => {
     expect((c.nameTag as any).isLoadedForRecalc).toBe(false);
     await c.nameTag.load();
     expect(c.nameTag.get).toMatchEntity({ name: "c3" });
+  });
+
+  it("keeps a recalculated reference fresh across unrelated loads and writes", async () => {
+    // Given a critic whose nameTag has recalculated for their new name
+    await insertAuthor({ first_name: "a1" });
+    await insertTag({ name: "c1" });
+    await insertCritic({ name: "c1", name_tag_id: 1 });
+    const em = newEntityManager();
+    const c = await em.load(Critic, "c:1");
+    c.name = "c2";
+    await c.nameTag.load();
+    expect(c.transientFields.nameTagCalcInvoked).toBe(1);
+    // When an unrelated author loads and changes their name
+    const a = await em.load(Author, "a:1");
+    a.firstName = "a2";
+    // Then the critic's nameTag stays loaded and fresh without rerunning findOrCreate
+    expect(c.nameTag.isLoaded).toBe(true);
+    expect((c.nameTag as any).isLoadedForRecalc).toBe(true);
+    expect(await c.nameTag.load()).toMatchEntity({ name: "c2" });
+    expect(c.transientFields.nameTagCalcInvoked).toBe(1);
   });
 });

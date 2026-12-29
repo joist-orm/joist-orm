@@ -14,9 +14,9 @@ Derived Properties **are not stored in the database**, but are calculated on-the
 
 ## Application-cached Async Methods
 
-`hasReactiveAsyncMethod` is a flavor of `hasAsyncMethod` that takes a reactive hint instead of a load hint, and allows applications to pass an `onInvalidate` callback that is called whenever these upstream dependencies change.
+`hasReactiveAsyncMethod` is a flavor of `hasAsyncMethod` that takes a reactive hint instead of a load hint, and allows applications to pass an `onInvalidate` callback. Joist invokes `onInvalidate` lazily on the next read or call after an upstream dependency changes, rather than mid-mutation.
 
-This allows the method's implementation to cache expensive operations, typically on the entity's `transientFields`, and know when to reset the cache because an in-progress mutation has changed the data.
+This allows the method's implementation to cache expensive operations, typically on the entity's `transientFields`, and reset that cache before recomputing when an in-progress mutation has changed the data.
 
 For example, suppose an author has an expensive book-search method that ranks book titles for a query using each book's title and tags. Caching is particularly useful if `rankedBookTitles` is called many times in a loop by other business logic. The application caches the ranked titles by query:
 
@@ -42,9 +42,9 @@ class Author extends AuthorCodegen {
 }
 ```
 
-Here, `rankBookTitles` is the application's ranking function. Adding or removing a book, editing a title, changing a book's tags, or renaming a tag (i.e. changing any data in the reactive hint) clears the cached results.
+Here, `rankBookTitles` is the application's ranking function. Adding or removing a book, editing a title, changing a book's tags, or renaming a tag (i.e. changing any data in the reactive hint) marks the method stale so the next `call` or `load` runs `onInvalidate` and clears the cached results before recomputing.
 
-`hasReactiveField` accepts the same optional third argument for application-owned intermediate caches:
+`hasReactiveField` accepts the same optional third argument for application-owned intermediate caches, and likewise runs `onInvalidate` lazily on the next read or recalculation after a watched dependency changes:
 
 ```ts
 readonly searchIndex = hasReactiveField(

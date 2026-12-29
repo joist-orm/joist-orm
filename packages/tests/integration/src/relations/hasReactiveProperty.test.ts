@@ -379,27 +379,4 @@ describe("hasReactiveProperty", () => {
     // Then the ids include the book's new id
     expect(author.idsOfBooks.get).toEqual([book.id]);
   });
-
-  it("updates a higher-id reactive property before a lower-id onInvalidate callback runs", () => {
-    // Given an author and a tag sharing a book (Author.numberOfBooks has a lower target id than Tag.numberOfBooks)
-    const em = newEntityManager();
-    const author = newAuthor(em);
-    const tag = newTag(em, { name: "t1" });
-    const book = newBook(em, { author, tags: [tag] });
-    // And we already read both the author's and tag's book counts
-    expect(author.numberOfBooks.get).toBe(1);
-    expect(tag.numberOfBooks.get).toBe(1);
-    // And the author's onInvalidate callback reads the tag's book count
-    const readTagBooks = jest.spyOn(tag.books, "get", "get");
-    let countInCallback: number | undefined;
-    author.transientFields.onNumberOfBooksInvalidate = () => {
-      countInCallback = tag.numberOfBooks.get;
-    };
-    // When we delete the book
-    em.delete(book);
-    // Then onInvalidate sees the updated count of 0 and leaves it cached for the next read
-    expect(countInCallback).toBe(0);
-    expect(tag.numberOfBooks.get).toBe(0);
-    expect(readTagBooks).toHaveBeenCalledTimes(1);
-  });
 });

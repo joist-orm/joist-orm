@@ -108,7 +108,7 @@ export class AsyncReactiveReferenceImpl<
     this.#fn = fn;
   }
 
-  override resetCache(): void {
+  protected override resetCache(): void {
     super.resetCache();
     this.#isRecalced = false;
   }
@@ -136,9 +136,10 @@ export class AsyncReactiveReferenceImpl<
         const entity = value as U | N;
         this.setImpl(entity);
         this.markLoaded(entity);
+        // Sync after `markLoaded` because `setImpl` and `onAnyLoad` can advance our target version.
+        // Otherwise the next check sees a version mismatch and clears `#isRecalced`, forcing `fn` to rerun.
+        this.maybeResetCache();
         this.#isRecalced = true;
-        // Register after `markLoaded` (whose `onAnyLoad` can detach targets) so future mutations clear `#isRecalced`.
-        getEmInternalApi(this.entity.em).cacheManager.register(this);
         return entity;
       })
       .finally(() => {
@@ -161,6 +162,7 @@ export class AsyncReactiveReferenceImpl<
    * false positives, i.e. renaming one critic marks every critic's `nameTag` as maybe-dirty.
    */
   protected override get needsAsyncRecalc(): boolean {
+    this.maybeResetCache();
     if (this.#isRecalced) return false;
     const { isValidating, rm } = getEmInternalApi(this.entity.em);
     // Validation rules can't mutate entities, so don't let them create any
@@ -175,7 +177,8 @@ export class AsyncReactiveReferenceImpl<
    * references cannot recalculate synchronously.
    */
   protected override get isPendingRecalc(): boolean {
-    return !this.#isRecalced && super.isPendingRecalc;
+    const cacheManager = this.maybeResetCache();
+    return !this.#isRecalced && cacheManager.isPendingRecalc(this.targetId);
   }
 
   /** We can't rerun our async `fn` from a synchronous `.get`, so tell the base class to only serve our stored value. */

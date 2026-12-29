@@ -2531,87 +2531,99 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     this.#dataloaders = {};
     this.#batchLoaders = {};
     this.#preloadedRelations = new Map();
-    const deepLoad = param && "deepLoad" in param && param.deepLoad;
-    let todo: EntityW[] =
-      param === undefined
-        ? [...this.#identityMap.entities]
-        : Array.isArray(param)
-          ? [...param]
-          : isEntity(param)
-            ? [param]
-            : [...this.#identityMap.entities];
-    const done = new Set<EntityW>();
-    while (todo.length > 0) {
-      const copy = todo;
-      copy.forEach((e) => done.add(e));
-      todo = [];
+    try {
+      const deepLoad = param && "deepLoad" in param && param.deepLoad;
+      let todo: EntityW[] =
+        param === undefined
+          ? [...this.#identityMap.entities]
+          : Array.isArray(param)
+            ? [...param]
+            : isEntity(param)
+              ? [param]
+              : [...this.#identityMap.entities];
+      const done = new Set<EntityW>();
+      while (todo.length > 0) {
+        const copy = todo;
+        copy.forEach((e) => done.add(e));
+        todo = [];
 
-      // For any non-deleted entity with an id, get its latest data + relations from the database
-      const entitiesToRefresh = copy.filter((e) => getDbId(e) !== undefined && !e.isDeletedEntity);
-      const hasPreloader = this.__api.preloader !== undefined;
-      await Promise.all(
-        entitiesToRefresh.map((entity) => {
-          const dbId = getDbId(entity)!;
-          const loader = loadBatchLoader(this, getMetadata(entity), true);
-          // Pass loaded/all relation names as a hint only when the preloader can inject JOINs
-          const load = hasPreloader
-            ? loader.load({
-                dbIds: [dbId],
-                hint: getRelationEntries(entity)
-                  .filter(([_, r]) => deepLoad || r.isLoaded)
-                  .map(([k]) => k),
-              })
-            : loader.load(dbId);
-          return load.catch(function refresh(err) {
-            throw appendStack(err, new Error());
-          });
-        }),
-      );
-
-      // Then refresh any loaded relations (the loadBatchLoader only hydrates the entity
-      // data, it doesn't get each relation into a loaded state.)
-      const [custom, builtin] = partition(
-        entitiesToRefresh
-          .filter((e) => !isDeleted(e))
-          .flatMap((entity) => getRelations(entity).filter((r) => deepLoad || r.isLoaded)),
-        isCustomRelation,
-      );
-      // Call `.load` on builtin relations first, because if we hit an already-loaded custom relation
-      // first, it will call `.get` internally, and might access built-in relations that we've not had a
-      // chance to `.load()` yet.
-      await Promise.all(
-        builtin.map((r) => {
-          // If the relation is already loaded, we need to go through .load({ forceReload }), otherwise
-          // use preload to avoid the promise.
-          if (r.isPreloaded && !r.isLoaded) {
-            r.preload();
-            return undefined;
-          } else {
-            return r.load({ forceReload: true });
-          }
-        }),
-      );
-      await Promise.all(custom.map((r) => r.load({ forceReload: true })));
-
-      // If deep loading, get all entity/entities in the relation and push them on the list
-      if (deepLoad) {
-        todo.push(
-          // We skip recursing into CustomCollections and CustomReferences and PersistedAsyncReferencesImpl for two reasons:
-          // 1. It can be tricky to ensure `{ forceReload: true }` is passed all the way through their custom load
-          // implementations, and so it's easy to have `.get` accidentally come across a not-yet-loaded collection, and
-          // 2. Any custom load functions should use the underlying o2m/m2o/etc relations anyway, so if we crawl/refresh
-          // those, then when the user calls `.get` on custom collections/references, they should be talking to always-loaded
-          // relations, w/o us having to tackle the tricky bookkeeping problem passing `forceReload` all through their
-          // custom load function + any other collections they call.
-          ...builtin
-            .filter((r) => "get" in r)
-            .map((r) => (r as any).get)
-            .flatMap((value) => (Array.isArray(value) ? value : [value]))
-            .filter((value) => isEntity(value) && !done.has(value as Entity)),
+        // `em.populate` can load an m2o target without instantiating the m2o reference object.
+        // Call `getRelationEntries` *before* refreshing each entity's row from the database so it
+        // forcefully instantiates uncreated m2os and checks `isLoaded` against the pre-refresh FKs.
+        // Otherwise, if `em.populate(b1, "author")` loaded `a1` without creating `b1.author` and
+        // another process updated `author_id` to an unloaded `a2`, refreshing `b1`'s row first would
+        // make `b1.author.isLoaded` return false and skip loading `a2`.
+        const entitiesToRefresh = copy
+          .filter((e) => getDbId(e) !== undefined && !e.isDeletedEntity)
+          .map((entity) => ({
+            entity,
+            relations: getRelationEntries(entity).filter((entry) => deepLoad || entry[1].isLoaded),
+          }));
+        const hasPreloader = this.__api.preloader !== undefined;
+        await Promise.all(
+          entitiesToRefresh.map((entry) => {
+            const { entity, relations } = entry;
+            const dbId = getDbId(entity)!;
+            const loader = loadBatchLoader(this, getMetadata(entity), true);
+            // Pass loaded/all relation names as a hint only when the preloader can inject JOINs
+            const load = hasPreloader
+              ? loader.load({ dbIds: [dbId], hint: relations.map((rel) => rel[0]) })
+              : loader.load(dbId);
+            return load.catch(function refresh(err) {
+              throw appendStack(err, new Error());
+            });
+          }),
         );
+
+        // Then refresh any loaded relations (the loadBatchLoader only hydrates the entity
+        // data, it doesn't get each relation into a loaded state.)
+        const [custom, builtin] = partition(
+          entitiesToRefresh
+            .filter((entry) => !isDeleted(entry.entity))
+            .flatMap((entry) => entry.relations.map((rel) => rel[1])),
+          isCustomRelation,
+        );
+        // Call `.load` on builtin relations first, because if we hit an already-loaded custom relation
+        // first, it will call `.get` internally, and might access built-in relations that we've not had a
+        // chance to `.load()` yet.
+        await Promise.all(
+          builtin.map((r) => {
+            // If the relation is already loaded, we need to go through .load({ forceReload }), otherwise
+            // use preload to avoid the promise.
+            if (r.isPreloaded && !r.isLoaded) {
+              r.preload();
+              return undefined;
+            } else {
+              return r.load({ forceReload: true });
+            }
+          }),
+        );
+        await Promise.all(custom.map((r) => r.load({ forceReload: true })));
+
+        // If deep loading, get all entity/entities in the relation and push them on the list
+        if (deepLoad) {
+          todo.push(
+            // We skip recursing into CustomCollections and CustomReferences and PersistedAsyncReferencesImpl for two reasons:
+            // 1. It can be tricky to ensure `{ forceReload: true }` is passed all the way through their custom load
+            // implementations, and so it's easy to have `.get` accidentally come across a not-yet-loaded collection, and
+            // 2. Any custom load functions should use the underlying o2m/m2o/etc relations anyway, so if we crawl/refresh
+            // those, then when the user calls `.get` on custom collections/references, they should be talking to always-loaded
+            // relations, w/o us having to tackle the tricky bookkeeping problem passing `forceReload` all through their
+            // custom load function + any other collections they call.
+            ...builtin
+              .filter((r) => "get" in r)
+              .map((r) => (r as any).get)
+              .flatMap((value) => (Array.isArray(value) ? value : [value]))
+              .filter((value) => isEntity(value) && !done.has(value as Entity)),
+          );
+        }
       }
+    } finally {
+      this.#isRefreshing = false;
+      // `takePreloadedRelation` leaves entries cached during `em.refresh`. Clear the map here so they cannot
+      // leak or serve stale rows to later loads.
+      this.#preloadedRelations = new Map();
     }
-    this.#isRefreshing = false;
   }
 
   public get numberOfEntities(): number {

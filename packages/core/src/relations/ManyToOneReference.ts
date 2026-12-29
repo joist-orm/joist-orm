@@ -160,7 +160,9 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
 
   /** Copies the loaded state using the destination EntityManager's instance of the target. */
   import(source: ManyToOneReferenceImpl<T, U, N>, findEntity: (e: U) => U): void {
-    const value = source.#value;
+    // Check `source.isLoaded` before reading `source.#value`.
+    // `source.#value` starts as `unloaded` until `source.isLoaded` resolves it from the identity map.
+    const value = source.isLoaded ? source.#value : unloaded;
     this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 

@@ -380,12 +380,11 @@ export class ReactiveReferenceImpl<
   }
 
   maybeCascadeDelete(): void {
-    if (this._isCascadeDelete) {
-      const current = this._current(true);
-      if (isEntity(current)) {
-        this.entity.em.delete(current as U);
-      }
-    }
+    if (!this._isCascadeDelete) return;
+    // Cascade only to a target already in memory; `em.flush` loads unloaded ones
+    // (see `AbstractRelationImpl.maybeCascadeDelete`).
+    const other = this._findStoredInMemory();
+    if (other !== unloaded && other !== undefined) this.entity.em.delete(other);
   }
 
   async cleanupOnEntityDeleted(): Promise<void> {

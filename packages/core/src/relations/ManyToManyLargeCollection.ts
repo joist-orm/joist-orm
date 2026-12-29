@@ -36,10 +36,14 @@ export function hasLargeManyToMany<T extends Entity, U extends Entity>(
 }
 
 export class ManyToManyLargeCollection<T extends Entity, U extends Entity> implements LargeCollection<T, U> {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+
   // Even though a large collection can never be loaded, we do track local
   // mutations so that `find` can be accurate.
   private locallyAdded: U[] = [];
   private locallyRemoved: U[] = [];
+  isLoaded = false;
 
   constructor(
     public joinTableName: string,
@@ -133,18 +137,13 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity> imple
     return false;
   }
 
-  public get meta(): EntityMetadata {
-    return getMetadataForField(getMetadata(this.entity), this.fieldName);
-  }
-
   public toString(): string {
     return `ManyToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  isLoaded = false;
-
-  declare [RelationT]: T;
-  declare [RelationU]: U;
+  public get meta(): EntityMetadata {
+    return getMetadataForField(getMetadata(this.entity), this.fieldName);
+  }
 }
 
 /** Intercepts explicit join edits and lookups, but not inverse percolation. */

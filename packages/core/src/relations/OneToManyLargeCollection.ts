@@ -20,12 +20,16 @@ export function hasLargeMany<T extends Entity, U extends Entity>(): LargeCollect
 }
 
 export class OneToManyLargeCollection<T extends Entity, U extends Entity> implements LargeCollection<T, U> {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+
   readonly #entity: T;
   readonly #field: LargeOneToManyField;
   // Even though a large collection can never be loaded, we do track local
   // mutations so that `find` can be accurate.
   #locallyAdded: U[] = [];
   #locallyRemoved: U[] = [];
+  isLoaded = false;
 
   constructor(entity: T, field: LargeOneToManyField) {
     this.#entity = entity;
@@ -91,13 +95,8 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
     return this.#entity;
   }
 
-  get meta(): EntityMetadata {
-    return getMetadataForField(getMetadata(this.entity), this.fieldName);
-  }
-
-  // These are public to our internal implementation but not exposed in the Collection API
-  get otherMeta(): EntityMetadata<U> {
-    return this.#field.otherMetadata();
+  toString(): string {
+    return `OneToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
   get fieldName(): keyof T & string {
@@ -108,23 +107,23 @@ export class OneToManyLargeCollection<T extends Entity, U extends Entity> implem
     return this.#field.otherFieldName as keyof U & string;
   }
 
-  get otherColumnName(): string {
-    return this.#field.otherColumnName;
+  get meta(): EntityMetadata {
+    return getMetadataForField(getMetadata(this.entity), this.fieldName);
   }
 
-  toString(): string {
-    return `OneToManyLargeCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
+  // These are public to our internal implementation but not exposed in the Collection API
+  get otherMeta(): EntityMetadata<U> {
+    return this.#field.otherMetadata();
+  }
+
+  get otherColumnName(): string {
+    return this.#field.otherColumnName;
   }
 
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
   private _getOtherRelation(other: U): ManyToOneReferenceImpl<U, T, any> {
     return (other as U)[this.otherFieldName] as any;
   }
-
-  isLoaded = false;
-
-  declare [RelationT]: T;
-  declare [RelationU]: U;
 }
 
 /** Applies visibility to member lookups without loading the collection. */

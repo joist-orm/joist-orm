@@ -26,6 +26,7 @@ import {
   type ReactiveHint,
   convertToLoadHint,
 } from "src/reactivity/reactiveHints.ts";
+import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { failIfNewEntity, failNoId } from "src/relations/ManyToOneReference.ts";
@@ -123,7 +124,7 @@ export class ReactiveReferenceImpl<
   N extends never | undefined,
 >
   extends AbstractRelationImpl<T, U>
-  implements ReactiveReference<T, U, N>, ReactiveCacheable
+  implements ReactiveReference<T, U, N>, ReactiveCacheable, Recalcable
 {
   readonly #field: ManyToOneField;
   #loaded: U | N | typeof notLoaded = notLoaded;
@@ -189,9 +190,22 @@ export class ReactiveReferenceImpl<
   }
 
   /**
+   * Recalculates and stores the latest entity synchronously when `loadHint` is in memory,
+   * or delegates to `recalc()` to populate `loadHint` asynchronously.
+   */
+  recalcSyncOrAsync(): Promise<U | N> | undefined {
+    ensureNotDeleted(this.entity, "pending");
+    if (this._isHintLoaded()) {
+      if (this.#cacheState !== "calculated") this._doGet(false, true);
+      return undefined;
+    }
+    return this.recalc();
+  }
+
+  /**
    * Loads our full load hint, and recalculates and stores the latest entity.
    *
-   * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
+   * `em.recalc` calls this with `forceReload`, and `load()` calls it when our target may be stale.
    */
   async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
@@ -569,6 +583,11 @@ class PluginReactiveReference<
     checkBeforeGetField(this.entity, this.fieldName);
     const target = await runInTrustedContext(() => super.load(opts));
     return this._check(target);
+  }
+
+  override recalcSyncOrAsync(): Promise<U | N> | undefined {
+    checkBeforeGetField(this.entity, this.fieldName);
+    return super.recalcSyncOrAsync();
   }
 
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {

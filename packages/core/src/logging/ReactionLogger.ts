@@ -3,8 +3,7 @@ import { type Reactable, type ReactiveRule } from "src/config.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager } from "src/EntityManager.ts";
 import type { Todo } from "src/flush/Todo.ts";
-import type { ReactiveAction } from "src/reactivity/ReactionsManager.ts";
-import { groupBy } from "src/utils.ts";
+import type { ReactiveActionGroup } from "src/reactivity/ReactionsManager.ts";
 
 const { gray, green, yellow, white } = ansis;
 
@@ -87,20 +86,32 @@ export class ReactionLogger {
     }
   }
 
-  /** After finding the RFs/RQFs/Reactions to recalc, we call their `.load` promise to update. */
-  logLoadingStart(em: EntityManager, actions: ReactiveAction[]): void {
-    this.#log(" ", gray("Loading"), String(actions.length), gray("actions..."), this.#entityCount(em));
-    const ordered = [...actions].sort((a, b) => a.r.path.length - b.r.path.length);
-    [...groupBy(ordered, (a) => `${a.entity.constructor.name},${a.r.name}`).values()].forEach((actions) => {
-      const { r, entity } = actions[0];
+  /** After finding the RFs/RQFs/Reactions to recalc, we call their `.recalcSyncOrAsync` to update. */
+  logLoadingStart(em: EntityManager, groups: readonly ReactiveActionGroup[]): void {
+    let count = 0;
+    for (const { entities } of groups) count += entities.length;
+    this.#log(" ", gray("Loading"), String(count), gray("actions..."), this.#entityCount(em));
+    const ordered = [...groups].sort((a, b) => a.r.path.length - b.r.path.length);
+    // One group can mix subtypes (i.e. SmallPublisher and LargePublisher); split by concrete class name for logging.
+    const byClassAndName = new Map<string, { className: string; r: Reactable; entities: Entity[] }>();
+    for (const { r, entities } of ordered) {
+      for (const entity of entities) {
+        const className = entity.constructor.name;
+        const key = `${className},${r.name}`;
+        let entry = byClassAndName.get(key);
+        if (!entry) byClassAndName.set(key, (entry = { className, r, entities: [] }));
+        entry.entities.push(entity);
+      }
+    }
+    for (const { className, r, entities } of byClassAndName.values()) {
       this.#log(
         "   ",
-        green.bold(entity.constructor.name) + green(".") + yellow(r.name),
+        green.bold(className) + green(".") + yellow(r.name),
         gray("-> ["),
-        String(actions.map((a) => a.entity.toTaggedString()).join(" ")),
+        entities.map((e) => e.toTaggedString()).join(" "),
         gray("]"),
       );
-    });
+    }
   }
 
   /** We've completed loading/evaling the reactions. */
@@ -142,7 +153,7 @@ class NoopReactionLogger extends ReactionLogger {
 
   logWalks(walks: readonly (ReactionWalk | undefined)[], action: "recalc" | "validate"): void {}
 
-  logLoadingStart(em: EntityManager, actions: ReactiveAction[]): void {}
+  logLoadingStart(em: EntityManager, groups: readonly ReactiveActionGroup[]): void {}
 
   logLoadingEnd(em: EntityManager, millis: number): void {}
 }

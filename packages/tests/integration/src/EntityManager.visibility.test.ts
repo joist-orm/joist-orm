@@ -748,6 +748,47 @@ describe("EntityManager.visibility", () => {
     // Then changes.author.originalEntity still enforces the visibility check
     await expect(book.changes.author.originalEntity).rejects.toThrow(NotFoundError);
   });
+
+  it("rechecks field access during flush even when a reactive field already cached its value", async () => {
+    // Given an author under a plugin that initially allows reading nickNamesUpper
+    await insertAuthor({ first_name: "a1", nick_names: ["n1"] });
+    let allowNickNamesUpper = true;
+    class StrictReactiveFieldPlugin extends VisibilityPlugin {
+      beforeGetField(_entity: Entity, field: string): void {
+        if (field === "nickNamesUpper" && !allowNickNamesUpper) {
+          throw new Error("Cannot read nickNamesUpper");
+        }
+      }
+    }
+    const em = newEntityManager();
+    const plugin = new StrictReactiveFieldPlugin();
+    em.addPlugin(plugin);
+    const author = await em.load(Author, "a:1");
+    // And we update nickNames and read nickNamesUpper.get so the field caches its calculated value
+    author.nickNames = ["n2"];
+    expect(author.nickNamesUpper.get).toEqual(["N2"]);
+    // When the plugin revokes nickNamesUpper access and we flush
+    allowNickNamesUpper = false;
+    plugin.invalidatePermissions();
+    // Then flush still checks the plugin hook instead of reusing the cached value
+    await expect(em.flush()).rejects.toThrow("Cannot read nickNamesUpper");
+  });
+
+  it("recalculates a loaded reactive field during flush while blocking reads of its source", async () => {
+    // Given an author under a plugin that denies untrusted reads of nickNames
+    await insertAuthor({ first_name: "a1", nick_names: ["n1"] });
+    const em = newEntityManager();
+    em.addPlugin(new FieldVisibilityPlugin("nickNames"));
+    const author = await em.load(Author, "a:1");
+    // When trusted code updates nickNames and we flush
+    runInTrustedContext(() => {
+      author.nickNames = ["n2"];
+    });
+    await em.flush();
+    // Then flush recalculates nickNamesUpper in trusted context and the plugin denies untrusted reads of nickNames
+    expect(author.nickNamesUpper.get).toEqual(["N2"]);
+    expect(() => author.nickNames).toThrow("Cannot read nickNames");
+  });
 });
 
 /** Models a plugin-maintained synchronous decision and later policy changes. */

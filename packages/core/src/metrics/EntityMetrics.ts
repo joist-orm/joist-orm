@@ -1,3 +1,5 @@
+import { isPromiseLike } from "src/utils.ts";
+
 /** Request totals for a named calculation, validation rule, or reaction. */
 export interface EvaluationStats {
   readonly name: string;
@@ -96,15 +98,5 @@ function finishAsync<V>(totals: EvaluationTotals, started: number, value: Promis
       totals.totalMillis += performance.now() - started;
       throw error;
     },
-  );
-}
-
-/** Recognizes asynchronous callbacks without changing synchronous return values. */
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    "then" in value &&
-    typeof value.then === "function"
   );
 }

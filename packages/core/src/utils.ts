@@ -22,6 +22,16 @@ export function maybePromiseThen<T, U>(promiseOrObj: MaybePromise<T>, callback: 
   return promiseOrObj instanceof Promise ? promiseOrObj.then(callback) : callback(promiseOrObj);
 }
 
+/** Returns whether `value` is a `Promise` or thenable that the caller can await. */
+export function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
 export function failIfAnyRejected<T>(results: PromiseSettledResult<T>[]): T[] {
   const rejects = results.filter((r) => r.status === "rejected");
   // For now just throw the 1st rejection; this should be pretty rare

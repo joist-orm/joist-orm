@@ -7,7 +7,7 @@ import { isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
-import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
+import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
@@ -88,7 +88,7 @@ export function hasReactiveField<T extends Entity, const H extends ReactiveHint<
 
 export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   extends AbstractPropertyImpl<T>
-  implements ReactiveField<T, V>, ReactiveCacheable
+  implements ReactiveField<T, V>, ReactiveCacheable, Recalcable
 {
   readonly #field: PrimitiveField;
   readonly #reactiveHint: H;
@@ -140,9 +140,26 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   /**
+   * Recalculates and stores the latest value synchronously when `loadHint` is in memory,
+   * or delegates to `recalc()` to populate `loadHint` asynchronously.
+   */
+  recalcSyncOrAsync(): Promise<V> | undefined {
+    // Keep factory-pinned values and reuse values already calculated in this EM so `em.flush()`
+    // doesn't populate `loadHint` or run `fn` twice. Still recalculate when `#cacheState` is `"stored"`.
+    if (this.#cacheState === "factory-value" || this.#cacheState === "calculated") {
+      return undefined;
+    }
+    if (!this.isHintLoaded()) {
+      return this.recalc();
+    }
+    this.calculate();
+    return undefined;
+  }
+
+  /**
    * Loads our load hint, and calculates and stores the latest value.
    *
-   * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
+   * `em.recalc` calls this with `forceReload`, and `load()` calls it when our value may be stale.
    */
   async recalc(opts?: { forceReload?: boolean }): Promise<V> {
     // Keep factory-pinned values and reuse values already calculated in this EM so `.load()` and `em.flush()`
@@ -329,6 +346,12 @@ class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extend
   protected override calculate(): V {
     checkBeforeGetField(this.entity, this.fieldName);
     return runInTrustedContext(() => super.calculate());
+  }
+
+  override recalcSyncOrAsync(): Promise<V> | undefined {
+    // Check access here too: `calculate()` runs too late to guard cached returns or dependency inspection.
+    checkBeforeGetField(this.entity, this.fieldName);
+    return super.recalcSyncOrAsync();
   }
 
   override async recalc(opts?: { forceReload?: boolean }): Promise<V> {

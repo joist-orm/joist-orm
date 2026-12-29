@@ -113,6 +113,11 @@ export class AsyncReactiveReferenceImpl<
     this.#isRecalced = false;
   }
 
+  /** Reruns our async `fn` and stores its result. */
+  override recalcSyncOrAsync(): Promise<U | N> {
+    return this.recalc();
+  }
+
   /**
    * Populates our load hint, reruns our async `fn`, and stores its result.
    *

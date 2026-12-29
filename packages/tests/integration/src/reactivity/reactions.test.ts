@@ -1350,7 +1350,6 @@ describe("reactions", () => {
         expect(a2.transientFields.reactions.runOnce).toBe(1);
       },
     );
-
     it.withCtx(
       "recalculates a reactive field when a reaction changes and reverts a new entity's field",
       async ({ em }) => {
@@ -1370,6 +1369,67 @@ describe("reactions", () => {
         // Then the author keeps undefined nicknames and recalculates nickNamesUpper to empty
         expect(a.nickNames).toBeUndefined();
         expect(a.nickNamesUpper.get).toEqual([]);
+      },
+    );
+
+    it.withCtx("throws an earlier async reaction's error before a later sync field's error", async ({ em }) => {
+      // Given an existing book in memory
+      await insertAuthor({ id: 1, first_name: "a1" });
+      await insertBook({ id: 1, title: "b1", author_id: 1 });
+      const book = await em.load(Book, "b:1");
+      // And a new parent group queues an async reaction before a new review queues a sync reactive field
+      const pg = newParentGroup(em);
+      pg.transientFields.onReaction = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        throw new Error("async reaction failed");
+      };
+      const review = newBookReview(em, { book });
+      review.transientFields.onIsTestCalc = () => {
+        throw new Error("sync rf failed");
+      };
+      // When we flush
+      // Then flush throws the async reaction's error even though the sync field threw first
+      await expect(em.flush()).rejects.toThrow("async reaction failed");
+    });
+
+    it.withCtx("throws an earlier sync field's error before a later async reaction's error", async ({ em }) => {
+      // Given an existing book in memory
+      await insertAuthor({ id: 1, first_name: "a1" });
+      await insertBook({ id: 1, title: "b1", author_id: 1 });
+      const book = await em.load(Book, "b:1");
+      // And a new review queues a sync reactive field before a new parent group queues an async reaction
+      const review = newBookReview(em, { book });
+      review.transientFields.onIsTestCalc = () => {
+        throw new Error("sync rf failed");
+      };
+      const pg = newParentGroup(em);
+      pg.transientFields.onReaction = async () => {
+        await Promise.resolve();
+        throw new Error("async reaction failed");
+      };
+      // When we flush
+      // Then flush throws the sync field's error
+      await expect(em.flush()).rejects.toThrow("sync rf failed");
+    });
+
+    it.withCtx(
+      "retries a sync reactive field after assigning ids and defers a deleted entity's TypeError",
+      async ({ em }) => {
+        // Given an author and book whose search dependencies are in memory
+        await insertAuthor({ id: 1, first_name: "a1" });
+        await insertBook({ id: 1, title: "b1", author_id: 1 });
+        const author = await em.load(Author, "a:1");
+        const book = await em.load(Book, "b:1", ["author", "reviews"]);
+        // And we delete the author and edit the book so book.search hits a sync TypeError during flush
+        em.delete(author);
+        book.title = "b1-updated";
+        // And we create a new author whose search field throws a sync NoIdError until flush assigns ids
+        const a2 = newAuthor(em, { firstName: "a2" });
+        // When we flush
+        await em.flush();
+        // Then Joist deletes the book via cascade without failing on the TypeError and retries a2.search
+        expect(book.isDeletedEntity).toBe(true);
+        expect(a2.search.get).toBe("a:2 a2");
       },
     );
   });

@@ -9,8 +9,14 @@ import {
   getMetadata,
 } from "src/EntityMetadata.ts";
 import { NoIdError } from "src/index.ts";
-import { type ReactionLogger, globalLogger, noopReactionLogger } from "src/logging/ReactionLogger.ts";
+import {
+  type ReactionLogger,
+  type ReactionWalk,
+  globalLogger,
+  noopReactionLogger,
+} from "src/logging/ReactionLogger.ts";
 import { followReverseHint } from "src/reactivity/reactiveHints.ts";
+import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { TransitionGuardErrors, type ValidationError, ValidationErrors } from "src/rules.ts";
 import {
   type TransitionCallback,
@@ -20,9 +26,8 @@ import {
   matchesTransition,
 } from "src/transitions.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { failIfAnyRejected } from "src/utils.ts";
+import { failIfAnyRejected, isPromiseLike } from "src/utils.ts";
 
-export type ReactiveAction = { r: Reactable; entity: Entity };
 /**
  * Manages the reactivity of tracking which source fields have changed and finding/recalculating
  * their downstream derived fields.
@@ -72,7 +77,7 @@ export class ReactionsManager {
   /** Only matching callbacks are retained until SQL and final validation finish. */
   #pendingCommitTransitions: PendingCommitCallback[] = [];
   /** Failed actions to retry post-hooks, deduped by target field name -> entity (rare error path). */
-  #actionsPendingTypeErrors: Map<string, Map<Entity, ReactiveAction>> = new Map();
+  #actionsPendingTypeErrors: Map<string, Map<Entity, Reactable>> = new Map();
   /**
    * A map of entity tagName -> fields that have been marked as dirty.
    *
@@ -307,81 +312,68 @@ export class ReactionsManager {
         if (sources) snapshot.push({ r, sources });
       }
 
-      // Dedupe actions by (target field name, entity); see the `processedActions` docs for why
-      // we key on `r.name` instead of `r` or the old per-action key strings
-      const seen: Map<string, Set<Entity>> = new Map();
-      const actions: ReactiveAction[] = [];
       const isLogging = this.logger !== noopReactionLogger;
+      const groups = await this.#resolveGroups(snapshot, isLogging);
 
-      const walks = await Promise.all(
-        snapshot.map(async (item) => {
-          const { r, sources } = item;
-          // Walk back from the source to any downstream entities
-          const entities: Iterable<Entity> =
-            r.path.length === 0 ? sources : await followReverseHint(r.name, sources, r.path);
-          let seenEntities = seen.get(r.name);
-          if (!seenEntities) seen.set(r.name, (seenEntities = new Set()));
-          const processed = r.runOnce ? this.#processedActions.get(r.name) : undefined;
-          const entitiesToLog: Entity[] | undefined = isLogging ? [] : undefined;
-          for (const entity of entities) {
-            if (entity.isDeletedEntity || !(entity instanceof r.cstr)) continue;
-            if (entitiesToLog) entitiesToLog.push(entity);
-            // We could arrive at the same reactable from multiple paths (eg, 2 dependent fields changed), so we need to
-            // dedupe based on the entity and reactable to only run each action once for any given entity per loop
-            if (seenEntities.has(entity)) continue;
-            // If this reactable has already run and shouldn't run again, then skip it
-            if (processed && processed.has(entity)) continue;
-            seenEntities.add(entity);
-            actions.push({ r, entity });
-          }
-          return isLogging ? { r, todo: [...sources], entities: entitiesToLog! } : undefined;
-        }),
-      );
-      if (isLogging) this.logger.logWalks(walks, "recalc");
-      this.logger.logLoadingStart(this.#em, actions);
-      // Use allSettled so that we can watch for derived values that want to use an entity's id
-      // i.e. they can fail, but we'll queue them from later.
+      // Collect rejections without aborting the pass so actions that need an assigned id or hit a
+      // transient TypeError can retry later in the flush.
       const startTime = this.logger.now();
-      const results = await runInTrustedContext(() => Promise.allSettled(actions.map((a) => this.#doAction(a))));
+      let rejections: ActionRejection[] | undefined;
+      if (groups.length > 0) {
+        const dispatcher = new ActionDispatcher(this.#em.ctx);
+        runInTrustedContext(() => {
+          for (const { r, entities } of groups) {
+            for (const entity of entities) dispatcher.invoke(r, entity);
+          }
+        });
+        rejections = await dispatcher.finish();
+      }
       const endTime = this.logger.now();
       this.logger.logLoadingEnd(this.#em, endTime - startTime);
 
-      // This loop's actions are already unique by (name, entity), so a plain array dedupes fine
-      const actionsPendingAssignedIds: ReactiveAction[] = [];
+      // This loop's actions are already unique by (name, entity), and `groups` ran each `r` contiguously
+      let groupsPendingAssignedIds: Map<Reactable, ReactiveActionGroup> | undefined;
       const failures: any[] = [];
-      results.forEach((result, i) => {
-        if (result.status === "rejected") {
+      if (rejections !== undefined) {
+        for (const { r, entity, reason } of rejections) {
           // Let `author.id` and `book.author.get.firstName` errors run again after flush/hooks fills them in
-          if (result.reason instanceof NoIdError) {
-            actionsPendingAssignedIds.push(actions[i]);
-          } else if (result.reason instanceof TypeError) {
-            this.#addPendingTypeError(actions[i]);
+          if (reason instanceof NoIdError) {
+            let group = (groupsPendingAssignedIds ??= new Map()).get(r);
+            if (!group) groupsPendingAssignedIds.set(r, (group = { r, entities: [] }));
+            group.entities.push(entity);
+          } else if (reason instanceof TypeError) {
+            this.#addPendingTypeError(r, entity);
           } else {
-            failures.push(result.reason);
+            failures.push(reason);
           }
         }
-      });
+      }
 
       // If we have any actions that need to be re-run because they failed due to a missing id, then we assign ids and
       // re-run them.
-      if (actionsPendingAssignedIds.length > 0) {
+      if (groupsPendingAssignedIds !== undefined) {
+        const retryGroups = [...groupsPendingAssignedIds.values()];
         await this.#em.assignNewIds();
-        this.logger.logLoadingStart(this.#em, actionsPendingAssignedIds);
+        if (isLogging) this.logger.logLoadingStart(this.#em, retryGroups);
         const startTime = this.logger.now();
-        const results = await runInTrustedContext(() =>
-          Promise.allSettled(actionsPendingAssignedIds.map((a) => this.#doAction(a))),
-        );
-        const endTime = this.logger.now();
-        this.logger.logLoadingEnd(this.#em, endTime - startTime);
-        results.forEach((result, i) => {
-          if (result.status === "rejected") {
-            if (result.reason instanceof TypeError) {
-              this.#addPendingTypeError(actionsPendingAssignedIds[i]);
-            } else {
-              failures.push(result.reason);
-            }
+        const retry = new ActionDispatcher(this.#em.ctx);
+        runInTrustedContext(() => {
+          for (const { r, entities } of retryGroups) {
+            for (const entity of entities) retry.invoke(r, entity);
           }
         });
+        const retryRejections = await retry.finish();
+        const endTime = this.logger.now();
+        this.logger.logLoadingEnd(this.#em, endTime - startTime);
+        if (retryRejections !== undefined) {
+          for (const { r, entity, reason } of retryRejections) {
+            if (reason instanceof TypeError) {
+              this.#addPendingTypeError(r, entity);
+            } else {
+              failures.push(reason);
+            }
+          }
+        }
       }
 
       if (failures.length > 0) throw failures[0];
@@ -389,12 +381,11 @@ export class ReactionsManager {
         await runInTrustedContext(() => this.#processPendingTransitions(validateOnly));
       }
       // Record any successful actions that should only run once so we don't run them again
-      for (const action of actions) {
-        if (action.r.runOnce) {
-          let set = this.#processedActions.get(action.r.name);
-          if (!set) this.#processedActions.set(action.r.name, (set = new Set()));
-          set.add(action.entity);
-        }
+      for (const { r, entities } of groups) {
+        if (!r.runOnce) continue;
+        let set = this.#processedActions.get(r.name);
+        if (!set) this.#processedActions.set(r.name, (set = new Set()));
+        for (const entity of entities) set.add(entity);
       }
       // This should generally not happen, only if two reactive fields depend on each other,
       // which in theory should probably be caught/blow up in the `configureMetadata` step,
@@ -406,30 +397,33 @@ export class ReactionsManager {
   }
 
   async recalcPendingTypeErrors() {
-    const actions: ReactiveAction[] = [];
-    for (const byEntity of this.#actionsPendingTypeErrors.values()) {
-      for (const action of byEntity.values()) actions.push(action);
-    }
-    this.#actionsPendingTypeErrors.clear();
+    const pending = this.#actionsPendingTypeErrors;
+    this.#actionsPendingTypeErrors = new Map();
 
     const startTime = this.logger.now();
-    const results = await runInTrustedContext(() =>
-      Promise.allSettled(actions.filter((a) => !a.entity.isDeletedEntity).map((a) => this.#doAction(a))),
-    );
+    const dispatcher = new ActionDispatcher(this.#em.ctx);
+    runInTrustedContext(() => {
+      for (const byEntity of pending.values()) {
+        for (const [entity, r] of byEntity) {
+          if (!entity.isDeletedEntity) dispatcher.invoke(r, entity);
+        }
+      }
+    });
+    const rejections = await dispatcher.finish();
     const endTime = this.logger.now();
     this.logger.logLoadingEnd(this.#em, endTime - startTime);
 
     const failures: any[] = [];
-    results.forEach((result) => {
-      if (result.status === "rejected") {
-        if (result.reason instanceof TypeError) {
+    if (rejections !== undefined) {
+      for (const { reason } of rejections) {
+        if (reason instanceof TypeError) {
           // Defer to the validation error to catch this
-          this.#suppressedTypeErrors.push(result.reason);
+          this.#suppressedTypeErrors.push(reason);
         } else {
-          failures.push(result.reason);
+          failures.push(reason);
         }
       }
-    });
+    }
     if (failures.length > 0) throw failures[0];
   }
 
@@ -491,19 +485,88 @@ export class ReactionsManager {
     }
   }
 
-  #doAction(action: ReactiveAction) {
-    const { r, entity } = action;
-    if (r.kind === "reaction") return r.fn(entity, this.#em.ctx);
-    // Call `recalc` instead of `load`, b/c `load` decides for itself whether to rerun the field's lambda,
-    // and `recalc` always reruns it
-    return (entity as any)[r.name].recalc();
+  /**
+   * Walks each queued reactable's reverse hint and returns `{ r, entities }` batches to run.
+   *
+   * Grouping entities under their `Reactable` (i.e. `{ r: Author.search, entities: [a1, a2, ...] }`) instead
+   * of building one `{ r, entity }` wrapper object per entity avoids 50k wrapper allocations on bulk flushes.
+   * Each entity appears at most once per `r.name` across all batches in the pass.
+   */
+  async #resolveGroups(
+    snapshot: { r: Reactable; sources: Set<Entity> }[],
+    isLogging: boolean,
+  ): Promise<ReactiveActionGroup[]> {
+    // Dedupe actions by (target field name, entity); see `#processedActions` for why we key on `r.name`.
+    const seen = new Map<string, Set<Entity>>();
+    const groups: ReactiveActionGroup[] = [];
+    const walksToLog: ReactionWalk[] | undefined = isLogging ? [] : undefined;
+    let asyncWalks: { r: Reactable; sources: Set<Entity> }[] | undefined;
+    let walkPromises: Promise<Entity[]>[] | undefined;
+
+    // Skip `Promise.all` when a pass only touches same-entity reactables. Run multi-hop walks
+    // concurrently so DataLoader batches their queries, then collect results in snapshot order.
+    for (const item of snapshot) {
+      const { r, sources } = item;
+      if (r.path.length === 0) {
+        this.#collectGroup(r, sources, sources, seen, groups, walksToLog);
+      } else {
+        (asyncWalks ??= []).push(item);
+        (walkPromises ??= []).push(followReverseHint(r.name, sources, r.path));
+      }
+    }
+    if (walkPromises !== undefined && asyncWalks !== undefined) {
+      const walkedEntities = await Promise.all(walkPromises);
+      for (let i = 0; i < asyncWalks.length; i++) {
+        const { r, sources } = asyncWalks[i];
+        this.#collectGroup(r, sources, walkedEntities[i], seen, groups, walksToLog);
+      }
+    }
+
+    if (walksToLog !== undefined) {
+      this.logger.logWalks(walksToLog, "recalc");
+      this.logger.logLoadingStart(this.#em, groups);
+    }
+    return groups;
+  }
+
+  /** Filters one walk's downstream entities into a dispatch group and optional log entry. */
+  #collectGroup(
+    r: Reactable,
+    sources: Set<Entity>,
+    entities: Iterable<Entity>,
+    seen: Map<string, Set<Entity>>,
+    groups: ReactiveActionGroup[],
+    walksToLog: ReactionWalk[] | undefined,
+  ): void {
+    let seenEntities = seen.get(r.name);
+    if (!seenEntities) seen.set(r.name, (seenEntities = new Set()));
+    const processed = r.runOnce ? this.#processedActions.get(r.name) : undefined;
+    const entitiesToLog: Entity[] | undefined = walksToLog !== undefined ? [] : undefined;
+    const groupEntities: Entity[] = [];
+    for (const entity of entities) {
+      if (entity.isDeletedEntity || !(entity instanceof r.cstr)) continue;
+      if (entitiesToLog !== undefined) entitiesToLog.push(entity);
+      // Multiple walks in this pass can target the same `r.name` (e.g. two dependent fields changed).
+      // Dedupe by `(r.name, entity)` so each action runs at most once per loop.
+      if (seenEntities.has(entity)) continue;
+      // Skip `runOnce` reactables that already ran for this entity in an earlier pass.
+      if (processed !== undefined && processed.has(entity)) continue;
+      seenEntities.add(entity);
+      groupEntities.push(entity);
+    }
+    if (groupEntities.length > 0) {
+      groups.push({ r, entities: groupEntities });
+    }
+    if (walksToLog !== undefined && entitiesToLog !== undefined) {
+      walksToLog.push({ r, todo: [...sources], entities: entitiesToLog });
+    }
   }
 
   /** Remembers a TypeError'd action to retry post-hooks, deduped by (target field name, entity). */
-  #addPendingTypeError(action: ReactiveAction): void {
-    let byEntity = this.#actionsPendingTypeErrors.get(action.r.name);
-    if (!byEntity) this.#actionsPendingTypeErrors.set(action.r.name, (byEntity = new Map()));
-    byEntity.set(action.entity, action);
+  #addPendingTypeError(r: Reactable, entity: Entity): void {
+    let byEntity = this.#actionsPendingTypeErrors.get(r.name);
+    if (!byEntity) this.#actionsPendingTypeErrors.set(r.name, (byEntity = new Map()));
+    byEntity.set(entity, r);
   }
 
   needsRecalc(kind: ReactablePhase): boolean {
@@ -733,6 +796,99 @@ interface PendingReactable {
   todo: Set<Entity> | undefined;
   /** Field-changed entities from earlier passes. `undefined` until a pass drains a non-empty `todo`. */
   done: Set<Entity> | undefined;
+}
+
+/** Downstream entities queued to run one `Reactable` in the current pass. */
+export interface ReactiveActionGroup {
+  r: Reactable;
+  entities: Entity[];
+}
+
+/** A failed reactable invocation, tagged with its dispatch index for deterministic ordering. */
+interface ActionRejection {
+  index: number;
+  r: Reactable;
+  entity: Entity;
+  reason: unknown;
+}
+
+/**
+ * Dispatches reactables for one pass, avoiding `Promise` and `allSettled` overhead when actions run synchronously.
+ *
+ * Sync throws and async promise rejections are collected and sorted by dispatch order in `finish()` so
+ * `failures[0]`, `NoIdError` retries, and pending `TypeError`s stay deterministic.
+ */
+class ActionDispatcher {
+  readonly #ctx: unknown;
+  #index = 0;
+  // Parallel arrays for in-flight async actions (allocated only if an action returns a promise).
+  // Kept flat instead of `{ index, r, entity }[]` to avoid a wrapper allocation per entity on bulk async flushes,
+  // while still knowing which `(index, r, entity)` rejected when `Promise.allSettled` finishes.
+  #promises: PromiseLike<unknown>[] | undefined;
+  #promiseIndices: number[] | undefined;
+  #promiseReactables: Reactable[] | undefined;
+  #promiseEntities: Entity[] | undefined;
+  #rejections: ActionRejection[] | undefined;
+
+  constructor(ctx: unknown) {
+    this.#ctx = ctx;
+  }
+
+  /** Runs one reactable on `entity`, queueing any returned promise and recording sync throws. */
+  invoke(r: Reactable, entity: Entity): void {
+    const index = this.#index++;
+    try {
+      let maybePromise: PromiseLike<unknown> | undefined;
+      if (r.kind === "reaction") {
+        const res = r.fn(entity, this.#ctx);
+        if (isPromiseLike(res)) maybePromise = res;
+      } else {
+        // Call `recalcSyncOrAsync()` instead of `load()`, because `load()` may return a stored value instead of
+        // recalculating. Sync-capable relations return `undefined` when their dependencies are already loaded.
+        maybePromise = ((entity as any)[r.name] as Recalcable).recalcSyncOrAsync();
+      }
+      if (maybePromise !== undefined) {
+        if (this.#promises === undefined) {
+          this.#promises = [];
+          this.#promiseIndices = [];
+          this.#promiseReactables = [];
+          this.#promiseEntities = [];
+        }
+        this.#promises.push(maybePromise);
+        this.#promiseIndices!.push(index);
+        this.#promiseReactables!.push(r);
+        this.#promiseEntities!.push(entity);
+      }
+    } catch (reason) {
+      (this.#rejections ??= []).push({ index, r, entity, reason });
+    }
+  }
+
+  /** Awaits any queued promises and returns all rejections in dispatch order. */
+  async finish(): Promise<ActionRejection[] | undefined> {
+    if (this.#promises !== undefined) {
+      // Sync passes skip this block entirely. Async passes use `Promise.allSettled` instead of
+      // per-promise `.then` handlers so we avoid allocating a closure and derived Promise per action.
+      const results = await Promise.allSettled(this.#promises);
+      for (let i = 0; i < results.length; i++) {
+        const result = results[i];
+        if (result.status === "rejected") {
+          (this.#rejections ??= []).push({
+            index: this.#promiseIndices![i],
+            r: this.#promiseReactables![i],
+            entity: this.#promiseEntities![i],
+            reason: result.reason,
+          });
+        }
+      }
+    }
+    if (this.#rejections !== undefined && this.#rejections.length > 1) {
+      // We record sync throws before `Promise.allSettled` finishes. I.e. if action 0 rejects
+      // asynchronously and action 1 throws synchronously, `#rejections` holds [1, 0]. Sort by `index`.
+      this.#rejections.sort((a, b) => a.index - b.index);
+    }
+    return this.#rejections;
+  }
 }
 
 /** A transition awaiting its guards and callbacks. */

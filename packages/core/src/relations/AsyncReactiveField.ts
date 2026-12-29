@@ -6,7 +6,7 @@ import { type ReactiveField, deepNormalizeHint } from "src/index.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
-import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
+import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { mergeNormalizedHints } from "src/utils.ts";
@@ -40,7 +40,7 @@ export function hasAsyncReactiveField<
 
 export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>, H2 extends ReactiveHint<T>, V>
   extends AbstractPropertyImpl<T>
-  implements ReactiveField<T, V>
+  implements ReactiveField<T, V>, Recalcable
 {
   readonly #loadHint: H1;
   readonly #reactiveHint: H2;
@@ -84,6 +84,11 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
    */
   load(opts?: { forceReload?: boolean }): Promise<V> {
     return this.recalc(opts);
+  }
+
+  /** Reruns our async query and stores the latest value. */
+  recalcSyncOrAsync(): Promise<V> {
+    return this.recalc();
   }
 
   /** Loads our load hint, reruns our query-based `fn`, and stores the latest value. */

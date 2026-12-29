@@ -53,7 +53,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   declare [RelationT]: T;
   declare [RelationU]: U;
 
-  private loadPromise: Promise<void> | undefined;
+  readonly #opts: CustomCollectionOpts<T, U>;
+  #loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #isLoaded: true | number | undefined;
@@ -62,7 +63,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
   // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#isLoaded`, `#get`, and `#getWithDeleted` (-1 before the first sync).
   #cacheVersion = -1;
 
-  /** Selects public interception once for custom, derived, and through collections. */
+  /** Creates a custom, derived, or through collection with visibility checks when the entity uses them. */
   static create<T extends Entity, U extends Entity>(
     entity: T,
     opts: CustomCollectionOpts<T, U>,
@@ -71,18 +72,16 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return new Relation<T, U>(entity, opts);
   }
 
-  constructor(
-    entity: T,
-    private opts: CustomCollectionOpts<T, U>,
-  ) {
+  constructor(entity: T, opts: CustomCollectionOpts<T, U>) {
     super(entity);
+    this.#opts = opts;
   }
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     const wasLoaded = this.isLoaded;
     if (!wasLoaded || opts.forceReload) {
-      await (this.loadPromise ??= this.opts
+      await (this.#loadPromise ??= this.#opts
         .load(this.entity, opts)
         .then(() => {
           const { cacheManager } = getEmInternalApi(this.entity.em);
@@ -101,7 +100,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
           this.#isLoaded = true;
         })
         .finally(() => {
-          this.loadPromise = undefined;
+          this.#loadPromise = undefined;
         }));
     }
     return this._doGet(opts.withDeleted === true);
@@ -111,7 +110,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     const cacheManager = this._maybeResetCache();
     if (this.#isLoaded === true) return true;
     if (this.#isLoaded === cacheManager.loadVersion) return false;
-    if (!this.opts.isLoaded(this.entity)) {
+    if (!this.#opts.isLoaded(this.entity)) {
       this.#isLoaded = cacheManager.loadVersion;
       return false;
     }
@@ -132,7 +131,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     if (!this.isLoaded) {
       await this.load();
     }
-    const { find } = this.opts;
+    const { find } = this.#opts;
     if (find === undefined) {
       return this._doGet(false).find((other) => other.id === id);
     } else {
@@ -145,8 +144,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   set(values: U[]): void {
-    this._ensureNewOrLoaded();
-    const { set, add, remove } = this.opts;
+    this._ensureLoaded();
+    const { set, add, remove } = this.#opts;
     if (set !== undefined) {
       set(this.entity, values);
       this._resetAfterMutation();
@@ -162,8 +161,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   add(other: U): void {
-    this._ensureNewOrLoaded();
-    const { add } = this.opts;
+    this._ensureLoaded();
+    const { add } = this.#opts;
     if (add === undefined) {
       fail(`'add' not implemented on ${this}`);
     }
@@ -172,8 +171,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   remove(other: U): void {
-    this._ensureNewOrLoaded();
-    const { remove } = this.opts;
+    this._ensureLoaded();
+    const { remove } = this.#opts;
     if (remove === undefined) {
       fail(`'add' not implemented on ${this}`);
     }
@@ -181,13 +180,15 @@ export class CustomCollection<T extends Entity, U extends Entity>
     this._resetAfterMutation();
   }
 
-  get hasBeenSet() {
+  get hasBeenSet(): boolean {
     return this.#hasBeenSet;
   }
 
   toString(): string {
     return `CustomCollection(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
+
+  // Internal API
 
   get isPreloaded(): boolean {
     return false;
@@ -213,7 +214,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
   }
 
   get loadHint(): LoadHint<T> | undefined {
-    const { loadHint } = this.opts;
+    const { loadHint } = this.#opts;
     return typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
   }
 
@@ -221,10 +222,10 @@ export class CustomCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     const cacheManager = this._maybeResetCache();
     if (!this.#getWithDeleted) {
-      this._ensureNewOrLoaded();
+      this._ensureLoaded();
       const version = this.#cacheVersion;
       // The callback owns its array. Take one snapshot for both getters, even if it returns a mutable list.
-      const snapshot = Object.freeze([...this.opts.get(this.entity)]);
+      const snapshot = Object.freeze([...this.#opts.get(this.entity)]);
       // A custom getter can mutate entities while running and trigger a re-entrant read that updates `#cacheVersion`.
       // Skip caching if the version changed so we never keep a stale snapshot.
       if (cacheManager.versionOf(ANY_WRITE_TARGET_ID) !== version) {
@@ -237,7 +238,7 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return (this.#get ??= Object.freeze(this.#getWithDeleted.filter((entity) => !entity.isDeletedEntity)));
   }
 
-  private _ensureNewOrLoaded() {
+  private _ensureLoaded(): void {
     // This should only be callable in the type system if we've already resolved this to an instance
     if (this.isLoaded) {
       return;

@@ -5,6 +5,26 @@ import { newEntityManager } from "src/testEm";
 import { Author, Book, BookReview, Image, ImageType, newBook } from "../entities";
 
 describe("CustomReference", () => {
+  it("retries a custom reference after its first load fails", async () => {
+    // Given an author whose featured book is temporarily unavailable
+    const em = newEntityManager();
+    const book = newBook(em);
+    let available = false;
+    const featured = CustomReference.create<Author, Book, undefined>(book.author.get, {
+      isLoaded: () => false,
+      load: async () => {
+        if (!available) throw new Error("Book unavailable");
+      },
+      get: () => book,
+    });
+    // And the first attempt fails
+    await expect(featured.load()).rejects.toThrow("Book unavailable");
+    // When the book becomes available
+    available = true;
+    // Then the same reference can load it
+    expect(await featured.load()).toBe(book);
+  });
+
   it("can load a reference", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertImage({ type_id: 2, file_name: "i1", author_id: 1 });

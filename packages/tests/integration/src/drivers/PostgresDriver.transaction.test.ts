@@ -120,6 +120,7 @@ describe("PostgresDriver.transaction", () => {
     child.name = "c2";
     // And another transaction holds the child's row lock, so the UPDATE has to wait
     const locker = await pool.connect();
+    let rolledBack = false;
     try {
       await locker.query("BEGIN");
       await locker.query("SELECT id FROM children WHERE id = 1 FOR UPDATE");
@@ -127,10 +128,15 @@ describe("PostgresDriver.transaction", () => {
       await expect(em.flush()).rejects.toThrow("Query read timeout");
       // Then the write wasn't saved
       await locker.query("ROLLBACK");
+      rolledBack = true;
       expect(await select("children")).toMatchObject([{ name: "c1" }]);
     } finally {
-      locker.release();
-      await queryTimeoutPool.end();
+      try {
+        if (!rolledBack) await locker.query("ROLLBACK");
+      } finally {
+        locker.release();
+        await queryTimeoutPool.end();
+      }
     }
   });
 
@@ -213,6 +219,37 @@ describe("PostgresDriver.transaction", () => {
     await expect(em.flush()).rejects.toThrow("onQuery failed");
     // Then the other entity isn't saved
     expect(await select("children")).toEqual([]);
+  });
+
+  it("does not leave pending writes unhandled when onQuery throws on COMMIT", async () => {
+    // Given a child we loaded and renamed, with an oplock conflict on its next UPDATE
+    await insertChild({ name: "c1" });
+    function onQuery(query: string) {
+      if (query === "COMMIT;") throw new Error("onQuery failed");
+    }
+    const em = newSingleConnectionEm(new PostgresDriver(pool, { onQuery }));
+    const child = await em.load(Child, "child:1");
+    child.name = "c2";
+    await update("children", { id: 1, updated_at: new Date("2050-01-01T00:00:00Z") });
+    // And a spy on the pool's only connection, to see which SQL was submitted
+    const queried: string[] = [];
+    const client = await pool.connect();
+    const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+    const spy = jest.spyOn(client, "query").mockImplementation((async (...args: unknown[]) => {
+      const text = typeof args[0] === "string" ? args[0] : (args[0] as { text: string }).text;
+      queried.push(text);
+      return query(...args);
+    }) as any);
+    client.release();
+    try {
+      // When we flush, the COMMIT observer throws before the writes are submitted
+      await expect(em.flush()).rejects.toThrow("onQuery failed");
+    } finally {
+      spy.mockRestore();
+    }
+    // Then the UPDATE wasn't submitted or left unhandled, and the child is unchanged
+    expect(queried.filter((sql) => /UPDATE/.test(sql))).toEqual([]);
+    expect(await select("children")).toMatchObject([{ name: "c1" }]);
   });
 
   it("ignores the rows that afterBeginSql returns", async () => {

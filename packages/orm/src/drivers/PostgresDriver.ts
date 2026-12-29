@@ -178,6 +178,10 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
       // Without any writes, i.e. after adding and removing the same new tag, let `transaction` send the `COMMIT`. It
       // checks whether Postgres rolled back instead. With writes, we don't need to check, because they would fail too.
       if (writes.length === 0) commit = false;
+      // In the pipelined path, observe COMMIT before sending any write. If the observer throws, no writes are in
+      // flight, so there is no rejected `sent` promise left unhandled. The query_timeout path logs COMMIT after the
+      // writes have settled, below.
+      if (commit && !this.#queryTimeout) this.onQuery?.("COMMIT;");
 
       const sent = finishWrites(writes, this.#sendWrites(client, writes), joinRows);
       if (commit && this.#queryTimeout) {
@@ -189,7 +193,6 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
         failIfRolledBack((await client.query("COMMIT")).command);
         em.txn = undefined;
       } else if (commit) {
-        this.onQuery?.("COMMIT;");
         // Send an early `COMMIT`, i.e. without waiting for the writes. If a write fails, i.e. with an oplock failure,
         // Postgres aborts the transaction, and turns this `COMMIT` into a rollback. The `COMMIT` itself doesn't return
         // an error, so we also await `sent`, which throws the write's error.

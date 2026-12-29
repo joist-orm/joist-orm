@@ -2,7 +2,7 @@ import type { CacheManager } from "src/CacheManager.ts";
 import { ANY_WRITE_TARGET_ID } from "src/CacheTargets.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
-import { type LoadHint, ensureNotDeleted, fail, getMetadata, getProperties } from "src/index.ts";
+import { type LoadHint, ensureNotDeleted, fail } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type Reference, filterDeleted } from "src/relations/Reference.ts";
@@ -15,8 +15,10 @@ import { runInTrustedContext } from "src/trusted.ts";
 export function hasCustomReference<T extends Entity, U extends Entity, N extends never | undefined>(
   opts: CustomReferenceOpts<T, U, N>,
 ): CustomReference<T, U, N> {
-  return lazyField((entity: T) => {
-    return CustomReference.create<T, U, N>(entity, opts);
+  let sharedOpts: CustomReferenceOpts<T, U, N> | undefined;
+  return lazyField((entity: T, fieldName: string) => {
+    sharedOpts ??= { ...opts, fieldName };
+    return CustomReference.create<T, U, N>(entity, sharedOpts);
   });
 }
 
@@ -33,6 +35,8 @@ export type CustomReferenceOpts<T extends Entity, U extends Entity, N extends ne
    * only used by em.importEntity and can be omitted if the reference isn't used with it.
    */
   loadHint?: ((entity: T) => LoadHint<T>) | LoadHint<T>;
+  /** Populated automatically by `hasCustomReference` from the entity field's property key. */
+  fieldName?: string;
 };
 
 /**
@@ -161,10 +165,6 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     return this.#hasBeenSet;
   }
 
-  toString(): string {
-    return `CustomReference(entity: ${this.entity}, fieldName: ${this.fieldName})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {
@@ -184,11 +184,8 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
 
   async cleanupOnEntityDeleted(): Promise<void> {}
 
-  /** Finds this CustomReferences field name by looking in the entity for the key that we're assigned to. */
   get fieldName(): string {
-    return Object.entries(getProperties(getMetadata(this.entity))).filter(
-      ([key]) => (this.entity as any)[key] === this,
-    )[0][0];
+    return this.#opts.fieldName ?? "custom";
   }
 
   get loadHint(): LoadHint<T> | undefined {

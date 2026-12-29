@@ -218,10 +218,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return (this.#flags & HAS_BEEN_SET) !== 0;
   }
 
-  toString(): string {
-    return `ManyToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {

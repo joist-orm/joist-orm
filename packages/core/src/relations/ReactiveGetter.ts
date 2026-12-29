@@ -1,6 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { lazyField } from "src/newEntity.ts";
 import type { Reacted, ShallowReactiveHint } from "src/reactivity/reactiveHints.ts";
+import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
 
 /**
@@ -25,6 +26,7 @@ export interface ReactiveGetter<T extends Entity, V> {
  * That type's entities share one opts object; see `lazyField`.
  */
 interface ReactiveGetterOpts<T extends Entity, H extends ShallowReactiveHint<T>, V> {
+  readonly fieldName: string;
   readonly hint: H;
   readonly fn: (entity: Reacted<T, H>) => V;
 }
@@ -35,31 +37,35 @@ export function hasReactiveGetter<T extends Entity, const H extends ShallowReact
   hint: H,
   fn: (entity: Reacted<T, H>) => V,
 ): ReactiveGetter<T, V> {
-  const opts: ReactiveGetterOpts<T, H, V> = { hint, fn };
-  return lazyField((entity: T) => {
+  let opts: ReactiveGetterOpts<T, H, V> | undefined;
+  return lazyField((entity: T, fieldName: string) => {
+    opts ??= { fieldName, hint, fn };
     return new ReactiveGetterImpl(entity, opts);
   });
 }
 
-export class ReactiveGetterImpl<T extends Entity, const H extends ShallowReactiveHint<T>, V> implements ReactiveGetter<
-  T,
-  V
-> {
+export class ReactiveGetterImpl<T extends Entity, const H extends ShallowReactiveHint<T>, V>
+  extends AbstractPropertyImpl<T>
+  implements ReactiveGetter<T, V>
+{
   declare [PropertyT]: T;
 
-  readonly #entity: T;
   readonly #opts: ReactiveGetterOpts<T, H, V>;
 
   constructor(entity: T, opts: ReactiveGetterOpts<T, H, V>) {
-    this.#entity = entity;
+    super(entity);
     this.#opts = opts;
   }
 
   get get(): V {
-    return this.#opts.fn(this.#entity as any);
+    return this.#opts.fn(this.entity as any);
   }
 
   // Internal API
+
+  get fieldName(): string {
+    return this.#opts.fieldName;
+  }
 
   get reactiveHint(): H {
     return this.#opts.hint;

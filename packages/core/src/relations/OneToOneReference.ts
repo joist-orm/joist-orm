@@ -188,10 +188,6 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     return this.#hasBeenSet;
   }
 
-  toString(): string {
-    return `OneToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {

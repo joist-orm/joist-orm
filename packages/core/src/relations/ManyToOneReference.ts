@@ -190,10 +190,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return !instanceData.isNewEntity || this.fieldName in instanceData.data;
   }
 
-  toString(): string {
-    return `ManyToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName}, id: ${this.idMaybe})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {

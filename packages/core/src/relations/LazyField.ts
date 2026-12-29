@@ -116,6 +116,12 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
     return this.#loaded;
   }
 
+  // Internal API
+
+  get fieldName(): string {
+    return this.#fieldName;
+  }
+
   /**
    * Marks this field loaded, using its value in entity data or reading it from the entity's row.
    *

@@ -1,8 +1,17 @@
 import { getInstanceData } from "joist-orm";
-import { Author, Comment, newAuthor, newBook } from "src/entities";
+import {
+  Author,
+  Comment,
+  newAuthor,
+  newBook,
+  newParentGroup,
+  newPublisherGroup,
+  newSmallPublisher,
+  newTag,
+} from "src/entities";
 import { insertAuthor } from "src/entities/inserts";
 import { jan1 } from "src/testDates";
-import { newEntityManager } from "src/testEm";
+import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 const inspect = Symbol.for("nodejs.util.inspect.custom");
 
@@ -70,6 +79,51 @@ describe("Entity", () => {
     expect((a1 as any)[inspect]()).toEqual("Author#1:1");
     expect((a2 as any)[inspect]()).toEqual("Author#2:2");
     expect((a3 as any)[inspect]()).toEqual("Author#3");
+  });
+
+  it("formats relations and properties as entity.fieldName in toString and inspect", async () => {
+    // Given persisted and new entities with references, collections, properties, and async methods
+    await insertAuthor({ first_name: "Ann" });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    const book = newBook(em, { author: ann });
+    const publisher = newSmallPublisher(em);
+    const publisherGroup = newPublisherGroup(em);
+    const tag = newTag(em, 1);
+    const parentGroup = newParentGroup(em);
+    const cases: Array<[any, string]> = [
+      [ann.books, "Author:1.books"],
+      [ann.tags, "Author:1.tags"],
+      [ann.image, "Author:1.image"],
+      [ann.publisher, "Author:1.publisher"],
+      [ann.favoriteBook, "Author:1.favoriteBook"],
+      [ann.bestReviews, "Author:1.bestReviews"],
+      [ann.mentorsRecursive, "Author:1.mentorsRecursive"],
+      [ann.latestComment, "Author:1.latestComment"],
+      [ann.reviews, "Author:1.reviews"],
+      [ann.reviewedBooks, "Author:1.reviewedBooks"],
+      [ann.numberOfBooks, "Author:1.numberOfBooks"],
+      [ann.latestComments, "Author:1.latestComments"],
+      [ann.numberOfBooks2, "Author:1.numberOfBooks2"],
+      [ann.booksTitles, "Author:1.booksTitles"],
+      [ann.booksWithTitle, "Author:1.booksWithTitle"],
+      [ann.hasLowerCaseFirstName, "Author:1.hasLowerCaseFirstName"],
+      [book.author, "Book#1.author"],
+      [publisher.allImages, "SmallPublisher#1.allImages"],
+      [publisher.logoColors, "SmallPublisher#1.logoColors"],
+      [publisher.numberOfAuthors, "SmallPublisher#1.numberOfAuthors"],
+      [publisherGroup.critics, "PublisherGroup#1.critics"],
+      [tag.authors, "Tag#1.authors"],
+      [parentGroup.bulkData, "ParentGroup#1.bulkData"],
+    ];
+    resetQueryCount();
+    // When callers format or inspect each relation and property
+    // Then both toString and Node's custom inspect method return the entity.fieldName label without querying
+    for (const [relation, expected] of cases) {
+      expect(relation.toString()).toBe(expected);
+      expect(relation[inspect]()).toBe(expected);
+    }
+    expect(numberOfQueries).toBe(0);
   });
 
   it("can toJSON a new entity", () => {
@@ -145,12 +199,15 @@ describe("Entity", () => {
       }).toThrow("Invalid argument, cannot set over latestComments PropertyImpl");
     });
 
-    it("cannot set over an hasOneDerived relation", async () => {
+    it("throws when setting a hasOneDerived relation", async () => {
+      // Given a new author with a derived latestComment relation
       const em = newEntityManager();
       const a1 = em.create(Author, { firstName: "a1" });
+      // When a caller tries to set latestComment through entity.set
+      // Then set throws an error naming the author and field
       expect(() => {
         a1.set({ latestComment: [] } as any);
-      }).toThrow("'set' not implemented on CustomReference");
+      }).toThrow("'set' not implemented on Author#1.latestComment");
     });
 
     it("cannot set over a reactive field", async () => {

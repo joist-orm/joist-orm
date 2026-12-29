@@ -1,3 +1,5 @@
+const inspect = Symbol.for("nodejs.util.inspect.custom");
+
 /**
  * A base class for relations & non-relation (i.e. `ReactiveField`) properties.
  *
@@ -16,7 +18,26 @@ export abstract class AbstractPropertyImpl<T> {
     return this.#entity;
   }
 
-  abstract get isLoaded(): boolean;
+  abstract get fieldName(): string;
+
+  /**
+   * Formats this relation or property as `<entity>.<fieldName>`, i.e. `Author:1.books`.
+   *
+   * Avoids reading field values or running field hooks, so logs and error messages don't fail
+   * on unloaded or deleted entities.
+   */
+  toString(): string {
+    return `${this.entity}.${this.fieldName}`;
+  }
+
+  /**
+   * Prints `toString()` in Node's `console.log` instead of dumping this object's internal state.
+   *
+   * See https://nodejs.org/api/util.html#custom-inspection-functions-on-objects.
+   */
+  [inspect](): string {
+    return this.toString();
+  }
 }
 
 /**

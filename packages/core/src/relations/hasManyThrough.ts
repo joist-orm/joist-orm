@@ -1,6 +1,5 @@
 import {
   type Collection,
-  CustomCollection,
   type Entity,
   type Lens,
   getLensPath,
@@ -10,8 +9,7 @@ import {
   lensToPath,
 } from "src/index.ts";
 import { loadLensPathAsync } from "src/loading/loadLens.ts";
-import { lazyField } from "src/newEntity.ts";
-import type { CustomCollectionOpts } from "src/relations/CustomCollection.ts";
+import { type CustomCollectionOpts, hasCustomCollection } from "src/relations/CustomCollection.ts";
 
 /**
  * Creates a CustomCollection that will walk across references in the object graph.
@@ -34,5 +32,5 @@ export function hasManyThrough<T extends Entity, U extends Entity>(
     isLoaded: (entity) => isLensLoadedPath(entity, paths),
     loadHint,
   };
-  return lazyField((entity: T) => CustomCollection.create<T, U>(entity, opts));
+  return hasCustomCollection<T, U>(opts);
 }

@@ -10,6 +10,16 @@ export interface AsyncProperty<T extends Entity, V> extends Property<T, V> {
 }
 
 /**
+ * The opts for one `AsyncProperty` on one entity type, i.e. `Publisher.numberOfAuthors`.
+ *
+ * That type's entities share one opts object; see `lazyField`.
+ */
+interface AsyncPropertyOpts<T extends Entity, V> {
+  readonly fieldName: string;
+  readonly fn: (entity: T) => Promise<V>;
+}
+
+/**
  * Creates a derived value calculated from a SQL query.
  *
  * Unlike `hasProperty`, the lambda receives the entity and is expected
@@ -19,22 +29,24 @@ export interface AsyncProperty<T extends Entity, V> extends Property<T, V> {
  * - The result is cached until the next `em.flush`.
  */
 export function hasAsyncProperty<T extends Entity, V>(fn: (entity: T) => Promise<V>): Property<T, V> {
-  return lazyField((entity: T) => {
-    return new AsyncPropertyImpl(entity, fn);
+  let opts: AsyncPropertyOpts<T, V> | undefined;
+  return lazyField((entity: T, fieldName: string) => {
+    opts ??= { fieldName, fn };
+    return new AsyncPropertyImpl(entity, opts);
   });
 }
 
 export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl<T> implements AsyncProperty<T, V> {
   declare [PropertyT]: T;
 
-  readonly #fn: (entity: T) => Promise<V>;
+  readonly #opts: AsyncPropertyOpts<T, V>;
   #loadPromise: Promise<V> | undefined;
   #loaded = false;
   #value: V | undefined;
 
-  constructor(entity: T, fn: (entity: T) => Promise<V>) {
+  constructor(entity: T, opts: AsyncPropertyOpts<T, V>) {
     super(entity);
-    this.#fn = fn;
+    this.#opts = opts;
   }
 
   load(opts?: { forceReload?: boolean }): Promise<V> {
@@ -48,7 +60,8 @@ export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl
     if (this.#loaded) {
       return Promise.resolve(this.#value as V);
     }
-    const loadPromise = (this.#loadPromise ??= this.#fn(this.entity)
+    const loadPromise = (this.#loadPromise ??= this.#opts
+      .fn(this.entity)
       .then((value) => {
         // Ignore a superseded load so an earlier query can't overwrite `#value` after `forceReload` or `resetAfterFlush`.
         if (this.#loadPromise === loadPromise) {
@@ -80,6 +93,10 @@ export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl
   }
 
   // Internal API
+
+  get fieldName(): string {
+    return this.#opts.fieldName;
+  }
 
   /** Called after em.flush to invalidate the cached value. */
   resetAfterFlush(): void {

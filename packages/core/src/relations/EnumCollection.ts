@@ -181,10 +181,6 @@ export class EnumCollectionImpl<T extends Entity, E>
     return this.#hasBeenSet;
   }
 
-  toString(): string {
-    return `EnumCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, enum: ${this.#field.enumDetailType.name})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {

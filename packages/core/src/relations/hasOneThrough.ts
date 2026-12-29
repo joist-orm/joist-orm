@@ -1,5 +1,4 @@
 import {
-  CustomReference,
   type Entity,
   type Lens,
   type Reference,
@@ -10,8 +9,7 @@ import {
   lensToPath,
 } from "src/index.ts";
 import { loadLensPathAsync } from "src/loading/loadLens.ts";
-import { lazyField } from "src/newEntity.ts";
-import type { CustomReferenceOpts } from "src/relations/CustomReference.ts";
+import { type CustomReferenceOpts, hasCustomReference } from "src/relations/CustomReference.ts";
 
 /**
  * Creates a CustomReference that will walk across references in the object graph.
@@ -33,5 +31,5 @@ export function hasOneThrough<T extends Entity, U extends Entity, N extends neve
     isLoaded: (entity) => isLensLoadedPath(entity, paths),
     loadHint,
   };
-  return lazyField((entity: T) => CustomReference.create<T, U, N>(entity, opts));
+  return hasCustomReference<T, U, N>(opts);
 }

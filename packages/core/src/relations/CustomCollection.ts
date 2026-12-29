@@ -25,13 +25,17 @@ export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
    * only used by em.importEntity and can be omitted if the collection isn't used with it.
    */
   loadHint?: ((entity: T) => LoadHint<T>) | LoadHint<T>;
+  /** Populated automatically by `hasCustomCollection` from the entity field's property key. */
+  fieldName?: string;
 };
 
 export function hasCustomCollection<T extends Entity, U extends Entity>(
   opts: CustomCollectionOpts<T, U>,
 ): CustomCollection<T, U> {
-  return lazyField((entity: T) => {
-    return CustomCollection.create<T, U>(entity, opts);
+  let sharedOpts: CustomCollectionOpts<T, U> | undefined;
+  return lazyField((entity: T, fieldName: string) => {
+    sharedOpts ??= { ...opts, fieldName };
+    return CustomCollection.create<T, U>(entity, sharedOpts);
   });
 }
 
@@ -184,10 +188,6 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return this.#hasBeenSet;
   }
 
-  toString(): string {
-    return `CustomCollection(entity: ${this.entity}, fieldName: ${this.fieldName})`;
-  }
-
   // Internal API
 
   get isPreloaded(): boolean {
@@ -207,10 +207,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   async cleanupOnEntityDeleted(): Promise<void> {}
 
-  /** Finds this CustomCollections field name by looking in the entity for the key that we're assigned to. */
   get fieldName(): string {
-    // Something about running with the transformations breaks the `[0][0]` and it can NPE
-    return Object.entries(this.entity).filter((e) => e[1] === this)[0]?.[0];
+    return this.#opts.fieldName ?? "custom";
   }
 
   get loadHint(): LoadHint<T> | undefined {

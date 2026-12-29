@@ -77,6 +77,44 @@ describe("relationAccess", () => {
       expect(await select("books_to_tags")).toMatchObject([{ book_id: 1, tag_id: 2 }]);
     });
 
+    it("runs beforeSetField once when replacing visible tags alongside a hidden tag", async () => {
+      // Given a book with a visible tag, a hidden tag, and an unassigned visible tag
+      await insertAuthor({ first_name: "author" });
+      await insertBook({ title: "book", author_id: 1 });
+      await insertTag({ name: "visible-1" });
+      await insertTag({ name: "hidden" });
+      await insertTag({ name: "visible-2" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 1, tag_id: 2 });
+      const setCalls: Array<{ field: string; valueIds: unknown }> = [];
+      class TrackingHiddenTagsPlugin extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          return entity.id !== "t:2";
+        }
+
+        beforeSetField(_entity: Entity, field: string, value: unknown): void {
+          const valueIds = Array.isArray(value) ? value.map((e: Entity) => e.id) : (value as Entity)?.id;
+          setCalls.push({ field, valueIds });
+        }
+      }
+      const em = newEntityManager();
+      em.addPlugin(new TrackingHiddenTagsPlugin());
+      const loaded = await em.load(Book, "b:1", "tags");
+      const replacement = await em.load(Tag, "t:3");
+      // When an untrusted caller replaces the visible tags with the replacement tag
+      loaded.tags.set([replacement]);
+      // Then beforeSetField runs once for the set call, not per added or removed member
+      expect(setCalls).toEqual([{ field: "tags", valueIds: ["t:3"] }]);
+      // When the EM flushes the changes
+      await em.flush();
+      // Then the visible view shows the replacement tag and the database keeps the hidden tag
+      expect(loaded.tags.get).toMatchEntity([replacement]);
+      expect(await select("books_to_tags")).toMatchObject([
+        { book_id: 1, tag_id: 2 },
+        { book_id: 1, tag_id: 3 },
+      ]);
+    });
+
     it("preserves hidden join rows when removing all visible members", async () => {
       // Given a book with visible and hidden tags
       await insertAuthor({ first_name: "author" });

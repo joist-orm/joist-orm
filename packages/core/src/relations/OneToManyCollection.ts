@@ -20,7 +20,7 @@ import {
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
-import { selectCollectionView } from "src/relations/collectionViews.ts";
+import { mapEntities, selectCollectionView } from "src/relations/collectionViews.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -107,20 +107,18 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       if (this.isPreloaded) {
         this.preload();
       } else {
-        const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(
-          this.entity,
-        ));
-        await loadPromise
+        const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this)
+          .load(this.entity)
           .then(() => this.preload())
-          .catch(function load(err: any) {
-            throw appendStack(err as Error, new Error());
-          })
           .finally(() => {
             if (this.#extra?.loadPromise === loadPromise) {
               this.#extra.loadPromise = undefined;
               this._maybeClearExtra();
             }
-          });
+          }));
+        await loadPromise.catch(function load(err: any) {
+          throw appendStack(err as Error, new Error());
+        });
       }
     }
     return opts?.withDeleted ? this.getWithDeleted : this.get;
@@ -673,21 +671,6 @@ function isSorted<U>(list: readonly U[], compare: (a: U, b: U) => number): boole
     if (compare(list[i - 1], list[i]) > 0) return false;
   }
   return true;
-}
-
-/** Maps an array or `Set` of entities into a new array using `findEntity`. */
-function mapEntities<U extends Entity>(entities: readonly U[] | Set<U>, findEntity: (e: U) => U): readonly U[] {
-  if (entities instanceof Set) {
-    if (entities.size === 0) return EMPTY_FROZEN;
-    const result = new Array<U>(entities.size);
-    let i = 0;
-    for (const e of entities) result[i++] = findEntity(e);
-    return result;
-  }
-  if (entities.length === 0) return EMPTY_FROZEN;
-  const result = new Array<U>(entities.length);
-  for (let i = 0; i < entities.length; i++) result[i] = findEntity(entities[i]);
-  return result;
 }
 
 /** Maps a `Set` of entities into a fresh `Set` using `findEntity`. */

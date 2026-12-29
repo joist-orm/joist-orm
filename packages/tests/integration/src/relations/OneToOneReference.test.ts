@@ -1,3 +1,4 @@
+import { assertLoaded } from "joist-orm";
 import { insertAuthor, insertImage, select } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
@@ -176,5 +177,34 @@ describe("OneToOneReference", () => {
     const author = em.create(Author, { firstName: "a1" });
     expect((author as any).user).not.toBeDefined();
     expect(author.userOneToOne).toBeDefined();
+  });
+
+  it("keeps the loaded target across concurrent load calls", async () => {
+    // Given an author with an image
+    await insertAuthor({ first_name: "a1" });
+    await insertImage({ type_id: 2, file_name: "f1", author_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    // When two callers load the author's image concurrently
+    const [img1, img2] = await Promise.all([a1.image.load(), a1.image.load()]);
+    // Then both callers receive the image and the reference keeps it loaded
+    expect(img1?.fileName).toEqual("f1");
+    expect(img2?.fileName).toEqual("f1");
+    assertLoaded(a1, "image");
+    expect(a1.image.get?.fileName).toEqual("f1");
+  });
+
+  it("keeps the loaded target when load and populate run concurrently", async () => {
+    // Given an author with an image
+    await insertAuthor({ first_name: "a1" });
+    await insertImage({ type_id: 2, file_name: "f1", author_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    // When one caller loads the image while another populates it
+    const [img, loaded] = await Promise.all([a1.image.load(), em.populate(a1, "image")]);
+    // Then load returns the image and the reference keeps it loaded
+    expect(img?.fileName).toEqual("f1");
+    expect(loaded.image.isLoaded).toBe(true);
+    expect(loaded.image.get?.fileName).toEqual("f1");
   });
 });

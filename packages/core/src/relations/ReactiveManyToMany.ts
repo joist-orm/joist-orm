@@ -358,7 +358,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   preload(): void {
     if (this.entity.isNewEntity) return;
     const api = getEmInternalApi(this.entity.em);
-    const preloaded = api.getPreloadedRelation<U>(this.entity, this.fieldName);
+    const preloaded = api.takePreloadedRelation<U>(this.entity, this.fieldName);
     if (preloaded) {
       this.#isJoinTableLoaded = true;
       this._markLoaded(preloaded);
@@ -397,12 +397,17 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   /** Loads the previous membership so recalculation and deletion can remove its join rows. */
   private async _loadFromJoinTable(): Promise<U[]> {
     const { em } = this.entity;
+    const api = getEmInternalApi(em);
     if (!this.entity.isNewEntity) {
-      // Use the existing m2m loader by creating a compatible collection-like object
-      await manyToManyBatchLoader(em, this).load({ columnName: this.columnName, entity: this.entity });
+      // Skip writing to the preload cache because we read the loaded rows straight from `joinRows` below.
+      await manyToManyBatchLoader(em, this).load({
+        columnName: this.columnName,
+        entity: this.entity,
+        skipPreload: true,
+      });
     }
     this.#isJoinTableLoaded = true;
-    return getEmInternalApi(em).joinRows(this).getOthers(this.columnName, this.entity) as U[];
+    return api.joinRows(this).getOthers(this.columnName, this.entity) as U[];
   }
 
   // This is like calling `setField` but for a m2m relation...

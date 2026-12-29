@@ -21,6 +21,7 @@ import {
   type ReactiveHint,
   convertToLoadHint,
 } from "src/reactivity/reactiveHints.ts";
+import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -51,7 +52,7 @@ export function hasReactiveManyToMany<T extends Entity, U extends Entity, const 
 /** Implements ReactiveManyToMany, initially a copy/paste of ReactiveReference but for m2m. */
 export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extends ReactiveHint<T>>
   extends AbstractRelationImpl<T, U[]>
-  implements ReactiveManyToMany<T, U>, ReactiveCacheable
+  implements ReactiveManyToMany<T, U>, ReactiveCacheable, Recalcable
 {
   readonly #field: ManyToManyField;
 
@@ -119,9 +120,22 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   /**
+   * Recalculates and stores the latest members synchronously when join rows and `loadHint` are in memory,
+   * or delegates to `recalc()` to populate them asynchronously.
+   */
+  recalcSyncOrAsync(): Promise<ReadonlyArray<U>> | undefined {
+    ensureNotDeleted(this.entity, "pending");
+    if (this._isHintLoaded()) {
+      if (this.#cacheState !== "calculated") this._calculate(true);
+      return undefined;
+    }
+    return this.recalc();
+  }
+
+  /**
    * Loads our full load hint and old join rows, and recalculates and stores the latest members.
    *
-   * `ReactionsManager` calls this during `em.flush`, and `em.recalc` calls it with `forceReload`.
+   * `em.recalc` calls this with `forceReload`, and `load()` calls it when our members may be stale.
    */
   async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<ReadonlyArray<U>> {
     ensureNotDeleted(this.entity, "pending");

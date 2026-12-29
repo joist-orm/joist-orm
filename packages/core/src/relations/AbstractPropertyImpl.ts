@@ -1,4 +1,4 @@
-/** A base class for relations & non-relation (i.e. `ReactiveField) properties. */
+/** A base class for relations & non-relation (i.e. `ReactiveField`) properties. */
 export abstract class AbstractPropertyImpl<T> {
   #entity: T;
 
@@ -11,4 +11,21 @@ export abstract class AbstractPropertyImpl<T> {
   }
 
   abstract get isLoaded(): boolean;
+}
+
+/**
+ * Contract for persisted derived properties and relations (`ReactiveField`, `AsyncReactiveField`,
+ * `ReactiveReference`, `AsyncReactiveReference`, `ReactiveManyToMany`) that `ReactionsManager`
+ * recalculates when their dependencies change.
+ */
+export interface Recalcable {
+  /**
+   * Recalculates and stores the latest derived value.
+   *
+   * Returns `undefined` when recalculation finishes synchronously (avoiding a `Promise` allocation),
+   * or a `Promise` when dependent data must be loaded asynchronously. Callers (`ReactionsManager`)
+   * invoke this inside a trusted context, so `Plugin*` subclasses only override it when they run
+   * `checkBeforeGetField` hooks (`PluginReactiveField`, `PluginReactiveReference`).
+   */
+  recalcSyncOrAsync(): Promise<unknown> | undefined;
 }

@@ -28,6 +28,8 @@ export class BookReview extends BookReviewCodegen {
     onIsTestChainInvalidate: undefined as (() => void) | undefined,
     // For testing hooks that set an immutable foreign key on a new review
     bookInBeforeCreate: undefined as Book | undefined,
+    // Lets a test throw synchronously when isTest recalculates.
+    onIsTestCalc: undefined as (() => void) | undefined,
   };
 
   // This is kind of silly domain wise, but used as an example of hasOneDerived with a load hint. We don't
@@ -60,6 +62,7 @@ export class BookReview extends BookReviewCodegen {
 
   // Used to test dependent reactivity
   readonly isTest: ReactiveField<BookReview, boolean> = hasReactiveField({ comment: "text" }, (review) => {
+    review.transientFields.onIsTestCalc?.();
     return !!review.comment.get?.text?.includes("Test");
   });
 

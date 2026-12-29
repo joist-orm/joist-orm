@@ -2,9 +2,10 @@ import type { CacheManager } from "src/CacheManager.ts";
 import { ANY_WRITE_TARGET_ID } from "src/CacheTargets.ts";
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook } from "src/EntityManager.ts";
-import { type LoadHint, type Reference, ensureNotDeleted, fail, getMetadata, getProperties } from "src/index.ts";
+import { type LoadHint, ensureNotDeleted, fail, getMetadata, getProperties } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
+import { type Reference, filterDeleted } from "src/relations/Reference.ts";
 import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
@@ -53,16 +54,16 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   declare [RelationU]: U;
   declare [ReferenceN]: N;
 
-  // We keep both a promise+loaded flag and not an actual `this.loaded = await load` because
-  // the value can become stale; we want to each `.get` call to repeatedly evaluate the latest value.
-  private loadPromise: Promise<unknown> | undefined;
+  readonly #opts: CustomReferenceOpts<T, U, N>;
+  // Share the pending load, but let each `.get` read the latest target from the entity.
+  #loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #isLoaded: true | number | undefined;
   // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#isLoaded` (-1 before the first sync).
   #cacheVersion = -1;
 
-  /** Selects public interception once for custom, derived, and through references. */
+  /** Creates a custom, derived, or through reference with visibility checks when the entity uses them. */
   static create<T extends Entity, U extends Entity, N extends never | undefined>(
     entity: T,
     opts: CustomReferenceOpts<T, U, N>,
@@ -71,29 +72,28 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     return new Relation<T, U, N>(entity, opts);
   }
 
-  constructor(
-    entity: T,
-    private opts: CustomReferenceOpts<T, U, N>,
-  ) {
+  constructor(entity: T, opts: CustomReferenceOpts<T, U, N>) {
     super(entity);
+    this.#opts = opts;
   }
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || opts.forceReload) {
-      if (this.loadPromise === undefined) {
-        this.loadPromise = this.opts.load(this.entity, opts);
-        await this.loadPromise;
-        this.loadPromise = undefined;
-        const { cacheManager } = getEmInternalApi(this.entity.em);
-        // Sync `#cacheVersion` after `onAnyLoad`. When stale reads are pending, `onAnyLoad` bumps
-        // `ANY_WRITE_TARGET_ID`, and the next read would otherwise clear `#isLoaded`.
-        cacheManager.onAnyLoad();
-        this._maybeResetCache();
-        this.#isLoaded = true;
-      } else {
-        await this.loadPromise;
-      }
+      await (this.#loadPromise ??= this.#opts
+        .load(this.entity, opts)
+        .then(() => {
+          const { cacheManager } = getEmInternalApi(this.entity.em);
+          // Sync `#cacheVersion` after `onAnyLoad`. When stale reads are pending, `onAnyLoad` bumps
+          // `ANY_WRITE_TARGET_ID`, and the next read would otherwise clear `#isLoaded`.
+          cacheManager.onAnyLoad();
+          this._maybeResetCache();
+          this.#isLoaded = true;
+        })
+        .finally(() => {
+          // Clear failed loads too, so the next caller can retry when the target becomes available.
+          this.#loadPromise = undefined;
+        }));
     }
     return this._doGet(opts.withDeleted === true);
   }
@@ -102,7 +102,7 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     const cacheManager = this._maybeResetCache();
     if (this.#isLoaded === true) return true;
     if (this.#isLoaded === cacheManager.loadVersion) return false;
-    if (!this.opts.isLoaded(this.entity)) {
+    if (!this.#opts.isLoaded(this.entity)) {
       this.#isLoaded = cacheManager.loadVersion;
       return false;
     }
@@ -119,8 +119,8 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get isSet(): boolean {
-    this._ensureNewOrLoaded();
-    const { get } = this.opts;
+    this._ensureLoaded();
+    const { get } = this.#opts;
     return get(this.entity) !== undefined;
   }
 
@@ -147,9 +147,9 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   set(value: U): void {
     // We allow setting CustomReferences on new entities w/o being loaded
     if (!this.entity.isNewEntity) {
-      this._ensureNewOrLoaded();
+      this._ensureLoaded();
     }
-    const { set } = this.opts;
+    const { set } = this.#opts;
     if (set === undefined) {
       throw new Error(`'set' not implemented on ${this}`);
     }
@@ -157,13 +157,15 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     this.#hasBeenSet = true;
   }
 
-  get hasBeenSet() {
+  get hasBeenSet(): boolean {
     return this.#hasBeenSet;
   }
 
   toString(): string {
     return `CustomReference(entity: ${this.entity}, fieldName: ${this.fieldName})`;
   }
+
+  // Internal API
 
   get isPreloaded(): boolean {
     return false;
@@ -190,21 +192,17 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
   }
 
   get loadHint(): LoadHint<T> | undefined {
-    const { loadHint } = this.opts;
+    const { loadHint } = this.#opts;
     return typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
   }
 
   private _doGet(withDeleted: boolean): U | N {
     ensureNotDeleted(this.entity, "pending");
-    this._ensureNewOrLoaded();
-    return this._filterDeleted(this.opts.get(this.entity), withDeleted);
+    this._ensureLoaded();
+    return filterDeleted(this.#opts.get(this.entity), withDeleted);
   }
 
-  private _filterDeleted(entity: U | N, withDeleted: boolean): U | N {
-    return withDeleted || entity === undefined || !entity.isDeletedEntity ? entity : (undefined as N);
-  }
-
-  private _ensureNewOrLoaded() {
+  private _ensureLoaded(): void {
     // This should only be callable in the type system if we've already resolved this to an instance
     if (this.isLoaded) {
       return;

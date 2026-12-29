@@ -80,6 +80,10 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   extends AbstractRelationImpl<T, U>
   implements PolymorphicReference<T, U, N>
 {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+  declare [ReferenceN]: N;
+
   private loaded: U | N | undefined;
   // We need a separate boolean to b/c loaded == undefined can still mean "_isLoaded" for nullable fks.
   private _isLoaded = false;
@@ -98,15 +102,6 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     }
   }
 
-  private get _currentComponent(): PolymorphicFieldComponent | N {
-    const cstr = maybeGetConstructorFromReference(this.current());
-    return this.field.components.find((c) => c.otherMetadata().cstr === cstr) as any;
-  }
-
-  private get _isCascadeDelete(): boolean {
-    return isCascadeDelete(this, this.fieldName);
-  }
-
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
     const current = this.current();
@@ -121,29 +116,58 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     return this._filterDeleted(this.loaded!, opts);
   }
 
-  set(other: U | N): void {
-    this.setImpl(other);
+  get isLoaded(): boolean {
+    return this._isLoaded;
+  }
+
+  get get(): U | N {
+    return this._doGet({ withDeleted: false });
+  }
+
+  get getWithDeleted(): U | N {
+    return this._doGet({ withDeleted: true });
   }
 
   get isSet(): boolean {
     return this.current() !== undefined;
   }
 
-  get isLoaded(): boolean {
-    return this._isLoaded;
+  get id(): IdOf<U> {
+    return this.idMaybe || failNoId(this.entity, this.fieldName, this.current());
   }
 
-  /**
-   * Looks for an entity in `EntityManager`, b/c we may have it in memory even if
-   * our reference is not specifically loaded.
-   */
-  maybeFindEntity(): U | undefined {
-    // Check this.loaded first b/c a new entity won't have an id yet
-    const { idTaggedMaybe } = this;
-    return (
-      this.loaded ??
-      (idTaggedMaybe !== undefined ? getEmInternalApi(this.entity.em).getEntity<U>(idTaggedMaybe) : undefined)
-    );
+  get idIfSet(): IdOf<U> | N | undefined {
+    return this.idMaybe || failIfNewEntity(this.entity, this.fieldName, this.current());
+  }
+
+  get idMaybe(): IdOf<U> | undefined {
+    ensureNotDeleted(this.entity, "pending");
+    return maybeResolveReferenceToId(this.current()) as IdOf<U> | undefined;
+  }
+
+  get idTagged(): string {
+    return this.idTaggedMaybe || failNoId(this.entity, this.fieldName, this.current());
+  }
+
+  get idTaggedMaybe(): string | undefined {
+    ensureNotDeleted(this.entity, "pending");
+    return maybeResolveReferenceToId(this.current());
+  }
+
+  set(other: U | N): void {
+    this.setImpl(other);
+  }
+
+  get hasBeenSet() {
+    return this.#hasBeenSet;
+  }
+
+  public toString(): string {
+    return `PolymorphicReference(entity: ${this.entity}, fieldName: ${
+      this.fieldName
+    }, otherType: ${this._currentComponent?.otherMetadata().type}, otherFieldName: ${
+      this._currentComponent?.otherFieldName
+    }, id: ${this.id})`;
   }
 
   get isPreloaded(): boolean {
@@ -164,93 +188,30 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this._isLoaded = true;
   }
 
-  /** Marks `value` as our loaded entity, and lets the fields that were missing it recalculate. */
-  private _markLoaded(value: U | undefined): void {
-    this.loaded = value;
-    this._isLoaded = true;
-    // Hydrating a new entity calls `cacheManager.onAnyLoad()`, but we also get here when the target is already in memory or `undefined`.
-    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-  }
-
-  private _doGet(opts?: { withDeleted?: boolean }): U | N {
-    ensureNotDeleted(this.entity, "pending");
-    // This should only be callable in the type system if we've already resolved this to an instance,
-    // but, just in case we somehow got here in an unloaded state, check to see if we're already in the UoW
-    if (!this._isLoaded) {
-      const existing = this._maybeFindExisting();
-      if (existing === undefined) {
-        throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
-      }
-      this._markLoaded(existing);
+  // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
+  current(opts?: { withDeleted?: boolean }): U | TaggedId | N {
+    const current = getFieldByMetadata(this.entity, this.field);
+    if (current !== undefined && isEntity(current)) {
+      return this._filterDeleted(current as U, opts);
     }
-
-    return this._filterDeleted(this.loaded!, opts);
+    return current;
   }
 
-  get getWithDeleted(): U | N {
-    return this._doGet({ withDeleted: true });
+  /**
+   * Looks for an entity in `EntityManager`, b/c we may have it in memory even if
+   * our reference is not specifically loaded.
+   */
+  maybeFindEntity(): U | undefined {
+    // Check this.loaded first b/c a new entity won't have an id yet
+    const { idTaggedMaybe } = this;
+    return (
+      this.loaded ??
+      (idTaggedMaybe !== undefined ? getEmInternalApi(this.entity.em).getEntity<U>(idTaggedMaybe) : undefined)
+    );
   }
-
-  get get(): U | N {
-    return this._doGet({ withDeleted: false });
-  }
-
-  get id(): IdOf<U> {
-    return this.idMaybe || failNoId(this.entity, this.fieldName, this.current());
-  }
-
-  get idMaybe(): IdOf<U> | undefined {
-    ensureNotDeleted(this.entity, "pending");
-    return maybeResolveReferenceToId(this.current()) as IdOf<U> | undefined;
-  }
-
-  get idIfSet(): IdOf<U> | N | undefined {
-    return this.idMaybe || failIfNewEntity(this.entity, this.fieldName, this.current());
-  }
-
-  get idTagged(): string {
-    return this.idTaggedMaybe || failNoId(this.entity, this.fieldName, this.current());
-  }
-
-  get idTaggedMaybe(): string | undefined {
-    ensureNotDeleted(this.entity, "pending");
-    return maybeResolveReferenceToId(this.current());
-  }
-
-  get hasBeenSet() {
-    return this.#hasBeenSet;
-  }
-
-  // private impl
 
   setFromOpts(other: U): void {
     this.setImpl(other);
-  }
-
-  maybeCascadeDelete(): void {
-    if (this._isCascadeDelete) {
-      const current = this.current({ withDeleted: true });
-      if (current !== undefined && typeof current !== "string") {
-        this.entity.em.delete(current as U);
-      }
-    }
-  }
-
-  async cleanupOnEntityDeleted(): Promise<void> {
-    // if we are going to delete this relation as well, then we don't need to clean it up
-    if (this._isCascadeDelete) return;
-    const current = await this.load({ withDeleted: true });
-    if (current !== undefined) {
-      const o2m = this._getOtherRelation(current);
-      if (o2m instanceof OneToManyCollection) {
-        o2m.remove(this.entity, { requireLoaded: false });
-      } else {
-        o2m.set(undefined as any);
-      }
-    }
-    setField(this.entity, this.fieldName, undefined);
-    this.loaded = undefined as any;
-    this._isLoaded = true;
   }
 
   // Internal method used by PolymorphicReference
@@ -323,25 +284,68 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     }
   }
 
-  // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
-  current(opts?: { withDeleted?: boolean }): U | TaggedId | N {
-    const current = getFieldByMetadata(this.entity, this.field);
-    if (current !== undefined && isEntity(current)) {
-      return this._filterDeleted(current as U, opts);
+  maybeCascadeDelete(): void {
+    if (this._isCascadeDelete) {
+      const current = this.current({ withDeleted: true });
+      if (current !== undefined && typeof current !== "string") {
+        this.entity.em.delete(current as U);
+      }
     }
-    return current;
   }
 
-  public toString(): string {
-    return `PolymorphicReference(entity: ${this.entity}, fieldName: ${
-      this.fieldName
-    }, otherType: ${this._currentComponent?.otherMetadata().type}, otherFieldName: ${
-      this._currentComponent?.otherFieldName
-    }, id: ${this.id})`;
+  async cleanupOnEntityDeleted(): Promise<void> {
+    // if we are going to delete this relation as well, then we don't need to clean it up
+    if (this._isCascadeDelete) return;
+    const current = await this.load({ withDeleted: true });
+    if (current !== undefined) {
+      const o2m = this._getOtherRelation(current);
+      if (o2m instanceof OneToManyCollection) {
+        o2m.remove(this.entity, { requireLoaded: false });
+      } else {
+        o2m.set(undefined as any);
+      }
+    }
+    setField(this.entity, this.fieldName, undefined);
+    this.loaded = undefined as any;
+    this._isLoaded = true;
+  }
+
+  // private impl
+
+  private _doGet(opts?: { withDeleted?: boolean }): U | N {
+    ensureNotDeleted(this.entity, "pending");
+    // This should only be callable in the type system if we've already resolved this to an instance,
+    // but, just in case we somehow got here in an unloaded state, check to see if we're already in the UoW
+    if (!this._isLoaded) {
+      const existing = this._maybeFindExisting();
+      if (existing === undefined) {
+        throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+      }
+      this._markLoaded(existing);
+    }
+
+    return this._filterDeleted(this.loaded!, opts);
   }
 
   private _filterDeleted(entity: U | N, opts?: { withDeleted?: boolean }): U | N {
     return opts?.withDeleted === true || entity === undefined || !entity.isDeletedEntity ? entity : (undefined as N);
+  }
+
+  private get _currentComponent(): PolymorphicFieldComponent | N {
+    const cstr = maybeGetConstructorFromReference(this.current());
+    return this.field.components.find((c) => c.otherMetadata().cstr === cstr) as any;
+  }
+
+  private _maybeFindExisting(): U | undefined {
+    return this.idTaggedMaybe !== undefined ? getEmInternalApi(this.entity.em).getEntity<U>(this.idTagged) : undefined;
+  }
+
+  /** Marks `value` as our loaded entity, and lets the fields that were missing it recalculate. */
+  private _markLoaded(value: U | undefined): void {
+    this.loaded = value;
+    this._isLoaded = true;
+    // Hydrating a new entity calls `cacheManager.onAnyLoad()`, but we also get here when the target is already in memory or `undefined`.
+    getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
   }
 
   /** Returns the other relation that points back at us, i.e. we're `comment.parent_book_id` and this is `Book.comments`. */
@@ -350,13 +354,9 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     return (other as U)[component?.otherFieldName as keyof U] as any;
   }
 
-  private _maybeFindExisting(): U | undefined {
-    return this.idTaggedMaybe !== undefined ? getEmInternalApi(this.entity.em).getEntity<U>(this.idTagged) : undefined;
+  private get _isCascadeDelete(): boolean {
+    return isCascadeDelete(this, this.fieldName);
   }
-
-  declare [RelationT]: T;
-  declare [RelationU]: U;
-  declare [ReferenceN]: N;
 }
 
 /** Checks polymorphic targets at public entity-returning boundaries. */
@@ -365,16 +365,16 @@ class PluginPolymorphicReference<
   U extends Entity,
   N extends never | undefined,
 > extends PolymorphicReferenceImpl<T, U, N> {
+  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
+    return this._check(await super.load(opts));
+  }
+
   override get get(): U | N {
     return this._check(super.get);
   }
 
   override get getWithDeleted(): U | N {
     return this._check(super.getWithDeleted);
-  }
-
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | N> {
-    return this._check(await super.load(opts));
   }
 
   /** Checks visibility when returning the target entity. */

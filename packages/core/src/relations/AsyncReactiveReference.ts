@@ -1,6 +1,7 @@
 import { type Entity } from "src/Entity.ts";
 import { checkBeforeGetField } from "src/fields.ts";
 import { type ManyToOneField, ensureNotDeleted, getEmInternalApi, getMetadata } from "src/index.ts";
+import type { LoadHint } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
   type MaybeReactedEntity,
@@ -14,6 +15,7 @@ import {
   ReactiveReferenceImpl,
   type ReactiveReferenceOpts,
 } from "src/relations/ReactiveReference.ts";
+import { filterDeleted } from "src/relations/Reference.ts";
 import { checkVisibleTarget, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
 
@@ -107,9 +109,9 @@ export class AsyncReactiveReferenceImpl<
   H1 extends ReactiveHint<T>,
   N extends never | undefined,
 > extends ReactiveReferenceImpl<T, U, any, N> {
-  declare protected readonly opts: AsyncReactiveReferenceOpts<T, U, H1, N>;
   // Whether we've rerun `fn` since the last mutation to our hint, so repeated `.load()` calls don't rerun it
   #isRecalced = false;
+  declare protected readonly opts: AsyncReactiveReferenceOpts<T, U, H1, N>;
 
   constructor(entity: T, opts: AsyncReactiveReferenceOpts<T, U, H1, N>) {
     super(entity, opts);
@@ -131,16 +133,16 @@ export class AsyncReactiveReferenceImpl<
    */
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
-    return (this._recalcPromise ??= this.entity.em
+    const value = await (this._recalcPromise ??= this.entity.em
       .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
       .then(() => this.opts.asyncFn(this.entity as Reacted<T, H1>))
       .then((value) => {
         const entity = value as U | N;
         this.setImpl(entity);
-        this.markLoaded(entity);
-        // Sync after `markLoaded` because `setImpl` and `onAnyLoad` can advance our target version.
+        this._markLoaded(entity);
+        // Sync after `_markLoaded` because `setImpl` and `onAnyLoad` can advance our target version.
         // Otherwise the next check sees a version mismatch and clears `#isRecalced`, forcing `fn` to rerun.
-        this.maybeResetCache();
+        this._maybeResetCache();
         this.#isRecalced = true;
         return entity;
       })
@@ -149,10 +151,11 @@ export class AsyncReactiveReferenceImpl<
         // `NoIdError`, is retried by `ReactionsManager`
         this._recalcPromise = undefined;
       }));
+    return filterDeleted(value, opts?.withDeleted === true);
   }
 
   /** Only populate our `loadHint`, and leave our `reactiveHint`-only data in the database. */
-  override get loadHint(): any {
+  override get loadHint(): LoadHint<T> {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.opts.loadHint));
   }
@@ -164,7 +167,7 @@ export class AsyncReactiveReferenceImpl<
    * false positives, i.e. renaming one critic marks every critic's `nameTag` as maybe-dirty.
    */
   protected override get needsAsyncRecalc(): boolean {
-    this.maybeResetCache();
+    this._maybeResetCache();
     if (this.#isRecalced) return false;
     const { isValidating, rm } = getEmInternalApi(this.entity.em);
     // Validation rules can't mutate entities, so don't let them create any
@@ -179,12 +182,12 @@ export class AsyncReactiveReferenceImpl<
    * references cannot recalculate synchronously.
    */
   protected override get isPendingRecalc(): boolean {
-    const cacheManager = this.maybeResetCache();
-    return !this.#isRecalced && cacheManager.isPendingRecalc(this.targetId);
+    const cacheManager = this._maybeResetCache();
+    return !this.#isRecalced && cacheManager.isPendingRecalc(this.cacheTargetId);
   }
 
-  protected override resetCache(): void {
-    super.resetCache();
+  protected override _resetCache(): void {
+    super._resetCache();
     this.#isRecalced = false;
   }
 }

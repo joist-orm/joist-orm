@@ -1,8 +1,25 @@
-import { Author, Critic, newCritic } from "src/entities";
+import { Author, Critic, Tag, newCritic } from "src/entities";
 import { insertAuthor, insertCritic, insertTag, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("AsyncReactiveReference", () => {
+  it("honors each caller's withDeleted option when they load the same stored tag", async () => {
+    // Given a critic whose stored tag is in memory
+    await insertTag({ name: "Ann" });
+    await insertCritic({ name: "Ann", name_tag_id: 1 });
+    const em = newEntityManager();
+    const tag = await em.load(Tag, "t:1");
+    const critic = await em.load(Critic, "c:1");
+    // When two callers load the same tag
+    const visible = critic.nameTag.load();
+    const all = critic.nameTag.load({ withDeleted: true });
+    // And we delete it before either load returns
+    em.delete(tag);
+    // Then only the caller who requested deleted tags receives it
+    expect(await visible).toBeUndefined();
+    expect(await all).toBe(tag);
+  });
+
   it("creates its target with findOrCreate when one doesn't exist", async () => {
     // Given a new critic, and no tag with their name
     const em = newEntityManager();

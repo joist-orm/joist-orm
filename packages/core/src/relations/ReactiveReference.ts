@@ -19,7 +19,7 @@ import {
   maybeResolveToDbId,
   sameEntityOrDbId,
 } from "src/index.ts";
-import { isLoadedForRecalc } from "src/loading/loadHints.ts";
+import { type LoadHint, isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
   type MaybeReactedEntity,
@@ -30,8 +30,8 @@ import {
 import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
-import { type Reference, failIfNewEntity, failNoId } from "src/relations/Reference.ts";
-import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import { type Reference, failIfNewEntity, failNoId, filterDeleted } from "src/relations/Reference.ts";
+import { type ReferenceN, unloaded } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleTarget, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
@@ -109,33 +109,33 @@ export function hasReactiveReference<
 /**
  * Implements ReactiveReferences.
  *
- * This is a bit trickier than ReactiveFields, because we have to differentiate our loaded
- * between:
+ * This is a bit trickier than ReactiveFields, because a reference can be loaded in two ways:
  *
  * - our load hint is loaded, and we can directly calculate the referenced entity, or
- * - we've fetched the calculated/stored entity from the database, but not purposefully
- *   not re-calculating it (which would require fetching the load hint, which might be
- *   expensive, and defeat the point of having our field materialized in the database)
+ * - we've fetched the stored entity from the database without recalculating it. Fetching the full load hint
+ *   could be expensive and defeat the point of having our field materialized in the database.
  *
- * Further, want to support all of:
+ * Further, we want to support all of:
  *
  * - Merely having `loadHint` loaded in memory does not trigger a recalculation: when unchanged, `.get`
- *   returns the stored entity (from `#loaded` or the identity map) without running `fn` or dirtying the entity.
+ *   returns the stored entity (from `#value` or the identity map) without running `fn` or dirtying the entity.
  *
- * - When loaded & `.get` has been called, we cache the value
+ * - Once `.get` has been called, we cache the value unless we calculated it during validation.
  *
- * - When a WIP mutation happens, Joist clears `#hintLoaded` and `#cacheState`. If `loadHint` still has fresh
- *   values in memory, `.get` recalculates and returns the updated entity without an `await`.
+ * - After a WIP mutation affects our dependencies, Joist clears `#hintLoaded` and `#cacheState` on the next
+ *   check. If `loadHint` still has fresh values in memory, `.get` recalculates and returns the updated entity
+ *   without an `await`.
  *
  * - If `loadHint` doesn't have fresh values after a WIP mutation, `isLoadedForRecalc` becomes `false`. When we
  *   already hold a stored entity, `.isLoaded` stays `true` and `.get` keeps returning that entity.
- *   The next `load` populates `loadHint` and recalculates, while `em.populate` only loads the stored entity
- *   (see `loadStored`). If the caller loads `loadHint` another way, i.e. with `author.books.load()`, the next
+ *   The next `load` populates `loadHint` and recalculates if Joist queued a recalculation, while `em.populate`
+ *   only loads the stored entity (see `loadStored`). If the caller loads `loadHint` another way, the next
  *   `.get` also recalculates.
+ *
+ * I.e. if an author gains a higher-rated book, `author.favoriteBook.get` can still return the stored favorite.
+ * If the caller loads the missing data with `await author.populate({ books: "reviews" })`, the next `.get`
+ * recalculates the favorite. An `AsyncReactiveReference` always needs an async call to recalculate.
  */
-/** Sentinel for `#loaded` before the reference has loaded or calculated a value (which itself may be `undefined`). */
-const notLoaded = Symbol("notLoaded");
-
 export class ReactiveReferenceImpl<
   T extends Entity,
   U extends Entity,
@@ -150,15 +150,15 @@ export class ReactiveReferenceImpl<
   declare [ReferenceN]: N;
 
   protected readonly opts: ReactiveReferenceOpts<T, U, H, N>;
-  #loaded: U | N | typeof notLoaded = notLoaded;
+  #value: U | N | typeof unloaded = unloaded;
   // Stores `true` when `loadHint` has fresh values, `cacheManager.loadVersion` when not, or `undefined` before checking.
-  #hintLoaded: true | number | undefined = undefined;
-  // Tracks whether `#loaded` holds a cached `"stored"` or `"calculated"` entity; see `ReactiveFieldImpl.#cacheState`.
+  #hintLoaded: true | number | undefined;
+  // Tracks whether `#value` holds a cached `"stored"` or `"calculated"` entity; see `ReactiveFieldImpl.#cacheState`.
   #cacheState: false | "stored" | "calculated" = false;
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded`, `#cacheState`,
   // and subclass state (`AsyncReactiveReferenceImpl.#isRecalced`), or -1 before the first sync.
   #cacheVersion = -1;
-  #loadStoredPromise: Promise<U | N> | undefined;
+  #loadStoredPromise: Promise<void> | undefined;
   // Separate from `#loadStoredPromise`, so a recalc doesn't reuse an in-flight load of our stored value.
   // `AsyncReactiveReferenceImpl` shares this slot so it doesn't allocate a second promise field.
   protected _recalcPromise: Promise<U | N> | undefined;
@@ -185,9 +185,9 @@ export class ReactiveReferenceImpl<
    * is in memory (with either a pending recalculation, an unset field, or the stored target already in memory).
    */
   get isLoaded(): boolean {
-    if (this.#loaded !== notLoaded) return true;
+    if (this.#value !== unloaded) return true;
     if (!this._isHintLoaded()) return false;
-    return !isFieldSet(this.entity, this.fieldName) || this.isPendingRecalc || this._findStoredInMemory() !== notLoaded;
+    return !isFieldSet(this.entity, this.fieldName) || this.isPendingRecalc || this._findStoredInMemory() !== unloaded;
   }
 
   get get(): U | N {
@@ -203,29 +203,29 @@ export class ReactiveReferenceImpl<
   }
 
   get isSet(): boolean {
-    return this.current() !== undefined;
+    return this._current(false) !== undefined;
   }
 
   get id(): IdOf<U> {
-    return this.idMaybe ?? failNoId(this.entity, this.fieldName, this.current());
+    return this.idMaybe ?? failNoId(this.entity, this.fieldName, this._current(false));
   }
 
   get idIfSet(): IdOf<U> | N | undefined {
-    return this.idMaybe ?? failIfNewEntity(this.entity, this.fieldName, this.current());
+    return this.idMaybe ?? failIfNewEntity(this.entity, this.fieldName, this._current(false));
   }
 
   get idUntagged(): string {
-    return this._idUntaggedMaybe || failNoId(this.entity, this.fieldName, this.current());
+    return this._idUntaggedMaybe ?? failNoId(this.entity, this.fieldName, this._current(false));
   }
 
   get idUntaggedIfSet(): string | undefined {
-    return this._idUntaggedMaybe || failIfNewEntity(this.entity, this.fieldName, this.current());
+    return this._idUntaggedMaybe ?? failIfNewEntity(this.entity, this.fieldName, this._current(false));
   }
 
   /** Returns the tagged id of the current value. */
   get idTaggedMaybe(): TaggedId | N {
     ensureNotDeleted(this.entity, "pending");
-    const dbId = maybeResolveToDbId(this.current());
+    const dbId = maybeResolveToDbId(this._current(false));
     return (dbId === undefined ? undefined : keyToTaggedId(this.otherMeta, dbId)) as TaggedId | N;
   }
 
@@ -233,27 +233,38 @@ export class ReactiveReferenceImpl<
     fail(`Cannot set ${this.entity}.${this.fieldName} ReactiveReference directly.`);
   }
 
-  public get hasBeenSet(): boolean {
+  get hasBeenSet(): boolean {
     return true;
   }
 
-  public toString(): string {
-    return `ReactiveReference(entity: ${this.entity}, hint: ${this.loadHint}, fieldName: ${this.fieldName}, otherMeta: {
-      this.otherMeta.type
-    }, id: ${this.id})`;
+  toString(): string {
+    return `ReactiveReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, id: ${this.idMaybe})`;
   }
 
+  // Internal API
+
   /**
-   * Returns our stored entity without recalculating it, even if a mutation might have changed it.
-   *
-   * `em.populate` calls this. If we've never been calculated, i.e. on a new entity before its first flush,
-   * we calculate ourselves.
+   * Lets `em.populate` load the stored target without loading the full hint.
+   * If the reference has no stored value yet, calculate it first.
    */
   async loadStored(opts?: { withDeleted?: boolean }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
     if (!isFieldSet(this.entity, this.fieldName)) return this.recalc(opts);
-    if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
-    return this._loadStoredEntity();
+    if (!this.isLoaded) {
+      const current = this._current(true);
+      if (isEntity(current) || current === undefined) {
+        this._markLoaded(current as U | N);
+      } else {
+        await (this.#loadStoredPromise ??= getEmInternalApi(this.entity.em)
+          .loadByDbId(this.otherMeta.cstr, current)
+          .then((value) => this._markLoaded(value))
+          .finally(() => {
+            this.#loadStoredPromise = undefined;
+          }));
+      }
+    }
+    // Share the load, but let each caller choose whether to include a deleted target.
+    return this._doGet(opts?.withDeleted === true);
   }
 
   /** Whether `.get` will return a fresh (non-stale) entity, so a downstream derived field can recalculate from us. */
@@ -261,7 +272,7 @@ export class ReactiveReferenceImpl<
     if (this.isPendingRecalc || !isFieldSet(this.entity, this.fieldName)) {
       return this._isHintLoaded();
     }
-    return this.#loaded !== notLoaded || (this._isHintLoaded() && this._findStoredInMemory() !== notLoaded);
+    return this.#value !== unloaded || (this._isHintLoaded() && this._findStoredInMemory() !== unloaded);
   }
 
   /**
@@ -270,11 +281,9 @@ export class ReactiveReferenceImpl<
    */
   recalcSyncOrAsync(): Promise<U | N> | undefined {
     ensureNotDeleted(this.entity, "pending");
-    if (this._isHintLoaded()) {
-      if (this.#cacheState !== "calculated") this._doGet(false, true);
-      return undefined;
-    }
-    return this.recalc();
+    if (!this._isHintLoaded()) return this.recalc();
+    if (this.#cacheState !== "calculated") this._calculate();
+    return undefined;
   }
 
   /**
@@ -284,27 +293,25 @@ export class ReactiveReferenceImpl<
    */
   async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     ensureNotDeleted(this.entity, "pending");
-    // If `loadHint` already has fresh values, skip `populate`.
-    // Tell `_doGet` to recalculate unless `#cacheState` is `"calculated"`, so it doesn't reuse a stored entity.
     if (!opts?.forceReload && this._isHintLoaded()) {
-      return this._doGet(opts?.withDeleted === true, this.#cacheState !== "calculated");
+      if (this.#cacheState === "calculated") return this._doGet(opts?.withDeleted === true);
+      return filterDeleted(this._calculate(), opts?.withDeleted === true);
     }
-    return (this._recalcPromise ??= this.entity.em
+    const value = await (this._recalcPromise ??= this.entity.em
       .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
       .then(() => {
-        // Sync before setting `#hintLoaded = true` because `populate`'s `onAnyLoad` calls can advance our version.
-        // Otherwise `_doGet`'s `maybeResetCache()` would see the mismatch and clear `#hintLoaded`.
-        const cacheManager = this.maybeResetCache();
+        // Sync after `populate` because its `onAnyLoad` calls can advance our target version.
+        const cacheManager = this._maybeResetCache();
         this.#hintLoaded = true;
-        // Go through `_doGet` so `setField` stores our latest value before `onAnyLoad()` notifies waiting caches.
-        const result = this._doGet(opts?.withDeleted === true, true);
-        // Run `onAnyLoad()` last so stale-read resets can still advance this target's version.
+        // Store the new target before notifying downstream caches that used the previous target.
+        const result = this._calculate();
         cacheManager.onAnyLoad();
         return result;
       })
       .finally(() => {
         this._recalcPromise = undefined;
       }));
+    return filterDeleted(value, opts?.withDeleted === true);
   }
 
   get isPreloaded(): boolean {
@@ -312,54 +319,47 @@ export class ReactiveReferenceImpl<
   }
 
   preload(): void {
-    this.markLoaded(this.maybeFindEntity() as U | N);
+    this._markLoaded(this.maybeFindEntity() as U | N);
   }
 
   unload(): void {
-    this.#loaded = notLoaded;
-    this.resetCache();
+    this.#value = unloaded;
+    this._resetCache();
     this.#cacheVersion = -1;
     this.#loadStoredPromise = undefined;
     this._recalcPromise = undefined;
   }
 
-  import(other: ReactiveReferenceImpl<T, U, H, N>, findEntity: (e: U) => U): void {
-    this.#loaded = isEntity(other.#loaded) ? findEntity(other.#loaded) : other.#loaded;
+  import(source: ReactiveReferenceImpl<T, U, H, N>, findEntity: (e: U) => U): void {
+    const value = source.#value;
+    this.#value = value === unloaded || value === undefined ? value : findEntity(value);
     // Re-check `loadHint` in the receiving EM; the first read syncs with its `CacheManager`.
-    this.resetCache();
+    this._resetCache();
     this.#cacheVersion = -1;
   }
 
-  // We need to keep U in data[fieldName] to handle entities without an id assigned yet.
   current(opts?: { withDeleted?: boolean }): U | DbId | N {
-    const current = getFieldByMetadata(this.entity, this.opts.field);
-    if (current !== undefined && isEntity(current)) {
-      return this._filterDeleted(current as U, opts?.withDeleted === true);
-    }
-    return current;
+    return this._current(opts?.withDeleted === true);
   }
 
-  /** Returns the target's id, or `undefined` if the reference is unset or points to a new entity. */
+  /** Returns the target's ID, or `undefined` if the reference is unset or the target has no ID yet. */
   get idMaybe(): IdOf<U> | undefined {
     ensureNotDeleted(this.entity, "pending");
-    return dbIdToIdOf(this.otherMeta, maybeResolveToDbId(this.current()));
+    return dbIdToIdOf(this.otherMeta, maybeResolveToDbId(this._current(false)));
   }
 
-  /** Returns the target's `DbId`, or `undefined` if the reference is unset or points to a new entity. */
+  /** Returns the target's `DbId`, or `undefined` if the reference is unset or the target has no ID yet. */
   get idDbMaybe(): DbId | undefined {
-    return maybeResolveToDbId(this.current());
+    return maybeResolveToDbId(this._current(false));
   }
 
-  /**
-   * Looks for an entity in `EntityManager`, b/c we may have it in memory even if
-   * our reference is not specifically loaded.
-   */
+  /** Finds the target in memory even when the reference hasn't loaded it yet. */
   maybeFindEntity(): U | N {
-    // Check `#loaded` first b/c a new entity won't have an id yet
-    if (this.#loaded !== notLoaded && this.#loaded !== undefined) {
-      return this.#loaded;
+    // Check `#value` first because a new target may still need an ID.
+    if (this.#value !== unloaded && this.#value !== undefined) {
+      return this.#value;
     }
-    const dbId = maybeResolveToDbId(this.current());
+    const dbId = maybeResolveToDbId(this._current(false));
     return dbId !== undefined
       ? (getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, dbId) as U | N)
       : (undefined as N);
@@ -369,10 +369,10 @@ export class ReactiveReferenceImpl<
     throw new Error(`ReactiveReference ${this.entity}.${this.fieldName} cannot be set via opts`);
   }
 
-  // Internal method used by OneToManyCollection
+  /** Stores a target calculated by a synchronous or asynchronous reference. */
   setImpl(entity: U | N): void {
     ensureNotDeleted(this.entity, "pending");
-    if (sameEntityOrDbId(entity, this.current({ withDeleted: true }))) {
+    if (sameEntityOrDbId(entity, this._current(true))) {
       return;
     }
     // Store the target's `DbId` in `data`, or the entity itself if it is new and has no ID yet.
@@ -381,7 +381,7 @@ export class ReactiveReferenceImpl<
 
   maybeCascadeDelete(): void {
     if (this._isCascadeDelete) {
-      const current = this.current({ withDeleted: true });
+      const current = this._current(true);
       if (isEntity(current)) {
         this.entity.em.delete(current as U);
       }
@@ -399,7 +399,7 @@ export class ReactiveReferenceImpl<
     return this.opts.field.fieldName;
   }
 
-  public get otherMeta(): EntityMetadata<U> {
+  get otherMeta(): EntityMetadata<U> {
     return this.opts.field.otherMetadata();
   }
 
@@ -407,12 +407,12 @@ export class ReactiveReferenceImpl<
     return this.opts.reactiveHint;
   }
 
-  get loadHint(): any {
+  get loadHint(): LoadHint<T> {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
 
-  /** Whether `load` should recalculate, b/c a mutation might have made our stored entity stale. */
+  /** Whether `.load()` needs to recalculate because a mutation may have changed the target. */
   protected get needsAsyncRecalc(): boolean {
     return getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
   }
@@ -424,133 +424,89 @@ export class ReactiveReferenceImpl<
    * only sees direct `ReactionsManager` queues, not transitive upstream mutations or read-only inputs.
    */
   protected get isPendingRecalc(): boolean {
-    return getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this.targetId);
+    return getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this.cacheTargetId);
   }
 
   /** Records `value` as our loaded entity and notifies `CacheManager` so waiting caches can recalculate. */
-  protected markLoaded(value: U | N): void {
-    this.#loaded = value;
+  protected _markLoaded(value: U | N): void {
+    this.#value = value;
     this.#cacheState = false;
     getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
   }
 
-  protected get targetId(): number {
+  protected get cacheTargetId(): number {
     return requireCacheTargetId(this.opts.field, this.fieldName);
   }
 
   /** Clears `#hintLoaded`, `#cacheState`, and subclass caches when `CacheManager` advances past `#cacheVersion`. */
-  protected maybeResetCache(): CacheManager {
+  protected _maybeResetCache(): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(this.targetId);
+    const version = cacheManager.versionOf(this.cacheTargetId);
     if (this.#cacheVersion !== version) {
-      this.resetCache();
+      this._resetCache();
       this.#cacheVersion = version;
     }
     return cacheManager;
   }
 
-  protected resetCache(): void {
+  protected _resetCache(): void {
     this.#hintLoaded = undefined;
     this.#cacheState = false;
   }
 
-  // private impl
-
-  /**
-   * Returns our cached or recalculated value.
-   *
-   * This takes a `withDeleted` boolean instead of an opts object because V8 doesn't inline
-   * this method, so an opts object would be allocated on every `.get`.
-   */
-  private _doGet(withDeleted: boolean, forceRecalc = false): U | N {
+  /** Returns the cached target or recalculates it when its dependencies have changed and are loaded. */
+  private _doGet(withDeleted: boolean): U | N {
     ensureNotDeleted(this.entity, "pending");
-    const cacheManager = this.maybeResetCache();
-    // Reuse the cached value until `CacheManager` advances our target version.
-    if (this.#cacheState && !forceRecalc) {
-      return this._filterDeleted(this.#loaded as U | N, withDeleted);
-    }
-    // Merely having `loadHint` loaded in memory does not trigger a recalculation: only recalculate when
-    // `forceRecalc` is true, when this field is unset on a new entity, or when a mutation might have changed
-    // our target.
-    const shouldRecalc = forceRecalc || !isFieldSet(this.entity, this.fieldName) || this.isPendingRecalc;
+    const cacheManager = this._maybeResetCache();
+    if (this.#cacheState) return filterDeleted(this.#value as U | N, withDeleted);
+
+    const shouldRecalc = !isFieldSet(this.entity, this.fieldName) || this.isPendingRecalc;
     if (shouldRecalc && this._isHintLoaded()) {
-      return this._calculate(withDeleted);
-    } else {
-      if (this.#loaded === notLoaded && this._isHintLoaded()) {
-        // On a clean persisted reference whose `loadHint` is already in memory, reuse the stored target
-        // from the identity map without running `fn` or dirtying the entity.
-        this.#loaded = this._findStoredInMemory();
-      }
-      if (this.#loaded !== notLoaded) {
-        // Keep the stored entity when dependencies haven't changed or we can't recalculate synchronously yet.
-        // Record a stale read only when `.get` can recalculate synchronously once more data loads.
-        // `AsyncReactiveReference` never recalculates from `.get`, so `onAnyLoad` shouldn't invalidate it.
-        this.#cacheState = "stored";
-        if (this._canRecalcSynchronously) {
-          cacheManager.recordStaleRead(this.targetId, this.opts.field);
-        }
-      } else {
-        const noun = this.entity.isNewEntity ? "derived" : "loaded";
-        throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
-      }
+      return filterDeleted(this._calculate(), withDeleted);
     }
-    return this._filterDeleted(this.#loaded as U | N, withDeleted);
+
+    // A clean reference can reuse its stored target from memory without running `fn` or dirtying the entity.
+    if (this.#value === unloaded && this._isHintLoaded()) this.#value = this._findStoredInMemory();
+    if (this.#value === unloaded) {
+      const noun = this.entity.isNewEntity ? "derived" : "loaded";
+      throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
+    }
+
+    // Async references cannot recalculate from `.get` when more dependencies load.
+    this.#cacheState = "stored";
+    if (this._canRecalcSynchronously) cacheManager.recordStaleRead(this.cacheTargetId, this.opts.field);
+    return filterDeleted(this.#value, withDeleted);
   }
 
-  /**
-   * Removes pending-hard-delete (but not soft-deleted), unless explicitly asked for.
-   *
-   * Note that we leave soft-deleted entities b/c the call signature of a `book.author.get`
-   * very likely does not expect a soft-deleted entity to result in `undefined`.
-   *
-   * (Contrasted with `author.books.get` which is more intuitive to have soft-deleted
-   * entities filtered out, i.e. it doesn't fundamentally change the return type.)
-   */
-  private _filterDeleted(entity: U | N, withDeleted: boolean): U | N {
-    if (entity && !withDeleted && entity.isDeletedEntity) {
-      return undefined!;
+  /** Returns the database ID, a new entity awaiting an ID, or `undefined` if unset. */
+  private _current(withDeleted: boolean): U | DbId | N {
+    const current = getFieldByMetadata(this.entity, this.opts.field);
+    if (current !== undefined && isEntity(current)) {
+      return filterDeleted(current as U, withDeleted);
     }
-    return entity;
+    return current;
   }
 
   private get _idUntaggedMaybe(): string | undefined {
     ensureNotDeleted(this.entity, "pending");
-    const dbId = maybeResolveToDbId(this.current());
+    const dbId = maybeResolveToDbId(this._current(false));
     return dbId === undefined ? undefined : String(dbId);
   }
 
   /**
    * Returns the stored target entity from the identity map, `undefined` if the reference is unset,
-   * or `notLoaded` if the target entity isn't in memory.
+   * or `unloaded` if the target entity isn't in memory.
    */
-  private _findStoredInMemory(): U | N | typeof notLoaded {
-    const current = this.current({ withDeleted: true });
+  private _findStoredInMemory(): U | N | typeof unloaded {
+    const current = this._current(true);
     if (current === undefined || isEntity(current)) return current as U | N;
-    return getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, current) ?? notLoaded;
-  }
-
-  /** Loads our previously-calculated/materialized entity into memory. */
-  private _loadStoredEntity(): Promise<U | N> {
-    const current = this.current();
-    if (isEntity(current) || current === undefined) {
-      this.markLoaded(current as U | N);
-      return Promise.resolve(current as U | N);
-    }
-    return (this.#loadStoredPromise ??= getEmInternalApi(this.entity.em)
-      .loadByDbId(this.otherMeta.cstr, current)
-      .then((loaded) => {
-        this.markLoaded(loaded);
-        return loaded;
-      })
-      .finally(() => {
-        this.#loadStoredPromise = undefined;
-      }));
+    return getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, current) ?? unloaded;
   }
 
   /** Whether `loadHint` is loaded with fresh values so we can recalculate synchronously. */
   private _isHintLoaded(): boolean {
     if (!this._canRecalcSynchronously) return false;
-    const cacheManager = this.maybeResetCache();
+    const cacheManager = this._maybeResetCache();
     if (this.#hintLoaded === true) return true;
     if (this.#hintLoaded === cacheManager.loadVersion) return false;
     if (isLoadedForRecalc(this.entity, this.loadHint)) {
@@ -571,21 +527,18 @@ export class ReactiveReferenceImpl<
     return this.opts.fn !== undefined;
   }
 
-  private _calculate(withDeleted: boolean): U | N {
+  /** Calculates the target from the loaded hint and stores it outside validation. */
+  private _calculate(): U | N {
     const { cacheManager, isValidating } = getEmInternalApi(this.entity.em);
-    // `_doGet` calls us only when `_isHintLoaded()` is true, which requires `fn`
+    // Async references override both recalc methods and never calculate from `.get`.
     const fn = this.opts.fn!;
-    const newValue = this._filterDeleted(fn(this.entity as any) as any, withDeleted);
-    // It's cheap to set this every time we're called, i.e. even if it's not the
-    // official "being called during em.flush" update (...unless we're accessing it
-    // during the validate phase of `em.flush`, then skip it to avoid tripping up
-    // the "cannot change entities during flush" logic.)
+    const newValue = fn(this.entity as Reacted<T, H>) as U | N;
     if (!isValidating) {
       this.setImpl(newValue);
-      this.#loaded = newValue;
+      this.#value = newValue;
       // Sync after `setImpl` because an upstream reactive field recalculated inside `fn` (or a self-referential
       // write) can bump our target version while computing this fresh value.
-      this.#cacheVersion = cacheManager.versionOf(this.targetId);
+      this.#cacheVersion = cacheManager.versionOf(this.cacheTargetId);
       this.#cacheState = "calculated";
     }
     return newValue;

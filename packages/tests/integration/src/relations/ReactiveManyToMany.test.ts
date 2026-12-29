@@ -320,6 +320,23 @@ describe("ReactiveManyToMany", () => {
     expect(observedAuthors).toMatchEntity([a1]);
   });
 
+  it("updates the inverse side's get when we read getWithDeleted first after soft-deleting an author", async () => {
+    // Given a five-star review, and we already read both its active and with-deleted inverse author lists
+    await insertAuthor({ id: 1, first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "br:1", "bestReviewAuthors");
+    const [author] = review.bestReviewAuthors.get;
+    expect(review.bestReviewAuthors.getWithDeleted).toMatchEntity([author]);
+    // When we soft-delete the author and read getWithDeleted first
+    author.deletedAt = new Date();
+    expect(review.bestReviewAuthors.getWithDeleted).toMatchEntity([author]);
+    // Then get hides the soft-deleted author
+    expect(review.bestReviewAuthors.get).toEqual([]);
+  });
+
   it("does not re-query on repeated em.populate calls while dirty", async () => {
     // Given an author with a stored best review whose books aren't loaded
     await insertAuthor({ first_name: "a1" });

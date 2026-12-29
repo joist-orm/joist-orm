@@ -1060,6 +1060,40 @@ describe("OneToManyCollection", () => {
       // Then the author with two books comes first
       expect(publisher.authors.get).toMatchEntity([second, first]);
     });
+
+    it("updates getWithDeleted when we read get first after a book changes order", async () => {
+      // Given an author with two books, with b2 before b1
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 2 });
+      await insertBook({ title: "b2", author_id: 1, order: 1 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      // And we already read both the active and with-deleted lists
+      const [b2, b1] = author.books.get;
+      expect(author.books.getWithDeleted).toMatchEntity([b2, b1]);
+      // When b1 moves ahead of b2 and we read get first
+      b1.order = 0;
+      expect(author.books.get).toMatchEntity([b1, b2]);
+      // Then getWithDeleted also reflects the new order
+      expect(author.books.getWithDeleted).toMatchEntity([b1, b2]);
+    });
+
+    it("updates get when we read getWithDeleted first after soft-deleting a book", async () => {
+      // Given an author with two active books
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      await insertBook({ title: "b2", author_id: 1, order: 2 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      // And we already read both the active and with-deleted lists
+      const [b1, b2] = author.books.get;
+      expect(author.books.getWithDeleted).toMatchEntity([b1, b2]);
+      // When we soft-delete b1 and read getWithDeleted first
+      b1.deletedAt = jan1;
+      expect(author.books.getWithDeleted).toMatchEntity([b1, b2]);
+      // Then get hides the soft-deleted book
+      expect(author.books.get).toMatchEntity([b2]);
+    });
   });
 
   it("updates unloaded o2m collections when an m2o id changes before its owners load", async () => {

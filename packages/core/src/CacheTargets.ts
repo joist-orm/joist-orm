@@ -1,6 +1,19 @@
 import { type EntityMetadata, type Field, getBaseMeta, getMetadata, getMetadataForField } from "src/EntityMetadata.ts";
 import { getLazyFields } from "src/getProperties.ts";
 import type { ReactiveTarget } from "src/reactivity/reactiveHints.ts";
+import { fail } from "src/utils.ts";
+
+/** Reserved target id for version-checked caches that reset on every write (such as collections with an untrackable `orderBy`). */
+export const ANY_WRITE_TARGET_ID = 0;
+
+// Total number of cache targets installed at boot (slot 0 is `ANY_WRITE_TARGET_ID`).
+// `CacheManager` sizes its `#targetVersions` `Uint32Array` from this count.
+let cacheTargetCount = 0;
+
+/** Returns the size of `CacheManager`'s version-counter array. */
+export function getCacheTargetCount(): number {
+  return cacheTargetCount || fail("CacheTargets.install has not been called yet");
+}
 
 /**
  * Boot-time builder that assigns each cache target a schema-wide target id and computes the
@@ -14,13 +27,14 @@ export class CacheTargets {
   /**
    * Reverse map from a target id to the derived `Field` copies in its inheritance family (base + subtypes),
    * used by `install` to expand transitive chains (`#familyFieldsByTargetId.length` is the next free id).
-   * Reactive methods and collection views are leaf targets and keep an empty array.
+   * We reserve slot 0 for `ANY_WRITE_TARGET_ID`. Reactive methods and collection views are leaf targets and
+   * keep an empty array.
    *
    * I.e. `#familyFieldsByTargetId[2]` holds `Publisher.favoriteAuthor`, `SmallPublisher.favoriteAuthor`, and
    * `LargePublisher.favoriteAuthor`; looking up each in `#direct` finds downstream cache target ids like
    * `Publisher.favoriteAuthorName` (target id 5).
    */
-  readonly #familyFieldsByTargetId: Field[][] = [];
+  readonly #familyFieldsByTargetId: Field[][] = [[]];
 
   /**
    * Maps each trigger `Field` to the cache target ids it invalidates (direct at first; `install` expands transitive hops).
@@ -58,8 +72,12 @@ export class CacheTargets {
         if (field.kind === "o2m" && field.orderBy) {
           const sort = field.otherMetadata().allFields[field.orderBy.field];
           // Custom getters and synchronous derivations lack reactive hints, so Joist cannot tell
-          // which edits change the sort order. Reset these collections on every write.
-          if (!sort || ("derived" in sort && sort.derived === "sync")) continue;
+          // which edits change the sort order. Map these collections to `ANY_WRITE_TARGET_ID` so
+          // every write invalidates them without adding slot 0 to any trigger list.
+          if (!sort || ("derived" in sort && sort.derived === "sync")) {
+            this.#namesFor(meta).set(field.fieldName, ANY_WRITE_TARGET_ID);
+            continue;
+          }
         }
 
         // Collection views are leaf targets: `#getOrCreateTargetId` leaves `#familyFieldsByTargetId[targetId]` empty
@@ -167,13 +185,20 @@ export class CacheTargets {
       meta.overwriteCacheTargetIds = sorted(overwrite);
       meta.deleteCacheTargetIds = sorted(deletion);
     }
+    cacheTargetCount = this.#familyFieldsByTargetId.length;
+  }
+
+  /** Returns the target-id map for `meta`'s inheritance family, creating it if missing. */
+  #namesFor(meta: EntityMetadata): Map<string, number> {
+    const base = getBaseMeta(meta);
+    let names = this.#targetIdsByFamily.get(base);
+    if (!names) this.#targetIdsByFamily.set(base, (names = new Map()));
+    return names;
   }
 
   /** Returns the cache target id for `name` within `meta`'s inheritance family, allocating one if needed. */
   #getOrCreateTargetId(meta: EntityMetadata, name: string): number {
-    const base = getBaseMeta(meta);
-    let names = this.#targetIdsByFamily.get(base);
-    if (!names) this.#targetIdsByFamily.set(base, (names = new Map()));
+    const names = this.#namesFor(meta);
     let targetId = names.get(name);
     if (targetId === undefined) {
       targetId = this.#familyFieldsByTargetId.length;

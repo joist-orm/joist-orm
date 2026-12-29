@@ -1,3 +1,8 @@
+# Performance & Memory
+
+- Do not add JS private `#` methods or getters to high-instantiation classes (relations, properties, `InstanceData`, entities), especially classes already using `private _...` helpers. Any `#` method or getter makes V8 add an 8-byte private-brand slot to every instance.
+- JS private `#` fields do not add a brand slot and are fine on high-instantiation classes.
+
 # Testing
 
 - Use integration tests as the primary coverage: real PostgreSQL schema -> real introspection -> real codegen -> public ORM behavior.

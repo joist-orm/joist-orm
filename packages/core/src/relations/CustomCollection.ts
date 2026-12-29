@@ -50,14 +50,8 @@ export class CustomCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, readonly U[]>
   implements Collection<T, U>
 {
-  /** Selects public interception once for custom, derived, and through collections. */
-  static create<T extends Entity, U extends Entity>(
-    entity: T,
-    opts: CustomCollectionOpts<T, U>,
-  ): CustomCollection<T, U> {
-    const Relation = hasVisibilityHook(entity) ? PluginCustomCollection : CustomCollection;
-    return new Relation<T, U>(entity, opts);
-  }
+  declare [RelationT]: T;
+  declare [RelationU]: U;
 
   private loadPromise: Promise<void> | undefined;
   #hasBeenSet = false;
@@ -68,53 +62,20 @@ export class CustomCollection<T extends Entity, U extends Entity>
   // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#isLoaded`, `#get`, and `#getWithDeleted` (-1 before the first sync).
   #cacheVersion = -1;
 
+  /** Selects public interception once for custom, derived, and through collections. */
+  static create<T extends Entity, U extends Entity>(
+    entity: T,
+    opts: CustomCollectionOpts<T, U>,
+  ): CustomCollection<T, U> {
+    const Relation = hasVisibilityHook(entity) ? PluginCustomCollection : CustomCollection;
+    return new Relation<T, U>(entity, opts);
+  }
+
   constructor(
     entity: T,
     private opts: CustomCollectionOpts<T, U>,
   ) {
     super(entity);
-  }
-
-  get get(): readonly U[] {
-    return this._doGet(false);
-  }
-
-  get getWithDeleted(): readonly U[] {
-    return this._doGet(true);
-  }
-
-  get isLoaded(): boolean {
-    const cacheManager = this._maybeResetCache();
-    if (this.#isLoaded === true) return true;
-    if (this.#isLoaded === cacheManager.loadVersion) return false;
-    if (!this.opts.isLoaded(this.entity)) {
-      this.#isLoaded = cacheManager.loadVersion;
-      return false;
-    }
-    this.#isLoaded = true;
-    return true;
-  }
-
-  /** Clears `#isLoaded` and both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
-  private _maybeResetCache(): CacheManager {
-    const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(ANY_WRITE_TARGET_ID);
-    if (this.#cacheVersion !== version) {
-      this._resetCache();
-      this.#cacheVersion = version;
-    }
-    return cacheManager;
-  }
-
-  private _resetCache(): void {
-    this.#isLoaded = undefined;
-    this.#get = undefined;
-    this.#getWithDeleted = undefined;
-  }
-
-  get loadHint(): LoadHint<T> | undefined {
-    const { loadHint } = this.opts;
-    return typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
   }
 
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
@@ -146,11 +107,40 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return this._doGet(opts.withDeleted === true);
   }
 
-  get isPreloaded(): boolean {
-    return false;
+  get isLoaded(): boolean {
+    const cacheManager = this._maybeResetCache();
+    if (this.#isLoaded === true) return true;
+    if (this.#isLoaded === cacheManager.loadVersion) return false;
+    if (!this.opts.isLoaded(this.entity)) {
+      this.#isLoaded = cacheManager.loadVersion;
+      return false;
+    }
+    this.#isLoaded = true;
+    return true;
   }
 
-  preload(): void {
+  get get(): readonly U[] {
+    return this._doGet(false);
+  }
+
+  get getWithDeleted(): readonly U[] {
+    return this._doGet(true);
+  }
+
+  async find(id: IdOf<U>): Promise<U | undefined> {
+    id = normalizeTaggedId(id) as IdOf<U>;
+    if (!this.isLoaded) {
+      await this.load();
+    }
+    const { find } = this.opts;
+    if (find === undefined) {
+      return this._doGet(false).find((other) => other.id === id);
+    } else {
+      return find(this.entity, id);
+    }
+  }
+
+  async includes(other: U): Promise<boolean> {
     throw new Error("Not implemented");
   }
 
@@ -169,27 +159,6 @@ export class CustomCollection<T extends Entity, U extends Entity>
     } else {
       fail(`'set' not implemented and not inferrable from 'add'/'remove' on ${this}`);
     }
-  }
-
-  setFromOpts(values: U[]): void {
-    this.set(values);
-  }
-
-  async find(id: IdOf<U>): Promise<U | undefined> {
-    id = normalizeTaggedId(id) as IdOf<U>;
-    if (!this.isLoaded) {
-      await this.load();
-    }
-    const { find } = this.opts;
-    if (find === undefined) {
-      return this._doGet(false).find((other) => other.id === id);
-    } else {
-      return find(this.entity, id);
-    }
-  }
-
-  async includes(other: U): Promise<boolean> {
-    throw new Error("Not implemented");
   }
 
   add(other: U): void {
@@ -212,19 +181,30 @@ export class CustomCollection<T extends Entity, U extends Entity>
     this._resetAfterMutation();
   }
 
-  /**
-   * Clears any-write caches because custom callbacks can change membership without writing a Joist field.
-   *
-   * When a callback writes a Joist field or reloads a relation, Joist clears its reactive caches.
-   * Reactive hints cannot watch a custom collection directly, so other reactive caches stay intact.
-   */
-  private _resetAfterMutation(): void {
-    getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
+  get hasBeenSet() {
+    return this.#hasBeenSet;
+  }
+
+  toString(): string {
+    return `CustomCollection(entity: ${this.entity}, fieldName: ${this.fieldName})`;
+  }
+
+  get isPreloaded(): boolean {
+    return false;
+  }
+
+  preload(): void {
+    throw new Error("Not implemented");
+  }
+
+  setFromOpts(values: U[]): void {
+    this.set(values);
   }
 
   // these callbacks should be no-ops as they ought to be handled by the underlying relations
-  async cleanupOnEntityDeleted(): Promise<void> {}
   maybeCascadeDelete(): void {}
+
+  async cleanupOnEntityDeleted(): Promise<void> {}
 
   /** Finds this CustomCollections field name by looking in the entity for the key that we're assigned to. */
   get fieldName(): string {
@@ -232,12 +212,9 @@ export class CustomCollection<T extends Entity, U extends Entity>
     return Object.entries(this.entity).filter((e) => e[1] === this)[0]?.[0];
   }
 
-  get hasBeenSet() {
-    return this.#hasBeenSet;
-  }
-
-  toString(): string {
-    return `CustomCollection(entity: ${this.entity}, fieldName: ${this.fieldName})`;
+  get loadHint(): LoadHint<T> | undefined {
+    const { loadHint } = this.opts;
+    return typeof loadHint === "function" ? loadHint(this.entity) : loadHint;
   }
 
   private _doGet(withDeleted: boolean): readonly U[] {
@@ -268,13 +245,42 @@ export class CustomCollection<T extends Entity, U extends Entity>
     fail(`${this.entity}.${this.fieldName} was not loaded`);
   }
 
-  declare [RelationT]: T;
-  declare [RelationU]: U;
+  /** Clears `#isLoaded` and both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): CacheManager {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    const version = cacheManager.versionOf(ANY_WRITE_TARGET_ID);
+    if (this.#cacheVersion !== version) {
+      this._resetCache();
+      this.#cacheVersion = version;
+    }
+    return cacheManager;
+  }
+
+  private _resetCache(): void {
+    this.#isLoaded = undefined;
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
+  }
+
+  /**
+   * Clears any-write caches because custom callbacks can change membership without writing a Joist field.
+   *
+   * When a callback writes a Joist field or reloads a relation, Joist clears its reactive caches.
+   * Reactive hints cannot watch a custom collection directly, so other reactive caches stay intact.
+   */
+  private _resetAfterMutation(): void {
+    getEmInternalApi(this.entity.em).cacheManager.invalidateAnyWrite();
+  }
 }
 
 /** Intercepts the custom relation result after its business callbacks have run. */
 class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomCollection<T, U> {
   readonly #visible = new VisibleMembersCache<U>(this);
+
+  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
+  }
 
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
@@ -290,11 +296,6 @@ class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomC
   override get getWithDeleted(): readonly U[] {
     const members = runInTrustedContext(() => super.getWithDeleted);
     return this.#visible.read(members, true);
-  }
-
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    const members = await runInTrustedContext(() => super.load(opts));
-    return this.#visible.read(members, opts.withDeleted);
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {

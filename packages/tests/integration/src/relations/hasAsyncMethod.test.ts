@@ -124,28 +124,28 @@ describe("hasAsyncMethod", () => {
     expect(author.taggedBooksWithTitle.call("Programming", "Featured")).toMatchEntity([{ title: "Programming" }]);
   });
 
-  it("clears other caches before rethrowing an onInvalidate error during hydration", async () => {
-    // Given Ann with a book and Bob, both with cached lists of matching books
+  it("invalidates cached results lazily on the next call when hydrating a watched entity row", async () => {
+    // Given Ann with a book and a cached list of matching books
     await insertAuthor({ first_name: "Ann" });
-    await insertAuthor({ first_name: "Bob" });
     await insertBook({ author_id: 1, title: "Programming" });
+    await insertTag({ name: "Featured" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
     const em = newEntityManager();
     const ann = await em.load(Author, "a:1", "taggedBooksWithTitle");
-    const bob = await em.load(Author, "a:2", "taggedBooksWithTitle");
-    ann.taggedBooksWithTitle.call("Programming", "Featured");
-    bob.taggedBooksWithTitle.call("Programming", "Featured");
-    // And the application fails to clear Ann's results
-    jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementationOnce(() => {
-      throw new Error("Failed to clear Ann's results");
-    });
+    const clear = jest.spyOn(ann.transientFields.taggedBooks, "clear");
+    expect(ann.taggedBooksWithTitle.call("Programming", "Featured")).toMatchEntity([{ title: "Programming" }]);
+    // Then the initial call does not trigger onInvalidate
+    expect(clear).toHaveBeenCalledTimes(0);
     // When Joist replaces Ann's book row with fresh data
-    const rows = [{ id: 1, author_id: 1, title: "Updated" }];
-    // Then Joist reports the failure after clearing Bob's results
-    expect(() => em.hydrate(Book, rows, { overwriteExisting: true })).toThrow("Failed to clear Ann's results");
-    // When Joist overwrites a `Book` row, it invalidates every cache watching `Book`'s stored fields,
-    // including both Ann's and Bob's `taggedBooksWithTitle`. Even after Ann's callback throws, Joist
-    // finishes resetting Bob's cache before rethrowing.
-    expect(bob.transientFields.taggedBooks.size).toBe(0);
+    em.hydrate(Book, [{ id: 1, author_id: 1, title: "Updated" }], { overwriteExisting: true });
+    // Then onInvalidate has not run yet
+    expect(clear).toHaveBeenCalledTimes(0);
+    // When we call taggedBooksWithTitle again
+    expect(ann.taggedBooksWithTitle.call("Updated", "Featured")).toMatchEntity([{ title: "Updated" }]);
+    // Then onInvalidate ran once before recomputing, and does not run again on a repeated call
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(ann.taggedBooksWithTitle.call("Updated", "Featured")).toMatchEntity([{ title: "Updated" }]);
+    expect(clear).toHaveBeenCalledTimes(1);
   });
 
   it("preserves cached results when hydrating an unwatched entity row", async () => {
@@ -154,9 +154,12 @@ describe("hasAsyncMethod", () => {
     const em = newEntityManager();
     const ann = await em.load(Author, "a:1", "taggedBooksWithTitle");
     ann.taggedBooksWithTitle.call("Programming", "Featured");
+    const clear = jest.spyOn(ann.transientFields.taggedBooks, "clear");
     // When Joist overwrites Ann's row even though `taggedBooksWithTitle` does not watch `Author` fields
     em.hydrate(Author, [{ id: 1, first_name: "Anne" }], { overwriteExisting: true });
-    // Then the cached results stay intact
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    // Then the cached results stay intact without running onInvalidate
+    expect(clear).toHaveBeenCalledTimes(0);
     expect(ann.transientFields.taggedBooks.size).toBe(1);
   });
 
@@ -167,14 +170,17 @@ describe("hasAsyncMethod", () => {
     const em = newEntityManager();
     const ann = await em.load(Author, "a:1", "taggedBooksWithTitle");
     ann.taggedBooksWithTitle.call("Programming", "Featured");
+    const clear = jest.spyOn(ann.transientFields.taggedBooks, "clear");
     const sourcePublisher = await newEntityManager().load(Publisher, "p:1");
-    // When we import the unrelated publisher
+    // When we import the unrelated publisher and call the method again
     em.importEntity(sourcePublisher);
-    // Then the cached results stay intact
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    // Then the cached results stay intact without running onInvalidate
+    expect(clear).toHaveBeenCalledTimes(0);
     expect(ann.transientFields.taggedBooks.size).toBe(1);
   });
 
-  it("runs onInvalidate once after importEntity finishes installing imported books", async () => {
+  it("runs onInvalidate once on the next load after importEntity installs imported books", async () => {
     // Given an author with an empty cached list of matching books
     await insertAuthor({ first_name: "Ann" });
     const em = newEntityManager();
@@ -191,36 +197,15 @@ describe("hasAsyncMethod", () => {
     });
     // When we import Ann's books into the original entity manager
     em.importEntity(sourceAnn, "books");
-    // Then onInvalidate runs once after both books are installed
+    // Then onInvalidate has not run mid-import
+    expect(countsInCallback).toEqual([]);
+    // When we next load taggedBooksWithTitle
+    await ann.taggedBooksWithTitle.load("Programming", "Featured");
+    // Then onInvalidate runs once and sees both imported books
     expect(countsInCallback).toEqual([2]);
   });
 
-  it("clears other caches before rethrowing an onInvalidate error during a field update", async () => {
-    // Given two authors with cached lists of matching books
-    await insertAuthor({ first_name: "Ann" });
-    await insertAuthor({ first_name: "Bob" });
-    await insertBook({ author_id: 1, title: "Programming" });
-    const em = newEntityManager();
-    const ann = await em.load(Author, "a:1", ["taggedBooksWithTitle", "books"]);
-    const bob = await em.load(Author, "a:2", "taggedBooksWithTitle");
-    ann.taggedBooksWithTitle.call("Programming", "Featured");
-    bob.taggedBooksWithTitle.call("Programming", "Featured");
-    // And the application fails to clear Ann's results
-    jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementationOnce(() => {
-      throw new Error("Failed to clear Ann's results");
-    });
-    // When a watched book field changes
-    const book = ann.books.get[0];
-    // Then Joist reports the failure after clearing Bob's results
-    expect(() => {
-      book.title = "Updated";
-    }).toThrow("Failed to clear Ann's results");
-    // `CacheManager` resets every registered `Author.taggedBooksWithTitle` when `Book.title` changes,
-    // so Joist still clears Bob's results even after Ann's callback throws.
-    expect(bob.transientFields.taggedBooks.size).toBe(0);
-  });
-
-  it("clears collection caches before running onInvalidate during a field update", async () => {
+  it("runs onInvalidate on the next call after a book is soft-deleted and sees the updated collection", async () => {
     // Given an author with a book and a cached list of matching books
     await insertAuthor({ first_name: "Ann" });
     await insertBook({ author_id: 1, title: "Programming" });
@@ -234,13 +219,15 @@ describe("hasAsyncMethod", () => {
     jest.spyOn(ann.transientFields.taggedBooks, "clear").mockImplementationOnce(() => {
       visibleBooksInCallback = ann.books.get.length;
     });
-    // When we soft-delete the author's book
+    // When we soft-delete the author's book and then call the method again
     ann.books.get[0].deletedAt = new Date();
-    // Then onInvalidate sees the updated books collection without the soft-deleted book
+    expect(visibleBooksInCallback).toBeUndefined();
+    ann.taggedBooksWithTitle.call("Programming", "Featured");
+    // Then onInvalidate ran on the next call and saw the updated books collection without the soft-deleted book
     expect(visibleBooksInCallback).toBe(0);
   });
 
-  it("calls onInvalidate once when a forced reload refreshes a method and its dependencies", async () => {
+  it("calls onInvalidate once on the next call after a forced reload refreshes a method and its dependencies", async () => {
     // Given an author with a cached list of matching books
     await insertAuthor({ first_name: "Ann" });
     const em = newEntityManager();
@@ -249,7 +236,12 @@ describe("hasAsyncMethod", () => {
     const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
     // When Joist reloads the method and its underlying collection
     await em.populate(author, { hint: "taggedBooksWithTitle", forceReload: true });
-    // Then the application's invalidation callback clears the results once
+    // Then onInvalidate has not run yet
+    expect(clear).toHaveBeenCalledTimes(0);
+    // When we call the method twice after the forced reload
+    author.taggedBooksWithTitle.call("Programming", "Featured");
+    author.taggedBooksWithTitle.call("Programming", "Featured");
+    // Then the application's invalidation callback cleared the results once
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
@@ -274,50 +266,68 @@ describe("hasAsyncMethod", () => {
     },
   );
 
-  it("invalidates an application cache through another method's primitive dependencies before flush", async () => {
+  it("invalidates an application cache on the next call after primitive dependencies change before flush", async () => {
     // Given a persisted author with cached results
     const em = newEntityManager();
     const author = newAuthor(em);
-    const book = newBook(em, { author, title: "Original" });
+    const tag = newTag(em, { name: "Featured" });
+    const book = newBook(em, { author, title: "Original", tags: [tag] });
     await em.flush();
-    await author.taggedBooksWithTitle.load("first", "Featured");
-    await author.taggedBooksWithTitle.load("second", "Featured");
-    // When a title declared by booksWithTitle changes
+    await author.taggedBooksWithTitle.load("Original", "Featured");
+    await author.taggedBooksWithTitle.load("Revised", "Featured");
+    const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
+    // When a title declared by booksWithTitle changes twice before the next call
+    book.title = "Intermediate";
     book.title = "Revised";
-    // Then taggedBooksWithTitle's application cache is already empty
-    expect(author.transientFields.taggedBooks.size).toBe(0);
+    // Then onInvalidate has not run yet
+    expect(clear).toHaveBeenCalledTimes(0);
+    // When we call taggedBooksWithTitle again
+    const books = author.taggedBooksWithTitle.call("Revised", "Featured");
+    // Then onInvalidate ran once, clearing stale entries, and returns the updated match
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(books).toMatchEntity([book]);
+    expect([...author.transientFields.taggedBooks.keys()]).toEqual([JSON.stringify(["Revised", "Featured"])]);
   });
 
-  it("invalidates an application cache when book membership changes before flush", async () => {
+  it("invalidates an application cache on the next call when book membership changes before flush", async () => {
     // Given an author with cached results and a book owned by another author
     const em = newEntityManager();
     const author = newAuthor(em);
-    const book = newBook(em, { author: newAuthor(em) });
+    const tag = newTag(em, { name: "Featured" });
+    const book = newBook(em, { author: newAuthor(em), title: "Moved", tags: [tag] });
     await em.flush();
-    await author.taggedBooksWithTitle.load("first", "Featured");
-    // When the book moves to this author
+    expect(await author.taggedBooksWithTitle.load("Moved", "Featured")).toEqual([]);
+    const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
+    // When the book moves to this author and we call the method again
     book.author.set(author);
-    // Then the method's application cache is already empty
-    expect(author.transientFields.taggedBooks.size).toBe(0);
+    expect(clear).toHaveBeenCalledTimes(0);
+    const books = await author.taggedBooksWithTitle.load("Moved", "Featured");
+    // Then onInvalidate cleared the stale entry and the method returns the moved book
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(books).toMatchEntity([book]);
   });
 
-  it("invalidates an application cache for m2m membership before flush", async () => {
+  it("invalidates an application cache on the next call for m2m membership before flush", async () => {
     // Given an author's book and an existing tag
     const em = newEntityManager();
     const author = newAuthor(em);
-    const book = newBook(em, { author });
+    const book = newBook(em, { author, title: "Tagged" });
     const tag = newTag(em, { name: "Featured" });
     await em.flush();
-    await author.taggedBooksWithTitle.load("first", "Featured");
-    // When the book gains a tag
+    expect(await author.taggedBooksWithTitle.load("Tagged", "Featured")).toEqual([]);
+    const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
+    // When the book gains a tag and we call the method again
     book.tags.add(tag);
-    // Then the method's application cache is already empty
-    expect(author.transientFields.taggedBooks.size).toBe(0);
-    // When the application rebuilds its cache and the tag is removed
-    await author.taggedBooksWithTitle.load("first", "Featured");
+    expect(clear).toHaveBeenCalledTimes(0);
+    expect(await author.taggedBooksWithTitle.load("Tagged", "Featured")).toMatchEntity([book]);
+    // Then onInvalidate ran once and the method returns the tagged book
+    expect(clear).toHaveBeenCalledTimes(1);
+    // When the tag is removed and we call the method again
     book.tags.remove(tag);
-    // Then the new registration is invalidated too
-    expect(author.transientFields.taggedBooks.size).toBe(0);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(await author.taggedBooksWithTitle.load("Tagged", "Featured")).toEqual([]);
+    // Then onInvalidate ran again and the method drops the untagged book
+    expect(clear).toHaveBeenCalledTimes(2);
   });
 
   it("preserves cached results for unrelated fields and entity types", async () => {
@@ -329,10 +339,13 @@ describe("hasAsyncMethod", () => {
     await em.flush();
     await author.taggedBooksWithTitle.load("first", "Featured");
     await author.taggedBooksWithTitle.load("second", "Featured");
-    // When unrelated fields change
+    const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
+    // When unrelated fields change and we call the method again
     author.firstName = "Changed";
     publisher.name = "Changed";
-    // Then all cached results survive
+    author.taggedBooksWithTitle.call("first", "Featured");
+    // Then all cached results survive without running onInvalidate
+    expect(clear).toHaveBeenCalledTimes(0);
     expect([...author.transientFields.taggedBooks.keys()]).toEqual([
       JSON.stringify(["first", "Featured"]),
       JSON.stringify(["second", "Featured"]),
@@ -345,27 +358,32 @@ describe("hasAsyncMethod", () => {
     const em = newEntityManager();
     const author = await em.load(Author, "a:1", ["taggedBooksWithTitle", "comments"]);
     author.taggedBooksWithTitle.call("Programming", "Featured");
+    const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
     // When Joist force-reloads the author's comments, outside `taggedBooksWithTitle`'s reactive hint
     await em.populate(author, { hint: "comments", forceReload: true });
-    // Then the cached results stay intact
+    author.taggedBooksWithTitle.call("Programming", "Featured");
+    // Then the cached results stay intact without running onInvalidate
+    expect(clear).toHaveBeenCalledTimes(0);
     expect(author.transientFields.taggedBooks.size).toBe(1);
   });
 
-  it("invalidates cached results when force-reloading a watched m2m collection", async () => {
+  it("invalidates cached results on the next load when force-reloading a watched m2m collection", async () => {
     // Given an author with an untagged book and an empty cached result
     await insertAuthor({ first_name: "Ann" });
     await insertBook({ author_id: 1, title: "Programming" });
     const em = newEntityManager();
     const author = await em.load(Author, "a:1", ["taggedBooksWithTitle", "books"]);
     author.taggedBooksWithTitle.call("Programming", "Featured");
+    const clear = jest.spyOn(author.transientFields.taggedBooks, "clear");
     // And another transaction adds the Featured tag to the book
     await insertTag({ name: "Featured" });
     await insertBookToTag({ book_id: 1, tag_id: 1 });
     // When Joist force-reloads the book's tags
     await em.populate(author.books.get[0], { hint: "tags", forceReload: true });
-    // Then `taggedBooksWithTitle` clears its cache and returns the newly tagged book
-    expect(author.transientFields.taggedBooks.size).toBe(0);
+    // Then `taggedBooksWithTitle` clears its cache lazily on the next load and returns the newly tagged book
+    expect(clear).toHaveBeenCalledTimes(0);
     expect(await author.taggedBooksWithTitle.load("Programming", "Featured")).toMatchEntity([{ title: "Programming" }]);
+    expect(clear).toHaveBeenCalledTimes(1);
   });
 
   it("invalidates an application cache when Joist assigns ids", async () => {
@@ -422,5 +440,28 @@ describe("hasAsyncMethod", () => {
     // Then the method is loaded and returns the book ids
     assertLoaded(author, "cachedIdsOfBooks");
     expect(author.cachedIdsOfBooks.call()).toEqual(["b:1"]);
+  });
+
+  it("re-checks a reactive async method without onInvalidate only when a watched field changes", async () => {
+    // Given an author whose booksWithTitle method has cached that its dependencies are loaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ author_id: 1, title: "Programming" });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "booksWithTitle");
+    const book = await em.load(Book, "b:1");
+    const checkBooksLoaded = jest.spyOn(author.books, "isLoaded", "get");
+    expect(author.booksWithTitle.isLoaded).toBe(true);
+    expect(checkBooksLoaded).toHaveBeenCalledTimes(1);
+    // When an unrelated author field changes
+    author.firstName = "Annie";
+    // Then booksWithTitle keeps its cached loaded state without re-checking its books
+    expect(author.booksWithTitle.isLoaded).toBe(true);
+    expect(checkBooksLoaded).toHaveBeenCalledTimes(1);
+    // When a watched book title changes
+    book.title = "Updated";
+    // Then booksWithTitle re-checks its dependencies and returns the updated match
+    expect(author.booksWithTitle.isLoaded).toBe(true);
+    expect(checkBooksLoaded).toHaveBeenCalledTimes(2);
+    expect(author.booksWithTitle.call("Updated")).toMatchEntity([{ title: "Updated" }]);
   });
 });

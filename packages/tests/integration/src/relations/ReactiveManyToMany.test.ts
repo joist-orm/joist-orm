@@ -294,30 +294,22 @@ describe("ReactiveManyToMany", () => {
     expect(ensureLoaded(author, "bestReviews").bestReviews.get.length).toBe(1);
   });
 
-  it("updates the inverse side before onInvalidate runs during recalc", async () => {
-    // Given an author whose books and reviews are loaded while bestReviews isn't loaded, and a second author
+  it("updates the inverse side when bestReviews recalculates during load", async () => {
+    // Given an author whose books and reviews are loaded while bestReviews isn't loaded
     await insertAuthor({ id: 1, first_name: "a1" });
-    await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
     await insertBook({ author_id: 1, title: "b1" });
     await insertBookReview({ book_id: 1, rating: 5 });
     await insertBookReview({ id: 2, book_id: 1, rating: 3 });
     await insertAuthorToBestReview({ author_id: 1, book_review_id: 1 });
     const em = newEntityManager();
     const a1 = await em.load(Author, "a:1", { books: { reviews: "bestReviewAuthors" } });
-    const a2 = await em.load(Author, "a:2");
     const review2 = a1.books.get[0].reviews.get[1];
-    // And review2's rating rises to 5 while a2 has a stale numberOfBooks whose onInvalidate reads review2's inverse
+    // And review2's rating rises to 5 so it now qualifies as a best review
     review2.rating = 5;
-    a2.firstName = "a2-renamed";
-    expect(a2.numberOfBooks.get).toBe(1);
-    let observedAuthors: Author[] | undefined;
-    a2.transientFields.onNumberOfBooksInvalidate = () => {
-      observedAuthors = [...review2.bestReviewAuthors.get];
-    };
     // When we load a1's bestReviews, recalculating membership from the already-loaded books and reviews
     await a1.bestReviews.load();
-    // Then a2's onInvalidate saw the updated inverse membership including a1
-    expect(observedAuthors).toMatchEntity([a1]);
+    // Then review2's inverse collection includes a1
+    expect(review2.bestReviewAuthors.get).toMatchEntity([a1]);
   });
 
   it("updates the inverse side's get when we read getWithDeleted first after soft-deleting an author", async () => {

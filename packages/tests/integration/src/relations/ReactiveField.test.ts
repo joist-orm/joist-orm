@@ -545,7 +545,7 @@ describe("ReactiveField", () => {
       expect(publisher.titlesOfFavoriteBooks.get).toBe("b2");
     });
 
-    it("recalculates even if onInvalidate reads the field while its data is loading", async () => {
+    it("recalculates without recursing when onInvalidate re-entrantly reads the field", async () => {
       // Given an author with a stored number of books, whose books aren't loaded
       await insertAuthor({ first_name: "a1", number_of_books: 1 });
       await insertBook({ author_id: 1, title: "b1" });
@@ -554,36 +554,19 @@ describe("ReactiveField", () => {
       // And we read the stored number after the author gains a second book
       newBook(em, { author });
       expect(author.numberOfBooks.get).toBe(1);
-      // And onInvalidate reads the number again
+      // And onInvalidate re-entrantly reads the number again
+      let invalidations = 0;
       author.transientFields.onNumberOfBooksInvalidate = () => {
-        author.numberOfBooks.get;
+        invalidations++;
+        expect(author.numberOfBooks.get).toBe(2);
       };
-      // When we load the author's books
+      // When we load the author's books and read the book count
       await author.books.load();
-      // Then we count both books
+      expect(invalidations).toBe(0);
       expect(author.numberOfBooks.get).toBe(2);
-    });
-
-    it("still recalculates other fields after another field's onInvalidate throws", async () => {
-      // Given two authors with a stored number of books, whose books aren't loaded
-      await insertAuthor({ first_name: "a1", number_of_books: 1 });
-      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
-      await insertBook({ author_id: 2, title: "b1" });
-      const em = newEntityManager();
-      const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"]);
-      // And we read the stored numbers after a2 gains a second book
-      newBook(em, { author: a2 });
-      expect(a1.numberOfBooks.get).toBe(1);
-      expect(a2.numberOfBooks.get).toBe(1);
-      // And a1's onInvalidate throws
-      a1.transientFields.onNumberOfBooksInvalidate = () => {
-        throw new Error("Failed to clear a1's number");
-      };
-      // When we load a2's books
-      await expect(a2.books.load()).rejects.toThrow("Failed to clear a1's number");
-      // Then we still count both of a2's books
-      await a2.books.load();
-      expect(a2.numberOfBooks.get).toBe(2);
+      // Then onInvalidate ran once without recursing and the count is cached for repeated reads
+      expect(author.numberOfBooks.get).toBe(2);
+      expect(invalidations).toBe(1);
     });
 
     it("recalculates once we load the missing data for an upstream reactive field", async () => {
@@ -607,31 +590,27 @@ describe("ReactiveField", () => {
       expect(author.numberOfPublicReviews2.get).toBe(0);
     });
 
-    it("recalculates a dependent field even if onInvalidate reads it while a ReactiveReference loads", async () => {
-      // Given a publisher with a stored list of favorite titles, whose author's favorite book isn't loaded
-      await insertPublisher({ name: "p1" });
-      await insertAuthor({ first_name: "a1", publisher_id: 1 });
-      await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
+    it("recalculates stale upstream and downstream fields once missing data loads", async () => {
+      // Given an author with a stored count of public reviews and a review whose comment is unloaded
+      await insertAuthor({ first_name: "a1", age: 30, graduated: new Date() });
+      await update("authors", { id: 1, numberOfPublicReviews2: 1 });
       await insertBook({ author_id: 1, title: "b1" });
-      await update("authors", { id: 1, favorite_book_id: 1 });
-      await update("publishers", { id: 1, titles_of_favorite_books: "stored" });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true, is_test: false });
+      await insertComment({ parent_book_review_id: 1, text: "great book" });
       const em = newEntityManager();
-      const publisher = await em.load(Publisher, "p:1", "authors");
-      const a2 = await em.load(Author, "a:2");
-      const book = await em.load(Book, "b:1");
-      // And we rename the book and rename a2, so a2's numberOfBooks is stale while a1's favoriteBook stays clean
-      book.title = "b2";
-      a2.firstName = "a2-renamed";
-      // And we read both stored fields, and a2's onInvalidate reads the publisher's titles
-      expect(publisher.titlesOfFavoriteBooks.get).toBe("stored");
-      expect(a2.numberOfBooks.get).toBe(1);
-      a2.transientFields.onNumberOfBooksInvalidate = () => {
-        publisher.titlesOfFavoriteBooks.get;
-      };
-      // When we populate the author's favorite book, whose target is already in memory
-      await em.populate(publisher.authors.get[0], "favoriteBook");
-      // Then the publisher recalculates with the book's new title
-      expect(publisher.titlesOfFavoriteBooks.get).toBe("b2");
+      const author = await em.load(Author, "a:1", { books: "reviews" });
+      const review = author.books.get[0].reviews.get[0];
+      const comment = await em.load(Comment, "comment:1");
+      // And the comment changes to a test comment while the review's comment relation is unloaded
+      comment.text = "Test";
+      // And both the upstream review flag and downstream author count cache their stale stored values
+      expect(review.isTest.get).toBe(false);
+      expect(author.numberOfPublicReviews2.get).toBe(1);
+      // When the review loads its comment
+      await review.comment.load();
+      // Then both derived fields discard their stale stored values and recalculate
+      expect(review.isTest.get).toBe(true);
+      expect(author.numberOfPublicReviews2.get).toBe(0);
     });
 
     it("recalculates a multi-hop derived chain once we load the missing data", async () => {
@@ -655,7 +634,7 @@ describe("ReactiveField", () => {
       expect(review.isTestChain.get).toBe(true);
     });
 
-    it("does not fire onInvalidate a second time on an unrelated load after a mutation already reset the field", async () => {
+    it("fires onInvalidate once on the next read after multiple mutations and an unrelated load", async () => {
       // Given an author with a stored book count whose books aren't loaded, and an unrelated tag in the database
       await insertAuthor({ first_name: "a1", number_of_books: 1 });
       await insertTag({ name: "t1" });
@@ -669,16 +648,19 @@ describe("ReactiveField", () => {
       author.transientFields.onNumberOfBooksInvalidate = () => {
         invalidations++;
       };
-      // And a second mutation already resets the cached stale read
+      // When a second mutation occurs and an unrelated entity loads before the next read
       author.firstName = "a1-renamed";
-      expect(invalidations).toBe(1);
-      // When we load an unrelated entity
       await em.load(Tag, "t:1");
-      // Then onInvalidate does not fire again
+      // Then onInvalidate has not fired yet
+      expect(invalidations).toBe(0);
+      // When we read numberOfBooks twice
+      expect(author.numberOfBooks.get).toBe(1);
+      expect(author.numberOfBooks.get).toBe(1);
+      // Then onInvalidate fired once on the first read and not again
       expect(invalidations).toBe(1);
     });
 
-    it("resorts a downstream collection before firing onInvalidate on a stale field", async () => {
+    it("resorts a downstream collection before onInvalidate runs on the next read", async () => {
       // Given a publisher whose authors collection is ordered by numberOfBooks ASC
       await insertPublisher({ name: "p1" });
       await insertAuthor({ id: 1, first_name: "a1", publisher_id: 1, number_of_books: 1 });
@@ -696,9 +678,11 @@ describe("ReactiveField", () => {
       a1.transientFields.onNumberOfBooksInvalidate = () => {
         observedAuthors = [...publisher.authors.get];
       };
-      // When we load a1's books
+      // When we load a1's books and then read a1's book count
       await a1.books.load();
-      // Then onInvalidate saw the re-sorted authors with a1 now after a2
+      expect(observedAuthors).toBeUndefined();
+      expect(a1.numberOfBooks.get).toBe(3);
+      // Then onInvalidate ran on the next read and saw the re-sorted authors with a1 now after a2
       expect(observedAuthors).toMatchEntity([a2, a1]);
     });
 
@@ -718,14 +702,15 @@ describe("ReactiveField", () => {
       a1.transientFields.onNumberOfBooksInvalidate = () => {
         invalidations++;
       };
-      // When we flush with no database work and then load an unrelated tag
+      // When we flush with no database work, load an unrelated tag, and read a1's book count again
       await em.flush();
       await em.load(Tag, "t:1");
+      expect(a1.numberOfBooks.get).toBe(1);
       // Then a1's onInvalidate never fired
       expect(invalidations).toBe(0);
     });
 
-    it("fires onInvalidate once when both an upstream and downstream derived field are read stale", async () => {
+    it("fires onInvalidate once on the next read when both an upstream and downstream derived field are read stale", async () => {
       // Given a review whose isTestChain field watches isTest, which watches the review's unloaded o2o comment
       await insertAuthor({ first_name: "a1" });
       await insertBook({ author_id: 1, title: "b1" });
@@ -747,9 +732,13 @@ describe("ReactiveField", () => {
       };
       // When we load the review's o2o comment
       await review.comment.load();
-      // Then the downstream field invalidated once and recalculates to true
-      expect(invalidations).toBe(1);
+      // Then onInvalidate has not run yet
+      expect(invalidations).toBe(0);
+      // When we read the downstream field twice
       expect(review.isTestChain.get).toBe(true);
+      expect(review.isTestChain.get).toBe(true);
+      // Then the downstream field invalidated once and recalculated to true
+      expect(invalidations).toBe(1);
     });
 
     it("does not query when calling load() on a field that is only transitively dirty", async () => {
@@ -911,33 +900,55 @@ describe("ReactiveField", () => {
     expect(author.numberOfPublicReviews2.get).toBe(0);
   });
 
-  it("recalculates and flushes a field on one entity when another entity's onInvalidate reads it", async () => {
-    // Given two authors who each have one book and a cached book count
-    await insertAuthor({ id: 1, first_name: "a1", number_of_books: 1 });
-    await insertAuthor({ id: 2, first_name: "a2", number_of_books: 1 });
-    await insertBook({ id: 1, author_id: 1, title: "b1" });
-    await insertBook({ id: 2, author_id: 2, title: "b2" });
-    const em = newEntityManager();
-    const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"], "books");
-    expect(a1.numberOfBooks.get).toBe(1);
-    expect(a2.numberOfBooks.get).toBe(1);
-    // And a1's onInvalidate reads a2's books and book count before a2's count resets
-    let observedA2Books: number | undefined;
-    a1.transientFields.onNumberOfBooksInvalidate = () => {
-      observedA2Books = a2.books.get.length;
-      void a2.numberOfBooks.get;
-    };
-    // When we soft-delete a2's book and flush
-    a2.books.get[0].deletedAt = new Date();
-    await em.flush();
-    // Then a1's onInvalidate saw a2's updated books and a2 still flushes its recalculated book count
-    expect(observedA2Books).toBe(0);
-    expect(a1.numberOfBooks.get).toBe(1);
-    expect(a2.numberOfBooks.get).toBe(0);
-    expect(await select("authors")).toMatchObject([
-      { id: 1, number_of_books: 1 },
-      { id: 2, number_of_books: 0 },
-    ]);
+  describe("onInvalidate", () => {
+    it("does not fire on initial read, and fires once lazily on the next read after upstream mutations", async () => {
+      // Given a persisted author with one book and an onInvalidate counter
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      let invalidations = 0;
+      let booksInCallback: number | undefined;
+      author.transientFields.onNumberOfBooksInvalidate = () => {
+        invalidations++;
+        booksInCallback = author.books.get.length;
+      };
+      // When we read numberOfBooks for the first time
+      expect(author.numberOfBooks.get).toBe(1);
+      // Then onInvalidate does not fire on initial read
+      expect(invalidations).toBe(0);
+      // When we add two books before reading again
+      newBook(em, { author });
+      newBook(em, { author });
+      // Then onInvalidate does not fire mid-mutation
+      expect(invalidations).toBe(0);
+      // When we read numberOfBooks twice
+      expect(author.numberOfBooks.get).toBe(3);
+      expect(author.numberOfBooks.get).toBe(3);
+      // Then onInvalidate fired once on the first read and saw the updated books collection
+      expect(invalidations).toBe(1);
+      expect(booksInCallback).toBe(3);
+    });
+
+    it("fires once during a forced reload when the field was previously cached", async () => {
+      // Given a persisted author whose book count has been read
+      await insertAuthor({ first_name: "a1", number_of_books: 1 });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      expect(author.numberOfBooks.get).toBe(1);
+      let invalidations = 0;
+      author.transientFields.onNumberOfBooksInvalidate = () => {
+        invalidations++;
+      };
+      // And another transaction inserts a second book
+      await insertBook({ title: "b2", author_id: 1 });
+      // When we force-reload numberOfBooks and then read it again
+      expect(await author.numberOfBooks.load({ forceReload: true })).toBe(2);
+      expect(author.numberOfBooks.get).toBe(2);
+      // Then onInvalidate fired once before recalculating
+      expect(invalidations).toBe(1);
+    });
   });
 
   describe("dirty tracking", () => {
@@ -1345,24 +1356,28 @@ describe("ReactiveField", () => {
     expect(a.search.get).toBe("a:1 a1 b1");
   });
 
-  it("clears an application intermediate cache before flush and resumes tracking on recalculation", async () => {
+  it("clears an application intermediate cache lazily on the next read and resumes tracking on recalculation", async () => {
     // Given an author whose book count has populated an application-owned cache
     const em = newEntityManager();
     const author = newAuthor(em);
     await em.flush();
     await author.numberOfBooks.load();
+    expect(author.transientFields.numberOfBooksCache).toBe(0);
     // When a book joins the author's collection
     newBook(em, { author });
-    // Then the intermediate cache is cleared before flush
-    expect(author.transientFields.numberOfBooksCache).toBeUndefined();
-    // When the field is recalculated from the new membership
+    // Then the intermediate cache stays intact until the next read
+    expect(author.transientFields.numberOfBooksCache).toBe(0);
+    // When the field is read from the new membership
     const count = author.numberOfBooks.get;
-    // Then the application cache was rebuilt with the new count
+    // Then onInvalidate cleared the old cache and the application cache was rebuilt with the new count
     expect(count).toBe(1);
-    // When another book joins after recalculation
+    expect(author.transientFields.numberOfBooksCache).toBe(1);
+    // When another book joins after recalculation and we read again
     newBook(em, { author });
-    // Then automatic tracking clears the rebuilt cache
-    expect(author.transientFields.numberOfBooksCache).toBeUndefined();
+    expect(author.transientFields.numberOfBooksCache).toBe(1);
+    // Then lazy invalidation clears the rebuilt cache and recalculates
+    expect(author.numberOfBooks.get).toBe(2);
+    expect(author.transientFields.numberOfBooksCache).toBe(2);
   });
 
   it("preserves an application intermediate cache for unrelated writes", async () => {
@@ -1371,9 +1386,15 @@ describe("ReactiveField", () => {
     const author = newAuthor(em);
     await em.flush();
     await author.numberOfBooks.load();
-    // When a field outside the count's dependencies changes
+    let invalidations = 0;
+    author.transientFields.onNumberOfBooksInvalidate = () => {
+      invalidations++;
+    };
+    // When a field outside the count's dependencies changes and we read again
     author.lastName = "Changed";
-    // Then the cached intermediate value survives
+    expect(author.numberOfBooks.get).toBe(0);
+    // Then the cached intermediate value survives without running onInvalidate
+    expect(invalidations).toBe(0);
     expect(author.transientFields.numberOfBooksCache).toBe(0);
   });
 
@@ -1409,5 +1430,24 @@ describe("ReactiveField", () => {
     // Then both subtypes reflect their new favorite authors immediately
     expect(small.favoriteAuthorName.get).toBe("Ann");
     expect(large.favoriteAuthorName.get).toBe("Dan");
+  });
+
+  it("recalculates and flushes a field after a second edit invalidates its cache", async () => {
+    // Given a persisted book and an author whose search field has no onInvalidate callback
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "books");
+    const book = author.books.get[0];
+    // And we edit the book's title and read author.search so it caches the calculated text
+    book.title = "b2";
+    expect(author.search.get).toBe("a:1 a1 b2");
+    // When the book's title changes again and we flush without reading search first
+    book.title = "b3";
+    await em.flush();
+    // Then Joist recalculates and saves the latest search text
+    const [row] = await select("authors");
+    expect(row.search).toBe("a:1 a1 b3");
+    expect(author.search.get).toBe("a:1 a1 b3");
   });
 });

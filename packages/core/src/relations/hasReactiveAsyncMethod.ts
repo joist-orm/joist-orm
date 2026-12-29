@@ -1,4 +1,4 @@
-import type { ReactiveCacheable } from "src/CacheManager.ts";
+import type { CacheManager } from "src/CacheManager.ts";
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
@@ -8,6 +8,11 @@ import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { AsyncMethodM, AsyncMethodPopulateSecret } from "src/relations/AsyncMethodSymbols.ts";
 import { type AsyncMethod } from "src/relations/hasAsyncMethod.ts";
+import { fail } from "src/utils.ts";
+
+// Sentinel `#cacheVersion` set by `load({ forceReload: true })` so the next read calls `onInvalidate`
+// even when `loadHint` had no relations whose reload bumped `CacheManager`'s version counter.
+const FORCE_INVALIDATE = -2;
 
 /** Creates an explicitly reactive method without memoizing results or running it during flush. */
 export function hasReactiveAsyncMethod<T extends Entity, const H extends ReactiveHint<T>, A extends unknown[], V>(
@@ -22,12 +27,19 @@ export function hasReactiveAsyncMethod<T extends Entity, const H extends Reactiv
   });
 }
 
-export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>, A extends unknown[], V>
-  implements AsyncMethod<T, A, V>, ReactiveCacheable
-{
+export class ReactiveAsyncMethodImpl<
+  T extends Entity,
+  H extends ReactiveHint<T>,
+  A extends unknown[],
+  V,
+> implements AsyncMethod<T, A, V> {
   [AsyncMethodM]: undefined;
+  cacheTargetId?: number;
   // Stores `true` when loaded, `cacheManager.epoch` when unloaded, or `undefined` when unchecked.
   private loaded: true | number | undefined;
+  // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `loaded` (-1 before the first sync,
+  // or `FORCE_INVALIDATE` after a forced reload so the next read runs `onInvalidate`).
+  #cacheVersion = -1;
   private loadPromise: Promise<unknown> | undefined;
 
   constructor(
@@ -48,8 +60,10 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
       try {
         await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload: true });
       } finally {
-        // Even a failed reload can replace some dependencies. Let the application clear stale results.
-        this.resetCache();
+        // Even a failed reload can replace some dependencies. Clear `loaded`, and mark a previously cached
+        // method for lazy `onInvalidate` on its next read or call.
+        this.loaded = undefined;
+        if (this.#cacheVersion !== -1) this.#cacheVersion = FORCE_INVALIDATE;
       }
     } else if (!this.isLoaded) {
       this.loadPromise ??= this.entity.em.populate(this.entity, this.loadHint);
@@ -82,28 +96,38 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
   }
 
   get isLoaded(): boolean {
+    const cacheManager = this._maybeResetCache();
     if (this.loaded === true) return true;
-    const { cacheManager } = getEmInternalApi(this.entity.em);
     if (this.loaded === cacheManager.epoch) return false;
     if (isLoaded(this.entity, this.loadHint)) {
       this.loaded = true;
-      cacheManager.register(this);
       return true;
     }
     this.loaded = cacheManager.epoch;
     return false;
   }
 
-  /** Clears application state synchronously, before the next calculation or flush. */
-  resetCache(): void {
-    // Skip notifying when this method isn't loaded (e.g. reloading a dependency already reset it before `finally` ran).
-    if (this.loaded !== true) return;
-    this.loaded = undefined;
-    this.onInvalidate?.(this.entity);
-  }
-
   get loadHint() {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
+  }
+
+  private get _targetId(): number {
+    return this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+  }
+
+  /** Clears `loaded` and calls `onInvalidate` lazily when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): CacheManager {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    const version = cacheManager.versionOf(this._targetId);
+    if (this.#cacheVersion !== version) {
+      const wasCached = this.#cacheVersion !== -1;
+      this.loaded = undefined;
+      // Update `#cacheVersion` before calling `onInvalidate` so a re-entrant read inside the callback
+      // cannot trigger `onInvalidate` again in infinite recursion.
+      this.#cacheVersion = version;
+      if (wasCached) this.onInvalidate?.(this.entity);
+    }
+    return cacheManager;
   }
 }

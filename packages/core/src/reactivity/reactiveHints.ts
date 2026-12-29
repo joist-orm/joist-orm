@@ -16,7 +16,15 @@ import {
   getMetadata,
 } from "src/EntityMetadata.ts";
 import { getProperties } from "src/getProperties.ts";
-import type { LoadHint, Loadable, Loaded } from "src/loading/loadHints.ts";
+import { isDeleted } from "src/InstanceData.ts";
+import {
+  type LoadHint,
+  type Loadable,
+  type Loaded,
+  isUnloadedM2o,
+  m2oNotPeekable,
+  peekUncreatedM2o,
+} from "src/loading/loadHints.ts";
 import { type NormalizeHint, type SuffixSeperator, normalizeHint, suffixRe } from "src/normalizeHints.ts";
 import { type AsyncMethod, AsyncMethodImpl, type LoadedMethod } from "src/relations/hasAsyncMethod.ts";
 import { ReactiveAsyncMethodImpl } from "src/relations/hasReactiveAsyncMethod.ts";
@@ -47,7 +55,7 @@ import {
   RecursiveParentsCollectionImpl,
 } from "src/relations/RecursiveCollection.ts";
 import type { FieldsOf, RelationsOf } from "src/typeMap.ts";
-import { fail, flatAndUnique, mergeNormalizedHints } from "src/utils.ts";
+import { fail, mergeNormalizedHints } from "src/utils.ts";
 
 /** The keys in `T` that rules & hooks can react to. */
 export type Reactable<T extends Entity> =
@@ -517,70 +525,90 @@ export async function followReverseHint(
   entities: Entity[],
   reverseHint: string[],
 ): Promise<Entity[]> {
-  // Start at the current (unique) entities
+  // Deduplicate the starting entities so we walk each one once.
   let current = new Set(entities);
-  const paths = [...reverseHint];
-  // And "walk backwards" through the reverse hint
-  while (paths.length) {
-    const path = paths.shift()!;
-    const [fieldName, viaType] = path.split("@");
-    const promises = new Array(current.size);
-    // The path might touch either a reference or a collection
-    for (const c of current as Set<any>) {
-      const relation = c[fieldName];
-      // If `!relation`, I'd really like to `fail`, but atm we're knowingly creating invalid reversals for when
-      // a ReactiveField depends on a ReactiveReference; b/c RRs lack an "other side", we cannot walk them in
-      // reverse, and so for awhile we "supported" the RF -> RR pattern by relying on a totally-read-only reactive
-      // hint -> dropped during reversal.
-      //
-      // However, we still emit read-only targets so `CacheManager` can clear these RFs when mutations
-      // happen before the first flush. `CacheManager` invalidates by changed field without walking
-      // reverse paths, so a missing RR reversal does not break it.
-      if (!relation) continue;
-      // fail(`Attempting to react for ${reactionName} for ${c.toString()}, but there is no "reverse walkable" field ${c.constructor.name}.${fieldName}`,);
-      const currentValuePromise = maybeApplyTypeFilter(relation.load(), viaType);
-      // Always wait for the relation itself
-      promises.push(currentValuePromise);
-      // If we're going from Book.author back to Author to re-validate the Author.books collection,
-      // see if Book.author has changed, so we can re-validate both the old author's books and the
-      // new author's books.
-      const field = getMetadata(c).allFields[fieldName];
-      const fieldKind = field?.kind;
-      const isManyToMany = fieldKind === "m2m";
-      // See jsdoc comment about why this is only necessary for references...
-      if (field && (field.kind === "m2o" || field.kind === "poly")) {
-        for (const value of getInstanceData(c).getReferenceHistory(fieldName)) {
-          promises.push(maybeApplyTypeFilter(loadReferenceHistoryValue(c, field, value), viaType));
+  // Walk backwards through the reverse hint one hop at a time.
+  for (let p = 0; p < reverseHint.length; p++) {
+    const [fieldName, viaType] = reverseHint[p].split("@");
+    const next = new HopResults(viaType);
+
+    try {
+      // Each hop can cross a reference or a collection.
+      for (const c of current) {
+        const field = getMetadata(c).allFields[fieldName];
+        let handledCurrent = false;
+        let relation: any;
+
+        // Peek non-derived m2os from the FK and identity map so we avoid allocating a reference object and a promise.
+        if (field?.kind === "m2o" && !field.derived) {
+          const peeked = peekUncreatedM2o(c, fieldName);
+          if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
+            // Match `ManyToOneReference.load()`, which skips hard-deleted targets and keeps soft-deleted ones.
+            if (peeked !== undefined && !isDeleted(peeked)) next.add(peeked);
+            handledCurrent = true;
+          }
+        }
+
+        if (!handledCurrent) {
+          relation = (c as any)[fieldName];
+          // If `!relation`, I'd really like to `fail`, but atm we're knowingly creating invalid reversals for when
+          // a ReactiveField depends on a ReactiveReference; b/c RRs lack an "other side", we cannot walk them in
+          // reverse, and so for awhile we "supported" the RF -> RR pattern by relying on a totally-read-only reactive
+          // hint -> dropped during reversal.
+          //
+          // However, we still emit read-only targets so `CacheManager` can clear these RFs when mutations
+          // happen before the first flush. `CacheManager` invalidates by changed field without walking
+          // reverse paths, so a missing RR reversal does not break it.
+          if (!relation) continue;
+          // fail(`Attempting to react for ${reactionName} for ${c.toString()}, but there is no "reverse walkable" field ${c.constructor.name}.${fieldName}`,);
+
+          // Read loaded non-derived relations synchronously via `.get`, which applies the same delete filters as `.load()`.
+          if (isSyncReadableRelationField(field) && relation.isLoaded) {
+            next.add(relation.get);
+          } else {
+            next.addPromise(relation.load());
+          }
+        }
+
+        // If we're going from Book.author back to Author to re-validate the Author.books collection,
+        // see if Book.author has changed, so we can re-validate both the old author's books and the
+        // new author's books.
+        // See jsdoc comment about why this is only necessary for references...
+        if (field && (field.kind === "m2o" || field.kind === "poly")) {
+          for (const value of getInstanceData(c).getReferenceHistory(fieldName)) {
+            const resolved = resolveReferenceHistoryValue(c, field, value);
+            if (resolved === undefined) continue;
+            if (isEntity(resolved)) next.add(resolved);
+            else next.addPromise(resolved);
+          }
+        } else if (field?.kind === "m2m") {
+          const m2m = relation as ManyToManyCollection<any, any>;
+          const joinRows = getEmInternalApi(m2m.entity.em).joinRows(m2m);
+          // Include targets from removed join rows so the other side still reacts when a caller unlinks them.
+          next.add(joinRows.removedFor(m2m, c) as Entity[]);
+        } else if (relation instanceof RecursiveParentsCollectionImpl) {
+          // Walk up the old parents.
+          const { m2oFieldName } = relation;
+          const m2oField = getMetadata(c).allFields[m2oFieldName] as ManyToOneField;
+          for (const value of getInstanceData(c).getReferenceHistory(m2oFieldName)) {
+            const oldParent = resolveReferenceHistoryValue(c, m2oField, value);
+            if (oldParent === undefined) continue;
+            const promise = isEntity(oldParent)
+              ? loadOldParentWithAncestors(oldParent, fieldName)
+              : oldParent.then((resolved) => (resolved ? loadOldParentWithAncestors(resolved, fieldName) : undefined));
+            next.addPromise(promise);
+          }
         }
       }
-      if (isManyToMany) {
-        const m2m = c[fieldName] as ManyToManyCollection<any, any>;
-        const joinRows = getEmInternalApi(m2m.entity.em).joinRows(m2m);
-        // Return a tuple of [currentRows, removedRows]
-        promises.push(joinRows.removedFor(m2m, c));
-      }
-      // Walk up the old parents
-      if (relation instanceof RecursiveParentsCollectionImpl) {
-        const { m2oFieldName } = relation;
-        const m2oField = getMetadata(c).allFields[m2oFieldName] as ManyToOneField;
-        for (const value of getInstanceData(c).getReferenceHistory(m2oFieldName)) {
-          promises.push(
-            // First load the old parent itself
-            loadReferenceHistoryValue(c, m2oField, value).then((oldParent) => {
-              if (!oldParent) return undefined;
-              // And then resolve its fieldName=parentsRecursive
-              const oldParentRecursiveParents = (oldParent as any)[fieldName];
-              return oldParentRecursiveParents.load().then((parents: any) => {
-                return [oldParent, ...parents];
-              });
-            }),
-          );
-        }
-      }
+    } catch (err) {
+      // I.e. `book1.author` is still loading when a plugin denies `book2.author`. We never reach `finish()`,
+      // so a later failure to load `book1.author` would be an unhandled rejection.
+      next.ignorePending();
+      throw err;
     }
-    const nextLevel = await Promise.all(promises);
-    // Make a new set so that we dedupe as we go
-    current = flatAndUnique(nextLevel);
+
+    const finished = next.finish();
+    current = finished instanceof Promise ? await finished : finished;
   }
   return [...current];
 }
@@ -695,33 +723,116 @@ export interface ReactiveTarget {
   path: string[];
 }
 
-function maybeApplyTypeFilter(loadPromise: Promise<Entity | Entity[] | undefined>, viaType: string | undefined) {
-  if (viaType) {
-    return loadPromise.then((loaded) => {
-      if (Array.isArray(loaded)) {
-        return loaded.filter((e) => isTypeOrSubType(e, viaType));
-      } else if (loaded && isTypeOrSubType(loaded, viaType)) {
-        return loaded;
-      } else {
-        return undefined;
-      }
-    });
+/** Reports whether `followReverseHint` can read a loaded relation on `field` via `.get` instead of `.load()`. */
+function isSyncReadableRelationField(field: Field | undefined): boolean {
+  if (!field) return false;
+  switch (field.kind) {
+    case "m2o":
+    case "m2m":
+      // Derived relations (`ReactiveReference`, `ReactiveManyToMany`) can report `isLoaded` while stale,
+      // so they must still go through `.load()`.
+      return !field.derived;
+    case "o2m":
+    case "o2o":
+    case "poly":
+      return true;
+    default:
+      return false;
   }
-  return loadPromise;
 }
 
-/** Loads a remembered reference value so reverse-hint walking can revisit it. */
-function loadReferenceHistoryValue(
+/**
+ * Collects one reverse-hint hop's entities while preserving input order when sync and async results mix.
+ *
+ * Sync results enter `#entities` directly until an async load arrives. After that, later sync results queue
+ * behind the load so they do not leapfrog it.
+ */
+class HopResults {
+  readonly #entities = new Set<Entity>();
+  // Optional entity type from a polymorphic hop like `parent@Author`; `#addToEntities` drops entities of other types
+  // so only matching targets (and their subtypes) enter `#entities`.
+  readonly #viaType: string | undefined;
+  #pending: (Entity | Entity[] | undefined | Promise<Entity | Entity[] | undefined>)[] | undefined;
+
+  constructor(viaType: string | undefined) {
+    this.#viaType = viaType;
+  }
+
+  /** Adds a synchronously resolved entity or list, queueing it behind any in-flight async loads. */
+  add(value: Entity | Entity[] | undefined): void {
+    if (value === undefined || (Array.isArray(value) && value.length === 0)) return;
+    if (this.#pending !== undefined) {
+      this.#pending.push(value);
+    } else {
+      this.#addToEntities(value);
+    }
+  }
+
+  /** Queues an async load so `finish()` adds its result in input order. */
+  addPromise(promise: Promise<Entity | Entity[] | undefined>): void {
+    (this.#pending ??= []).push(promise);
+  }
+
+  /**
+   * Attaches no-op rejection handlers to queued loads so they don't trigger unhandled rejections
+   * when a later entity in the hop throws synchronously before `finish()` runs.
+   */
+  ignorePending(): void {
+    for (const value of this.#pending ?? []) {
+      if (value instanceof Promise) value.catch(() => {});
+    }
+  }
+
+  /** Returns the next hop's deduplicated entities synchronously when no async loads are queued. */
+  finish(): Set<Entity> | Promise<Set<Entity>> {
+    if (this.#pending === undefined) return this.#entities;
+    return this.#finishAsync(this.#pending);
+  }
+
+  async #finishAsync(
+    pending: (Entity | Entity[] | undefined | Promise<Entity | Entity[] | undefined>)[],
+  ): Promise<Set<Entity>> {
+    for (const value of await Promise.all(pending)) {
+      this.#addToEntities(value);
+    }
+    return this.#entities;
+  }
+
+  #addToEntities(value: Entity | Entity[] | undefined): void {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const entity = value[i];
+        if (this.#viaType === undefined || isTypeOrSubType(entity, this.#viaType)) {
+          this.#entities.add(entity);
+        }
+      }
+    } else if (value !== undefined && (this.#viaType === undefined || isTypeOrSubType(value, this.#viaType))) {
+      this.#entities.add(value);
+    }
+  }
+}
+
+/** Resolves a remembered reference value from memory when possible, or loads it from the database. */
+function resolveReferenceHistoryValue(
   entity: Entity,
   field: ManyToOneField | PolymorphicField,
   value: any,
-): Promise<Entity | undefined> {
-  if (isEntity(value)) return Promise.resolve(value);
-  if (value === undefined) return Promise.resolve(undefined);
-  // Polymorphic references keep tagged IDs in history so the single slot carries the target entity type.
-  if (field.kind === "poly")
-    return isId(value) ? (entity.em.load(value) as Promise<Entity>) : Promise.resolve(undefined);
-  return getEmInternalApi(entity.em).loadByDbId(field.otherMetadata().cstr, value);
+): Entity | undefined | Promise<Entity | undefined> {
+  if (value === undefined || isEntity(value)) return value;
+  const api = getEmInternalApi(entity.em);
+  // Polymorphic references store tagged IDs in history so one slot carries the target entity type.
+  if (field.kind === "poly") {
+    if (!isId(value)) return undefined;
+    return api.getEntity(value) ?? (entity.em.load(value) as Promise<Entity>);
+  }
+  const otherMeta = field.otherMetadata();
+  return api.getEntityByDbId(otherMeta, value) ?? api.loadByDbId(otherMeta.cstr, value);
+}
+
+/** Loads the recursive ancestors of `oldParent` and returns `[oldParent, ...ancestors]`. */
+function loadOldParentWithAncestors(oldParent: Entity, fieldName: string): Promise<Entity[]> {
+  const oldParentRecursiveParents = (oldParent as any)[fieldName];
+  return oldParentRecursiveParents.load().then((parents: Entity[]) => [oldParent, ...parents]);
 }
 
 /** Returns true if `entity` is exactly `typeName` or a subtype of `typeName`.

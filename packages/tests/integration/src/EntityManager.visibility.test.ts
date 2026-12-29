@@ -8,7 +8,7 @@ import {
   runInTrustedContext,
 } from "joist-orm";
 import { Author, Book, ParentGroup } from "src/entities";
-import { insertAuthor, insertBook, insertParentGroup, select } from "src/entities/inserts";
+import { insertAuthor, insertBook, insertParentGroup, insertSmallPublisher, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("EntityManager.visibility", () => {
@@ -199,6 +199,56 @@ describe("EntityManager.visibility", () => {
     await em.flush();
     // Then canonical cleanup still deletes the hidden book
     expect(await select("books")).toEqual([]);
+  });
+
+  it("recalculates a hidden author's reactive fields when the caller recalculates a visible book", async () => {
+    // Given an author hidden from the caller, with a visible book
+    await insertAuthor({ first_name: "a1", search: "a:1 a1 b1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(new VisibilityPlugin("a:1"));
+    const book = await em.load(Book, "b:1");
+    // And the caller has renamed the book
+    book.title = "b2";
+    // When the caller recalculates the book
+    await em.recalc(book);
+    await em.flush();
+    // Then the hidden author's search text has the new title
+    expect(await select("authors")).toMatchObject([{ search: "a:1 a1 b2" }]);
+  });
+
+  it("recalculates a hidden publisher after a named reaction when the author's publisher is unloaded", async () => {
+    // Given a publisher hidden from the caller, with a visible author
+    await insertSmallPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(new VisibilityPlugin("p:1"));
+    const author = await em.load(Author, "a:1");
+    // And the caller has renamed the author
+    author.firstName = "a2";
+    // When the caller runs one of the author's reactions by name
+    await em.recalc(author, "direct");
+    await em.flush();
+    // Then the hidden publisher's author names include the new name
+    expect(await select("small_publishers")).toMatchObject([{ all_author_names: "a2" }]);
+  });
+
+  it("recalculates a hidden publisher after a named reaction when the author's publisher is loaded", async () => {
+    // Given a publisher hidden from the caller, with a visible author
+    await insertSmallPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    const em = newEntityManager();
+    em.addPlugin(new VisibilityPlugin("p:1"));
+    const author = await em.load(Author, "a:1");
+    // And trusted code has already loaded the author's publisher
+    await runInTrustedContext(() => author.publisher.load());
+    // And the caller has renamed the author
+    author.firstName = "a2";
+    // When the caller runs one of the author's reactions by name
+    await em.recalc(author, "direct");
+    await em.flush();
+    // Then the hidden publisher's author names include the new name
+    expect(await select("small_publishers")).toMatchObject([{ all_author_names: "a2" }]);
   });
 
   it("omits hidden entities from pending changes", async () => {

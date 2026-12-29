@@ -1,5 +1,12 @@
 import { expect } from "@jest/globals";
-import { type MaybeAbstractEntityConstructor, getInstanceData, getMetadata } from "joist-orm";
+import {
+  type Entity,
+  type EntityMetadata,
+  type MaybeAbstractEntityConstructor,
+  Plugin,
+  getInstanceData,
+  getMetadata,
+} from "joist-orm";
 import {
   Author,
   Book,
@@ -14,6 +21,9 @@ import {
   SmallPublisher,
   SmallPublisherGroup,
   Tag,
+  TaskItem,
+  TaskNew,
+  TaskOld,
   User,
   newAuthor,
   newBook,
@@ -31,9 +41,12 @@ import {
   insertSmallPublisher,
   insertSmallPublisherGroup,
   insertTag,
+  insertTask,
+  insertTaskItem,
   insertUser,
   select,
 } from "src/entities/inserts";
+import { jan1 } from "src/testDates";
 import { newEntityManager } from "src/testEm";
 
 describe("reactions", () => {
@@ -616,6 +629,26 @@ describe("reactions", () => {
       // Then the reaction runs
       expect(a.transientFields.reactions.m2o).toBe(1);
     });
+
+    it.withCtx("skips hard-deleted and soft-deleted books when walking a loaded o2m collection", async ({ em }) => {
+      // Given an author with three persisted books in the loaded books collection
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "bActive", author_id: 1 });
+      await insertBook({ title: "bSoft", author_id: 1 });
+      await insertBook({ title: "bHard", author_id: 1 });
+      const a1 = await em.load(Author, "a:1", "books");
+      const [bActive, bSoft, bHard] = a1.books.get;
+      // And the caller soft-deletes one book and hard-deletes another
+      bSoft.softDelete();
+      em.delete(bHard);
+      // When the author's first name changes
+      a1.firstName = "a1 updated";
+      await em.flush();
+      // Then only the active book runs its reactive rule
+      expect(bActive.transientFields.firstNameRuleInvoked).toBe(1);
+      expect(bSoft.transientFields.firstNameRuleInvoked).toBe(0);
+      expect(bHard.transientFields.firstNameRuleInvoked).toBe(0);
+    });
   });
 
   describe("o2m reactions", () => {
@@ -696,6 +729,92 @@ describe("reactions", () => {
       expect(a1.transientFields.reactions.o2m).toBe(1);
       expect(a2.transientFields.reactions.o2m).toBe(0);
       expect(a3.transientFields.reactions.o2m).toBe(0);
+    });
+
+    it.withCtx("updates both authors when an existing book moves to a new unsaved author", async ({ em }) => {
+      // Given a persisted author who owns a book
+      await insertAuthor({ first_name: "a1", number_of_books: 1, search: "a:1 a1 b1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const a1 = await em.load(Author, "a:1");
+      const b1 = await em.load(Book, "b:1");
+      // And a new unsaved author
+      const a2 = newAuthor(em, { firstName: "a2" });
+      // When the book moves to the new author and changes its title
+      b1.author.set(a2);
+      b1.title = "b1 renamed";
+      await em.flush();
+      // Then the previous author recalculates without the book and the new author includes it
+      expect(a1.numberOfBooks.get).toBe(0);
+      expect(a1.search.get).toBe("a:1 a1");
+      expect(a2.numberOfBooks.get).toBe(1);
+      expect(a2.search.get).toBe(`${a2.id} a2 b1 renamed`);
+    });
+
+    it.withCtx("updates an unloaded previous author when a book moves to another author", async ({ em }) => {
+      // Given two persisted authors, where the EntityManager holds only the second author and the first author's book
+      await insertAuthor({ first_name: "a1", number_of_books: 1, search: "a:1 a1 b1" });
+      await insertAuthor({ first_name: "a2", number_of_books: 0, search: "a:2 a2" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const a2 = await em.load(Author, "a:2");
+      const b1 = await em.load(Book, "b:1");
+      // When the book moves from the unloaded author to the loaded author
+      b1.author.set(a2);
+      await em.flush();
+      // Then both the previous author and the new author recalculate their derived fields
+      expect(await select("authors")).toMatchObject([
+        { id: 1, number_of_books: 0, search: "a:1 a1" },
+        { id: 2, number_of_books: 1, search: "a:2 a2 b1" },
+      ]);
+      expect(a2.numberOfBooks.get).toBe(1);
+      expect(a2.search.get).toBe("a:2 a2 b1");
+    });
+
+    it.withCtx("keeps a soft-deleted m2o target and skips a hard-deleted target", async ({ em }) => {
+      // Given a soft-deleted author and an active author, each with a book whose author reference stays uncreated
+      await insertAuthor({ first_name: "aSoft", deleted_at: jan1, search: "a:1 aSoft b1" });
+      await insertAuthor({ first_name: "aHard", search: "a:2 aHard b2" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 2 });
+      const [aSoft, aHard] = await em.loadAll(Author, ["a:1", "a:2"]);
+      const [b1, b2] = await em.find(Book, {}, { orderBy: { id: "ASC" } });
+      // And the caller hard-deletes the active author before flushing
+      em.delete(aHard);
+      // When both books change their titles
+      b1.title = "b1 updated";
+      b2.title = "b2 updated";
+      await em.flush();
+      // Then the soft-deleted author recalculates its search field while the hard-deleted author does not
+      expect(aSoft.search.get).toBe("a:1 aSoft b1 updated");
+      expect(aHard.transientFields.reactions.rf).toBe(0);
+    });
+
+    it.withCtx("reports only the denied read when an earlier book's author also fails to load", async ({ em }) => {
+      // Given two books whose authors are not loaded
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 2 });
+      const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"]);
+      // And a plugin that rejects every author query and denies reading the second book's author
+      em.addPlugin(
+        new (class extends Plugin {
+          beforeFind(meta: EntityMetadata): void {
+            if (meta.type === "Author") throw new Error("Cannot query authors");
+          }
+
+          beforeGetField(entity: Entity, field: string): void {
+            if (entity === b2 && field === "author") throw new Error("Cannot read author");
+          }
+        })(),
+      );
+      // When both books change their titles, so the flush looks for each book's author
+      b1.title = "b1 updated";
+      b2.title = "b2 updated";
+      const flush = em.flush();
+      // Then the flush rejects with the denied read
+      await expect(flush).rejects.toThrow("Cannot read author");
+      // And the first author's failed load does not become an unhandled rejection, which would fail this test
+      await new Promise((resolve) => setTimeout(resolve, 10));
     });
   });
 
@@ -829,6 +948,32 @@ describe("reactions", () => {
       // should be idempotent so it's just a performance issue.
       expect(a2.transientFields.reactions.m2m).toBe(2);
     });
+
+    it.withCtx(
+      "skips hard-deleted targets and keeps soft-deleted targets when a loaded m2m includes soft deletes",
+      async ({ em }) => {
+        // Given a tag with three authors in its loaded m2m collection, which includes soft-deleted authors
+        await insertAuthor({ first_name: "aActive" });
+        await insertAuthor({ first_name: "aSoft" });
+        await insertAuthor({ first_name: "aHard" });
+        await insertTag({ name: "t1" });
+        await insertAuthorToTag({ author_id: 1, tag_id: 1 });
+        await insertAuthorToTag({ author_id: 2, tag_id: 1 });
+        await insertAuthorToTag({ author_id: 3, tag_id: 1 });
+        const tag = await em.load(Tag, "t:1", "authors");
+        const [aActive, aSoft, aHard] = tag.authors.get;
+        // And the caller soft-deletes one author and hard-deletes another
+        aSoft.softDelete();
+        em.delete(aHard);
+        // When the tag's name changes
+        tag.name = "t1 updated";
+        await em.flush();
+        // Then the active and soft-deleted authors run the m2m reaction while the hard-deleted author does not
+        expect(aActive.transientFields.reactions.m2m).toBe(1);
+        expect(aSoft.transientFields.reactions.m2m).toBe(1);
+        expect(aHard.transientFields.reactions.m2m).toBe(0);
+      },
+    );
   });
 
   describe("polymorphic reactions", () => {
@@ -1011,7 +1156,7 @@ describe("reactions", () => {
     });
   });
 
-  describe("CTI subtype hint isolation", () => {
+  describe("CTI and STI subtype hint isolation", () => {
     it.withCtx(
       "computes load hints per subtype when a base reaction's hint resolves through subtype-overridden async properties",
       async ({ em }) => {
@@ -1030,6 +1175,52 @@ describe("reactions", () => {
         await em.flush();
       },
     );
+
+    it.withCtx("filters CTI subtypes when walking an uncreated m2o with a type suffix", async ({ em }) => {
+      // Given a small publisher and a large publisher, each with an author whose publisher reference stays uncreated
+      await insertSmallPublisher({ id: 1, name: "sp" });
+      await insertLargePublisher({ id: 2, name: "lp" });
+      await insertAuthor({ first_name: "a1", publisher_id: 1 });
+      await insertAuthor({ first_name: "a2", publisher_id: 2 });
+      const sp = await em.load(SmallPublisher, "p:1");
+      const lp = await em.load(LargePublisher, "p:2");
+      const [a1, a2] = await em.find(Author, {}, { orderBy: { id: "ASC" } });
+      // When both authors change their first names
+      a1.firstName = "a1 updated";
+      a2.firstName = "a2 updated";
+      await em.flush();
+      // Then the small publisher recalculates its subtype field and the large publisher stays unchanged
+      expect(sp.allAuthorNames.get).toBe("a1 updated");
+      expect(lp.name).toBe("lp");
+    });
+
+    it.withCtx("filters STI targets when walking reverse hints across mixed task subtypes", async ({ em }) => {
+      // Given two old tasks where the second copies the first, a new task, and a task item referencing both
+      await insertAuthor({ first_name: "a1" });
+      await insertTask({ id: 1, type: "OLD", author_id: 1, special_old_field: 1, async_derived: "stale" });
+      await insertTask({
+        id: 2,
+        type: "OLD",
+        author_id: 1,
+        special_old_field: 1,
+        copied_from_id: 1,
+        async_derived: "stale",
+      });
+      await insertTask({ id: 3, type: "NEW", author_id: 1, async_derived: "stale" });
+      await insertTaskItem({ old_task_id: 1, new_task_id: 3 });
+      const t1 = await em.load(TaskOld, "task:1", "copiedTo");
+      const t2 = await em.load(TaskOld, "task:2");
+      const t3 = await em.load(TaskNew, "task:3");
+      const ti = await em.load(TaskItem, "ti:1");
+      // When the first old task updates its field and the item moves its oldTask reference to the second old task
+      t1.specialOldField = 2;
+      ti.oldTask.set(t2);
+      await em.flush();
+      // Then both old tasks and the new task recalculate without subtype errors
+      expect(t1.asyncDerived.get).toBe("SyncDerivedOld AsyncDerived");
+      expect(t2.asyncDerived.get).toBe("SyncDerivedOld AsyncDerived");
+      expect(t3.asyncDerived.get).toBe("SyncDerivedNew AsyncDerived");
+    });
   });
 });
 

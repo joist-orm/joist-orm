@@ -803,6 +803,22 @@ describe("OneToManyCollection", () => {
     expect(numberOfQueries).toEqual(0);
   });
 
+  it("excludes a book from find when a caller moves it out of an unloaded collection", async () => {
+    // Given Ann has a draft and Bob is another author, with Ann's books unloaded
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    const [ann, bob] = await em.loadAll(Author, ["a:1", "a:2"]);
+    const book = await em.load(Book, "b:1");
+    // When the caller moves the draft to Bob before loading Ann's books
+    book.author.set(bob);
+    // Then ann.books.find omits the draft without querying the database
+    resetQueryCount();
+    expect(await ann.books.find(book.id)).toBeUndefined();
+    expect(numberOfQueries).toBe(0);
+  });
+
   it("can forceReload a new one-to-many that is empty", async () => {
     const em = newEntityManager();
     const author = em.create(Author, { firstName: "a1" });

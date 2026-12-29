@@ -126,6 +126,14 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     }
     // A pending `set()` already defines the full membership, even before Joist diffs it against the database.
     if (this.#loaded !== undefined) return undefined;
+    // Return `undefined` when a caller removed this child before loading, because the database still has
+    // the old foreign key until `em.flush`.
+    const removed = this.#extra?.removed;
+    if (removed) {
+      for (const u of removed) {
+        if (getDbId(u) === otherId) return undefined;
+      }
+    }
     const ownerId = getDbId(this.entity);
     if (ownerId === undefined) return undefined;
     return oneToManyFindDataLoader(this.entity.em, this)

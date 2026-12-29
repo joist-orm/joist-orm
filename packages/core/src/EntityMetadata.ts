@@ -288,6 +288,13 @@ export type ManyToManyField = BaseField & {
   hasJoinTableId: boolean;
   /** When `"include"`, this collection's `.get`/`.load` returns soft-deleted entities instead of hiding them. */
   softDeletes?: "include" | "exclude";
+  /**
+   * The target id in `CacheManager` for `ReactiveManyToMany`'s frozen `.get` and `.getWithDeleted` views.
+   *
+   * `ReactiveManyToManyImpl` tracks this id separately from `cacheTargetId` so hard- or soft-deleting
+   * (or restoring) a member refreshes views without recalculating. It stays `undefined` unless `derived === "async"`.
+   */
+  viewCacheTargetId?: number;
 };
 
 /**

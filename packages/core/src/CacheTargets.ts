@@ -6,8 +6,8 @@ import { fail } from "src/utils.ts";
 /**
  * Reserved target id for version-checked caches that reset on every write.
  *
- * Covers custom and recursive relations, untracked properties (`hasProperty`), `ReactiveManyToMany` `.get` views,
- * and collections with an untrackable `orderBy`.
+ * Covers custom and recursive relations, untracked properties (`hasProperty`), and collections with
+ * an untrackable `orderBy`.
  *
  * A cache uses this fallback either because Joist cannot know its dependencies (i.e. `hasProperty` or a
  * `CustomReference`), or because we have not yet wired up per-field tracking for it (i.e. recursive collections).
@@ -62,21 +62,22 @@ export class CacheTargets {
   readonly #direct = new Map<Field, Set<number>>();
 
   /**
-   * Assigns cache target ids for built-in collections (`o2m`, `m2m`, `m2mEnum`).
+   * Assigns cache target ids for built-in collections (`o2m`, `m2m`, `m2mEnum`) and `ReactiveManyToMany` views.
    *
-   * Skips `ReactiveManyToMany`: `indexReactiveHint` assigns its `cacheTargetId` to track its reactive hint
-   * for recalculation, while its frozen `.get` views track `ANY_WRITE_TARGET_ID` so hard- or soft-deleting a
-   * member hides it from `.get` even when `deletedAt` isn't in the reactive hint (without forcing a recalc).
+   * `ReactiveManyToMany` gets a separate `viewCacheTargetId` here while `indexReactiveHint` assigns its
+   * recalculation `cacheTargetId`; see `ManyToManyField.viewCacheTargetId`.
    */
   indexCollections(metas: EntityMetadata[]): void {
     for (const meta of metas) {
       for (const field of Object.values(meta.allFields)) {
         if (field.kind !== "o2m" && field.kind !== "m2m" && field.kind !== "m2mEnum") continue;
-        if (field.kind === "m2m" && field.derived === "async") continue;
 
+        const isReactiveM2m = field.kind === "m2m" && field.derived === "async";
         // Inherited collections share their base field's target id so subtypes don't duplicate entries in `downstreamCacheTargetIds`.
         const owner = getMetadataForField(meta, field.fieldName);
         if (owner !== meta) {
+          // The base type copies `viewCacheTargetId` to subtypes below, and views don't watch join-row writes.
+          if (isReactiveM2m) continue;
           const targetId = this.#targetIdsByFamily.get(getBaseMeta(meta))?.get(field.fieldName);
           if (targetId !== undefined && field.kind !== "o2m") {
             // Join-row writes on a subtype call `invalidateField` on the subtype's own `allFields` entry.
@@ -96,17 +97,29 @@ export class CacheTargets {
           }
         }
 
-        // Collection views are leaf targets: `#getOrCreateTargetId` leaves `#familyFieldsByTargetId[targetId]` empty
-        // (downstream reactive caches already watch the underlying FK/join-row fields via `indexReactiveHint`).
-        const targetId = this.#getOrCreateTargetId(meta, field.fieldName);
-        // When join rows change (i.e. `book.tags.add(tag)` or `publisher.logoColors.add(Color.Red)`),
-        // `JoinRows` calls `cacheManager.invalidateField(field)` directly on the `m2m`/`m2mEnum` field itself,
-        // so `field.downstreamCacheTargetIds` must include its own `cacheTargetId` to reset its frozen array (for `m2mEnum`,
-        // there is no other-side entity field at all). `o2m` fields never run `invalidateField`—they watch the
-        // inverse FK below.
-        if (field.kind !== "o2m") this.#add(field, targetId);
-        // Enum codes have no related entity whose fields could change the view.
-        if (field.kind === "m2mEnum") continue;
+        let targetId: number;
+        if (isReactiveM2m) {
+          // Allocate outside `#targetIdsByFamily` so `indexReactiveHint` keeps `cacheTargetId` for recalc triggers.
+          // The loop below watches the inverse relation (hard deletes) and `deletedAt` (soft deletes).
+          targetId = this.#familyFieldsByTargetId.length;
+          this.#familyFieldsByTargetId.push([]);
+          for (const type of [meta, ...meta.subTypes]) {
+            const m2m = type.allFields[field.fieldName];
+            if (m2m?.kind === "m2m") m2m.viewCacheTargetId = targetId;
+          }
+        } else {
+          // Collection views are leaf targets: `#getOrCreateTargetId` leaves `#familyFieldsByTargetId[targetId]` empty
+          // (downstream reactive caches already watch the underlying FK/join-row fields via `indexReactiveHint`).
+          targetId = this.#getOrCreateTargetId(meta, field.fieldName);
+          // When join rows change (i.e. `book.tags.add(tag)` or `publisher.logoColors.add(Color.Red)`),
+          // `JoinRows` calls `cacheManager.invalidateField(field)` directly on the `m2m`/`m2mEnum` field itself,
+          // so `field.downstreamCacheTargetIds` must include its own `cacheTargetId` to reset its frozen array (for `m2mEnum`,
+          // there is no other-side entity field at all). `o2m` fields never run `invalidateField`—they watch the
+          // inverse FK below.
+          if (field.kind !== "o2m") this.#add(field, targetId);
+          // Enum codes have no related entity whose fields could change the view.
+          if (field.kind === "m2mEnum") continue;
+        }
 
         // Watch the inverse relation (FK edits / hard deletes), `deletedAt` (soft deletes), and `orderBy`
         // across `[other, ...other.subTypes]` because `setField` looks up the concrete subtype's `Field` copy.

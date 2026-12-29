@@ -1,6 +1,6 @@
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
 import type { CacheManager } from "src/CacheManager.ts";
-import { ANY_WRITE_TARGET_ID, requireCacheTargetId } from "src/CacheTargets.ts";
+import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import {
   type Entity,
@@ -84,12 +84,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #cacheVersion = -1;
   #loadPromise: Promise<void> | undefined;
   #recalcPromise: Promise<void> | undefined;
-  // Frozen `.get` and `.getWithDeleted` snapshots. Unlike `#cacheState`, these track `ANY_WRITE_TARGET_ID`
-  // so `.get` hides a soft-deleted member even when `reactiveHint` doesn't include `deletedAt`.
-  // Keeping them separate avoids clearing `#cacheState` and recalculating membership after unrelated edits.
+  // Frozen `.get` and `.getWithDeleted` snapshots. Unlike `#cacheState`, these track `viewCacheTargetId`
+  // so `.get` hides or restores a deleted member even when `reactiveHint` doesn't include `deletedAt`.
+  // Keeping them separate avoids clearing `#cacheState` and recalculating membership when a caller deletes a member.
   #get: U[] | undefined;
   #getWithDeleted: U[] | undefined;
-  // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#get` and `#getWithDeleted` (-1 before the first sync).
+  // Stores `CacheManager`'s version for `viewCacheTargetId` when we last synced `#get` and `#getWithDeleted`
+  // (-1 before the first sync).
   #viewsVersion = -1;
 
   constructor(entity: T, opts: ReactiveManyToManyOpts<T, U, H>) {
@@ -445,9 +446,11 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
   }
 
-  /** Returns a cached frozen view of `members`, clearing stale snapshots when any write occurred. */
+  /** Returns a cached frozen view of `members`, clearing both views when `CacheManager` advances past `#viewsVersion`. */
   private _readViews(members: readonly U[], withDeleted: boolean): U[] {
-    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(ANY_WRITE_TARGET_ID);
+    const viewTargetId =
+      this.#opts.field.viewCacheTargetId ?? fail(`Missing view cache target id for ${this.fieldName}`);
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(viewTargetId);
     if (this.#viewsVersion !== version) {
       this._resetViews();
       this.#viewsVersion = version;

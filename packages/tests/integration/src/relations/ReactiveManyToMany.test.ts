@@ -419,6 +419,27 @@ describe("ReactiveManyToMany", () => {
       em.delete(r);
       expect(a.bestReviews.getWithDeleted).toMatchEntity([r]);
     });
+
+    it("hides a soft-deleted member from get when a caller reads getWithDeleted first", async () => {
+      // Given a mentor and mentee with a persisted closure row, and we load only the closure
+      await insertAuthor({ id: 1, first_name: "m1" });
+      await insertAuthor({ id: 2, first_name: "m2", mentor_id: 1 });
+      await insertAuthorToMenteesClosure({ mentor_id: 1, mentee_id: 1 });
+      await insertAuthorToMenteesClosure({ mentor_id: 1, mentee_id: 2 });
+      const em = newEntityManager();
+      const mentor = await em.load(Author, "a:1", "menteesClosure");
+      const [, mentee] = mentor.menteesClosure.get;
+      expect(mentor.menteesClosure.getWithDeleted).toMatchEntity([mentor, mentee]);
+      // When we soft-delete the mentee and a caller reads getWithDeleted first
+      mentee.deletedAt = new Date();
+      expect(mentor.menteesClosure.getWithDeleted).toMatchEntity([mentor, mentee]);
+      // Then get hides the soft-deleted mentee
+      expect(mentor.menteesClosure.get).toMatchEntity([mentor]);
+      // When we restore the mentee
+      mentee.deletedAt = undefined;
+      // Then get includes the mentee again
+      expect(mentor.menteesClosure.get).toMatchEntity([mentor, mentee]);
+    });
   });
 
   describe("read-only enforcement", () => {
@@ -460,6 +481,22 @@ describe("ReactiveManyToMany", () => {
       // Should recalculate
       a.bestReviews.get;
       expect(a.transientFields.bestReviewsCalcInvoked).toBe(2);
+    });
+
+    it("reuses frozen views after an unrelated edit", async () => {
+      // Given an author with a five-star review in their best reviews
+      const em = newEntityManager();
+      const author = newAuthor(em, { books: [{ reviews: [{ rating: 5 }] }] });
+      await em.flush();
+      author.transientFields.bestReviewsCalcInvoked = 0;
+      const active = author.bestReviews.get;
+      const withDeleted = author.bestReviews.getWithDeleted;
+      // When the author changes an unrelated field
+      author.firstName = "Renamed";
+      // Then both frozen views stay cached without recalculating
+      expect(author.bestReviews.get).toBe(active);
+      expect(author.bestReviews.getWithDeleted).toBe(withDeleted);
+      expect(author.transientFields.bestReviewsCalcInvoked).toBe(0);
     });
 
     it("reuses the inverse collection after an unrelated edit", async () => {

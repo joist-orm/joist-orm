@@ -52,9 +52,10 @@ export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends 
   A,
   V
 > {
+  declare [AsyncMethodM]: undefined;
+
   private loaded = false;
   private loadPromise: Promise<any> | undefined;
-
   readonly #entity: T;
   readonly #opts: AsyncMethodOpts<T, H, A, V>;
 
@@ -76,6 +77,10 @@ export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends 
     return isPopulate ? (undefined as any) : this.call(...args);
   }
 
+  get isLoaded() {
+    return this.loaded || isLoaded(this.#entity, this.#opts.loadHint);
+  }
+
   call(...args: A): V {
     if (!this.isLoaded) {
       throw new Error("hasAsyncMethod.call was called but not loaded");
@@ -95,10 +100,4 @@ export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends 
     }
     return metrics.finish(totals, started, value);
   }
-
-  get isLoaded() {
-    return this.loaded || isLoaded(this.#entity, this.#opts.loadHint);
-  }
-
-  declare [AsyncMethodM]: undefined;
 }

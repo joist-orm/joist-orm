@@ -110,6 +110,8 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 
 /** Loads dependencies and caches `.get` values for `hasProperty` and `hasReactiveProperty`. */
 export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V> implements Property<T, V> {
+  declare [PropertyT]: T;
+
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #loaded: true | number | undefined;
   #isCheckingLoaded = false;
@@ -117,7 +119,6 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
   #value: V | typeof notCached = notCached;
   // Stores `CacheManager`'s version for `targetId` when we last synced `#loaded` and `#value` (-1 before the first sync).
   #cacheVersion = -1;
-
   readonly entity: T;
   protected readonly opts: BasePropertyOpts<T, H, V>;
 
@@ -125,15 +126,6 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     this.entity = entity;
     this.opts = opts;
   }
-
-  get fieldName(): string {
-    return this.opts.fieldName;
-  }
-
-  abstract get loadHint(): H;
-
-  /** Returns the `CacheManager` target id that invalidates `#loaded` and `#value`. */
-  protected abstract get targetId(): number;
 
   load(): Promise<V> {
     if (this.isLoaded) return tryResolve(() => this.get);
@@ -143,6 +135,19 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
       .finally(() => {
         this.#loadPromise = undefined;
       }));
+  }
+
+  get isLoaded(): boolean {
+    const cacheManager = this._maybeResetCache();
+    if (this.#loaded === true) return true;
+    if (this.#loaded === cacheManager.loadVersion) return false;
+    return this.checkLoaded(cacheManager);
+  }
+
+  get get(): V {
+    const cacheManager = this._maybeResetCache();
+    if (this.#value !== notCached) return this.#value;
+    return this.compute(cacheManager);
   }
 
   /**
@@ -159,30 +164,11 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     this.#loaded = true;
   }
 
-  get get(): V {
-    const cacheManager = this._maybeResetCache();
-    if (this.#value !== notCached) return this.#value;
-    return this.compute(cacheManager);
+  get fieldName(): string {
+    return this.opts.fieldName;
   }
 
-  get isLoaded(): boolean {
-    const cacheManager = this._maybeResetCache();
-    if (this.#loaded === true) return true;
-    if (this.#loaded === cacheManager.loadVersion) return false;
-    return this.checkLoaded(cacheManager);
-  }
-
-  /** Computes and caches `#value` unless the callback mutates a watched field while running. */
-  protected compute(cacheManager: CacheManager): V {
-    const version = this.#cacheVersion;
-    const value = this.opts.fn(this.entity as Loaded<T, H>);
-    // A property callback can mutate entities while running and trigger a re-entrant read that updates `#cacheVersion`.
-    // Skip caching if our target version changed so we never keep a stale value.
-    if (cacheManager.versionOf(this.targetId) === version) {
-      this.#value = value;
-    }
-    return value;
-  }
+  abstract get loadHint(): H;
 
   /** Walks `loadHint` and caches `true` or `cacheManager.loadVersion` to avoid repeated traversals. */
   protected checkLoaded(cacheManager: CacheManager): boolean {
@@ -206,6 +192,21 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     }
   }
 
+  /** Computes and caches `#value` unless the callback mutates a watched field while running. */
+  protected compute(cacheManager: CacheManager): V {
+    const version = this.#cacheVersion;
+    const value = this.opts.fn(this.entity as Loaded<T, H>);
+    // A property callback can mutate entities while running and trigger a re-entrant read that updates `#cacheVersion`.
+    // Skip caching if our target version changed so we never keep a stale value.
+    if (cacheManager.versionOf(this.targetId) === version) {
+      this.#value = value;
+    }
+    return value;
+  }
+
+  /** Returns the `CacheManager` target id that invalidates `#loaded` and `#value`. */
+  protected abstract get targetId(): number;
+
   /** Clears `#loaded` and `#value` when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
@@ -221,8 +222,6 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     this.#loaded = undefined;
     this.#value = notCached;
   }
-
-  declare [PropertyT]: T;
 }
 
 /** Implements `hasProperty` and clears its cache on any mutation because load hints don't list primitive fields. */
@@ -277,6 +276,15 @@ type PropertyCstr = new (...args: any[]) => BasePropertyImpl<any, any, any>;
  */
 function withPropertyPlugins<TBase extends PropertyCstr>(Base: TBase): TBase {
   abstract class PluginProperty extends Base {
+    /** Checks caller access before loading dependencies, then checks entity visibility (see `.get`). */
+    override async load() {
+      if (isInTrustedContext()) return super.load();
+      const plugins = getEmInternalApi(this.entity.em).pluginManager;
+      plugins.beforeGetField(this.entity, this.fieldName);
+      const value = await runInTrustedContext(() => super.load());
+      return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
+    }
+
     override get get() {
       if (isInTrustedContext()) return super.get;
       const plugins = getEmInternalApi(this.entity.em).pluginManager;
@@ -289,27 +297,11 @@ function withPropertyPlugins<TBase extends PropertyCstr>(Base: TBase): TBase {
       return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
     }
 
-    /** Checks caller access before loading dependencies, then checks entity visibility (see `.get`). */
-    override async load() {
-      if (isInTrustedContext()) return super.load();
-      const plugins = getEmInternalApi(this.entity.em).pluginManager;
-      plugins.beforeGetField(this.entity, this.fieldName);
-      const value = await runInTrustedContext(() => super.load());
-      return checkVisiblePropertyValue(this.entity, this.fieldName, plugins, value);
-    }
-
     override loadDependencies(forceReload?: boolean): Promise<void> {
       if (isInTrustedContext()) return super.loadDependencies(forceReload);
       // Load dependencies in trusted context so `em.populate` loads hidden entities and protected dependencies
       // before `.get` reads them.
       return runInTrustedContext(() => super.loadDependencies(forceReload));
-    }
-
-    protected override compute(cacheManager: CacheManager) {
-      // Run the callback in trusted context so it can read protected fields and hidden entities.
-      return isInTrustedContext()
-        ? super.compute(cacheManager)
-        : runInTrustedContext(() => super.compute(cacheManager));
     }
 
     protected override checkLoaded(cacheManager: CacheManager): boolean {
@@ -318,6 +310,13 @@ function withPropertyPlugins<TBase extends PropertyCstr>(Base: TBase): TBase {
       return isInTrustedContext()
         ? super.checkLoaded(cacheManager)
         : runInTrustedContext(() => super.checkLoaded(cacheManager));
+    }
+
+    protected override compute(cacheManager: CacheManager) {
+      // Run the callback in trusted context so it can read protected fields and hidden entities.
+      return isInTrustedContext()
+        ? super.compute(cacheManager)
+        : runInTrustedContext(() => super.compute(cacheManager));
     }
   }
   return PluginProperty as unknown as TBase;

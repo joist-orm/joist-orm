@@ -88,6 +88,9 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   T,
   U[]
 > {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+
   abstract fieldName: string;
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
   #loaded: true | number | undefined;
@@ -95,44 +98,6 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
   #getWithDeleted: U[] | undefined;
   // Stores the `ANY_WRITE_TARGET_ID` version when we last synced `#loaded`, `#get`, and `#getWithDeleted` (-1 before the first sync).
   #cacheVersion = -1;
-
-  get get(): U[] {
-    return this.read(false);
-  }
-
-  get getWithDeleted(): U[] {
-    return this.read(true);
-  }
-
-  setFromOpts(): void {
-    throw new Error("Method not implemented.");
-  }
-
-  set(): void {
-    throw new Error("Method not implemented.");
-  }
-
-  get isPreloaded(): boolean {
-    return false;
-  }
-
-  preload(): void {
-    throw new Error("Method not implemented.");
-  }
-
-  cleanupOnEntityDeleted(): Promise<void> {
-    return Promise.resolve();
-  }
-
-  maybeCascadeDelete(): void {}
-
-  get meta(): EntityMetadata {
-    return getMetadata(this.entity);
-  }
-
-  abstract doGet(): U[];
-
-  protected abstract isGraphLoaded(): boolean;
 
   /** Returns whether we can traverse the entire collection without loading more relations. */
   get isLoaded(): boolean {
@@ -148,35 +113,43 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     return true;
   }
 
-  /** Clears `#loaded` and both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
-  private _maybeResetCache(): CacheManager {
-    const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(ANY_WRITE_TARGET_ID);
-    if (this.#cacheVersion !== version) {
-      this.resetCache();
-      this.#cacheVersion = version;
-    }
-    return cacheManager;
+  get get(): U[] {
+    return this.read(false);
   }
 
-  /**
-   * Clears the cached members and loaded flag because changing any ancestor or descendant
-   * can change both the collection's membership and which relations we need to load.
-   */
-  protected resetCache(): void {
-    this.#loaded = undefined;
-    this.#get = undefined;
-    this.#getWithDeleted = undefined;
+  get getWithDeleted(): U[] {
+    return this.read(true);
   }
 
-  /** Marks the recursive graph as loaded after `load()` finishes and drops any earlier snapshots. */
-  protected markLoaded(): void {
-    // Drop snapshots cached before or during `load()`, since `_maybeResetCache` skips resetting when the version is unchanged.
-    this.resetCache();
-    // Sync `#cacheVersion` after `load()`'s `onAnyLoad` calls so the next read does not clear `#loaded`.
-    this._maybeResetCache();
-    this.#loaded = true;
+  get isPreloaded(): boolean {
+    return false;
   }
+
+  preload(): void {
+    throw new Error("Method not implemented.");
+  }
+
+  abstract doGet(): U[];
+
+  set(): void {
+    throw new Error("Method not implemented.");
+  }
+
+  setFromOpts(): void {
+    throw new Error("Method not implemented.");
+  }
+
+  maybeCascadeDelete(): void {}
+
+  cleanupOnEntityDeleted(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  get meta(): EntityMetadata {
+    return getMetadata(this.entity);
+  }
+
+  protected abstract isGraphLoaded(): boolean;
 
   /** Returns the members of the recursive collection, optionally including deleted entities. */
   protected read(withDeleted: boolean): U[] {
@@ -192,8 +165,35 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     ) as U[]);
   }
 
-  declare [RelationT]: T;
-  declare [RelationU]: U;
+  /** Marks the recursive graph as loaded after `load()` finishes and drops any earlier snapshots. */
+  protected markLoaded(): void {
+    // Drop snapshots cached before or during `load()`, since `_maybeResetCache` skips resetting when the version is unchanged.
+    this.resetCache();
+    // Sync `#cacheVersion` after `load()`'s `onAnyLoad` calls so the next read does not clear `#loaded`.
+    this._maybeResetCache();
+    this.#loaded = true;
+  }
+
+  /**
+   * Clears the cached members and loaded flag because changing any ancestor or descendant
+   * can change both the collection's membership and which relations we need to load.
+   */
+  protected resetCache(): void {
+    this.#loaded = undefined;
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
+  }
+
+  /** Clears `#loaded` and both cached snapshots when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): CacheManager {
+    const { cacheManager } = getEmInternalApi(this.entity.em);
+    const version = cacheManager.versionOf(ANY_WRITE_TARGET_ID);
+    if (this.#cacheVersion !== version) {
+      this.resetCache();
+      this.#cacheVersion = version;
+    }
+    return cacheManager;
+  }
 }
 
 export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
@@ -250,22 +250,6 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
     return this.read(opts.withDeleted === true);
   }
 
-  protected isGraphLoaded(): boolean {
-    return this._findUnloadedReference() === undefined;
-  }
-
-  get fieldName(): string {
-    return this.#fieldName;
-  }
-
-  get m2oFieldName(): string {
-    return this.#m2oName;
-  }
-
-  get otherFieldName(): string {
-    return this.#otherFieldName;
-  }
-
   get hasBeenSet(): boolean {
     return false;
   }
@@ -292,6 +276,22 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
       visited.add(current);
     }
     return parents;
+  }
+
+  get fieldName(): string {
+    return this.#fieldName;
+  }
+
+  get m2oFieldName(): string {
+    return this.#m2oName;
+  }
+
+  get otherFieldName(): string {
+    return this.#otherFieldName;
+  }
+
+  protected isGraphLoaded(): boolean {
+    return this._findUnloadedReference() === undefined;
   }
 
   private _findUnloadedReference(): Reference<any, any, any> | undefined {
@@ -351,22 +351,6 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
     return this.read(opts.withDeleted === true);
   }
 
-  protected isGraphLoaded(): boolean {
-    return this._findUnloadedCollections().length === 0;
-  }
-
-  get fieldName(): string {
-    return this.#fieldName;
-  }
-
-  get o2mFieldName(): string {
-    return this.#o2mName;
-  }
-
-  get otherFieldName(): string {
-    return this.#otherFieldName;
-  }
-
   get hasBeenSet(): boolean {
     return false;
   }
@@ -394,6 +378,22 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
       }
     }
     return children;
+  }
+
+  get fieldName(): string {
+    return this.#fieldName;
+  }
+
+  get o2mFieldName(): string {
+    return this.#o2mName;
+  }
+
+  get otherFieldName(): string {
+    return this.#otherFieldName;
+  }
+
+  protected isGraphLoaded(): boolean {
+    return this._findUnloadedCollections().length === 0;
   }
 
   /** Finds any children/downstream o2m collections or o2o references. */
@@ -462,26 +462,6 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
     return this.read(opts.withDeleted === true);
   }
 
-  protected isGraphLoaded(): boolean {
-    return this._findUnloadedCollections().length === 0;
-  }
-
-  get fieldName(): string {
-    return this.#fieldName;
-  }
-
-  get m2mFieldName(): string {
-    return this.#m2mName;
-  }
-
-  get otherFieldName(): string {
-    return this.#otherFieldName;
-  }
-
-  get m2mField(): ManyToManyField {
-    return this.meta.allFields[this.#m2mName] as ManyToManyField;
-  }
-
   get hasBeenSet(): boolean {
     return false;
   }
@@ -517,6 +497,26 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
     return results;
   }
 
+  get fieldName(): string {
+    return this.#fieldName;
+  }
+
+  get m2mFieldName(): string {
+    return this.#m2mName;
+  }
+
+  get m2mField(): ManyToManyField {
+    return this.meta.allFields[this.#m2mName] as ManyToManyField;
+  }
+
+  get otherFieldName(): string {
+    return this.#otherFieldName;
+  }
+
+  protected isGraphLoaded(): boolean {
+    return this._findUnloadedCollections().length === 0;
+  }
+
   /** Finds any m2m collections that are not yet loaded in the recursive tree. */
   private _findUnloadedCollections(): Relation<any, any>[] {
     const visited = new Set<any>();
@@ -550,6 +550,11 @@ class PluginRecursiveParentsCollection<T extends Entity, U extends Entity> exten
 > {
   readonly #visible = new VisibleMembersCache<U>(this);
 
+  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
+  }
+
   override get get(): U[] {
     // Recursive getters traverse other public getters, so they need trusted context to pass through hidden entities.
     const members = runInTrustedContext(() => super.get);
@@ -560,11 +565,6 @@ class PluginRecursiveParentsCollection<T extends Entity, U extends Entity> exten
     const members = runInTrustedContext(() => super.getWithDeleted);
     return this.#visible.read(members, true);
   }
-
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    const members = await runInTrustedContext(() => super.load(opts));
-    return this.#visible.read(members, opts.withDeleted);
-  }
 }
 
 /** Filters only the result; traversal must still pass through hidden children. */
@@ -574,6 +574,11 @@ class PluginRecursiveChildrenCollection<T extends Entity, U extends Entity> exte
 > {
   readonly #visible = new VisibleMembersCache<U>(this);
 
+  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
+  }
+
   override get get(): U[] {
     const members = runInTrustedContext(() => super.get);
     return this.#visible.read(members, false);
@@ -582,11 +587,6 @@ class PluginRecursiveChildrenCollection<T extends Entity, U extends Entity> exte
   override get getWithDeleted(): U[] {
     const members = runInTrustedContext(() => super.getWithDeleted);
     return this.#visible.read(members, true);
-  }
-
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    const members = await runInTrustedContext(() => super.load(opts));
-    return this.#visible.read(members, opts.withDeleted);
   }
 }
 
@@ -594,6 +594,11 @@ class PluginRecursiveChildrenCollection<T extends Entity, U extends Entity> exte
 class PluginRecursiveM2mCollection<T extends Entity, U extends Entity> extends RecursiveM2mCollectionImpl<T, U> {
   readonly #visible = new VisibleMembersCache<U>(this);
 
+  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
+    const members = await runInTrustedContext(() => super.load(opts));
+    return this.#visible.read(members, opts.withDeleted);
+  }
+
   override get get(): U[] {
     const members = runInTrustedContext(() => super.get);
     return this.#visible.read(members, false);
@@ -602,11 +607,6 @@ class PluginRecursiveM2mCollection<T extends Entity, U extends Entity> extends R
   override get getWithDeleted(): U[] {
     const members = runInTrustedContext(() => super.getWithDeleted);
     return this.#visible.read(members, true);
-  }
-
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    const members = await runInTrustedContext(() => super.load(opts));
-    return this.#visible.read(members, opts.withDeleted);
   }
 }
 

@@ -71,6 +71,10 @@ export class EnumCollectionImpl<T extends Entity, E>
   extends AbstractRelationImpl<T, E[]>
   implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike
 {
+  declare [enumCollectionTag]: true;
+  declare [RelationT]: T;
+  declare [RelationU]: E;
+
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
   #get: E[] | undefined;
@@ -112,6 +116,42 @@ export class EnumCollectionImpl<T extends Entity, E>
     return this.get;
   }
 
+  get isLoaded(): boolean {
+    return this.#loaded;
+  }
+
+  get get(): E[] {
+    ensureNotDeleted(this.entity, "pending");
+    if (!this.#loaded) {
+      throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
+    }
+    this._maybeResetCache();
+    if (!this.#get) {
+      this.#get = Object.freeze(this._codesFor(this.entity)) as E[];
+    }
+    return this.#get;
+  }
+
+  async includes(code: E): Promise<boolean> {
+    ensureNotDeleted(this.entity, "pending");
+    if (this.#pendingSet) return this.#pendingSet.includes(code);
+    if (this.#loaded) return this.get.includes(code);
+    if (this.entity.isNewEntity) return false;
+    await this.load();
+    return this.get.includes(code);
+  }
+
+  set(codes: readonly E[]): void {
+    ensureNotDeleted(this.entity);
+    this.#hasBeenSet = true;
+    if (!this.#loaded) {
+      this.#pendingSet = [...codes];
+      getEmInternalApi(this.entity.em).pendingLoads.add(this as any);
+      return;
+    }
+    this._applySet(codes);
+  }
+
   add(code: E): void {
     ensureNotDeleted(this.entity);
     if (this.#pendingSet) {
@@ -131,56 +171,18 @@ export class EnumCollectionImpl<T extends Entity, E>
     this._joinRows.addRemove(this, this.entity, this._idOf(code));
   }
 
-  set(codes: readonly E[]): void {
-    ensureNotDeleted(this.entity);
-    this.#hasBeenSet = true;
-    if (!this.#loaded) {
-      this.#pendingSet = [...codes];
-      getEmInternalApi(this.entity.em).pendingLoads.add(this as any);
-      return;
-    }
-    this._applySet(codes);
-  }
-
-  async includes(code: E): Promise<boolean> {
-    ensureNotDeleted(this.entity, "pending");
-    if (this.#pendingSet) return this.#pendingSet.includes(code);
-    if (this.#loaded) return this.get.includes(code);
-    if (this.entity.isNewEntity) return false;
-    await this.load();
-    return this.get.includes(code);
-  }
-
   removeAll(): void {
     ensureNotDeleted(this.entity);
     if (!this.#loaded) throw new Error("removeAll was called when not loaded");
     for (const code of this.get) this.remove(code);
   }
 
-  get get(): E[] {
-    ensureNotDeleted(this.entity, "pending");
-    if (!this.#loaded) {
-      throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
-    }
-    this._maybeResetCache();
-    if (!this.#get) {
-      this.#get = Object.freeze(this._codesFor(this.entity)) as E[];
-    }
-    return this.#get;
+  get hasBeenSet(): boolean {
+    return this.#hasBeenSet;
   }
 
-  /** Clears the cached codes array when `CacheManager` advances past `#cacheVersion`. */
-  private _maybeResetCache(): void {
-    const targetId = requireCacheTargetId(this.#field, this.fieldName);
-    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
-    if (this.#cacheVersion !== version) {
-      this.#get = undefined;
-      this.#cacheVersion = version;
-    }
-  }
-
-  get isLoaded(): boolean {
-    return this.#loaded;
+  toString(): string {
+    return `EnumCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, enum: ${this.#field.enumDetailType.name})`;
   }
 
   get isPreloaded(): boolean {
@@ -194,12 +196,6 @@ export class EnumCollectionImpl<T extends Entity, E>
     }
   }
 
-  setFromOpts(codes: E[]): void {
-    this.#loaded = true;
-    this.#get = undefined;
-    for (const code of codes ?? []) this.add(code);
-  }
-
   /**
    * Mirrors `other`'s codes into us for `em.fork`/`importEntity`.
    *
@@ -210,6 +206,12 @@ export class EnumCollectionImpl<T extends Entity, E>
     if (!other.isLoaded) return;
     this.#loaded = true;
     this._joinRows.importRows(this, other, mapEntity);
+  }
+
+  setFromOpts(codes: E[]): void {
+    this.#loaded = true;
+    this.#get = undefined;
+    for (const code of codes ?? []) this.add(code);
   }
 
   maybeCascadeDelete(): void {
@@ -230,12 +232,48 @@ export class EnumCollectionImpl<T extends Entity, E>
     return this.#field.fieldName;
   }
 
-  get hasBeenSet(): boolean {
-    return this.#hasBeenSet;
+  get otherFieldName(): undefined {
+    return undefined;
   }
 
-  toString(): string {
-    return `EnumCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, enum: ${this.#field.enumDetailType.name})`;
+  get meta(): EntityMetadata {
+    return getMetadataForField(getMetadata(this.entity), this.#field.fieldName);
+  }
+
+  get otherMeta(): undefined {
+    return undefined;
+  }
+
+  get otherEnum(): EnumMetadata<any, any, number> {
+    return this.#field.enumDetailType;
+  }
+
+  // The `ManyToManyLike` surface, so JoinRows/batch loaders can use us directly. There is no
+  // `otherMeta`/`otherFieldName` because the "other" side is an enum table, not an entity.
+  get joinTableName(): string {
+    return this.#field.joinTableName;
+  }
+
+  get columnName(): string {
+    return this.#field.columnNames[0];
+  }
+
+  get otherColumnName(): string {
+    return this.#field.columnNames[1];
+  }
+
+  get hasJoinTableId(): boolean {
+    return this.#field.hasJoinTableId;
+  }
+
+  /** Clears the cached codes array when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): void {
+    const targetId = requireCacheTargetId(this.#field, this.fieldName);
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
+    if (this.#cacheVersion !== version) {
+      this.#get = undefined;
+      this.#cacheVersion = version;
+    }
   }
 
   private _applySet(codes: readonly E[]): void {
@@ -258,43 +296,4 @@ export class EnumCollectionImpl<T extends Entity, E>
   private get _joinRows() {
     return getEmInternalApi(this.entity.em).joinRows(this);
   }
-
-  // The `ManyToManyLike` surface, so JoinRows/batch loaders can use us directly. There is no
-  // `otherMeta`/`otherFieldName` because the "other" side is an enum table, not an entity.
-
-  get joinTableName(): string {
-    return this.#field.joinTableName;
-  }
-
-  get columnName(): string {
-    return this.#field.columnNames[0];
-  }
-
-  get otherColumnName(): string {
-    return this.#field.columnNames[1];
-  }
-
-  get meta(): EntityMetadata {
-    return getMetadataForField(getMetadata(this.entity), this.#field.fieldName);
-  }
-
-  get otherEnum(): EnumMetadata<any, any, number> {
-    return this.#field.enumDetailType;
-  }
-
-  get otherMeta(): undefined {
-    return undefined;
-  }
-
-  get otherFieldName(): undefined {
-    return undefined;
-  }
-
-  get hasJoinTableId(): boolean {
-    return this.#field.hasJoinTableId;
-  }
-
-  declare [enumCollectionTag]: true;
-  declare [RelationT]: T;
-  declare [RelationU]: E;
 }

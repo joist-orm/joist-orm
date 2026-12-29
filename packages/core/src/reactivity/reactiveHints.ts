@@ -522,11 +522,11 @@ function maybeAddTypeFilterSuffix(
  */
 export async function followReverseHint(
   reactionName: string,
-  entities: Entity[],
+  entities: Iterable<Entity>,
   reverseHint: string[],
 ): Promise<Entity[]> {
-  // Deduplicate the starting entities so we walk each one once.
-  let current = new Set(entities);
+  // Reuse a caller-supplied Set directly because each hop builds a new `next` Set and never mutates `current`.
+  let current = entities instanceof Set ? entities : new Set(entities);
   // Walk backwards through the reverse hint one hop at a time.
   for (let p = 0; p < reverseHint.length; p++) {
     const [fieldName, viaType] = reverseHint[p].split("@");

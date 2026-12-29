@@ -1,7 +1,13 @@
 import type { Reactable } from "src/config.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi, invokeRule } from "src/EntityManager.ts";
-import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
+import {
+  type EntityMetadata,
+  type Field,
+  type ReactablePhase,
+  type ReactablesByPhase,
+  getMetadata,
+} from "src/EntityMetadata.ts";
 import { NoIdError } from "src/index.ts";
 import { type ReactionLogger, globalLogger, noopReactionLogger } from "src/logging/ReactionLogger.ts";
 import { followReverseHint } from "src/reactivity/reactiveHints.ts";
@@ -26,10 +32,33 @@ export type ReactiveAction = { r: Reactable; entity: Entity };
  * Guarded state transitions share this loop; their commit callbacks wait until SQL has been flushed.
  */
 export class ReactionsManager {
-  /** Stores all source `Reactables`s that have been marked for later traversal. */
-  private pendingReactables: Map<Reactable, { todo: Set<Entity>; done: Set<Entity> }> = new Map();
+  /**
+   * Tracks every `Reactable` queued in this flush, in first-seen order.
+   *
+   * Field setters store entities in each reactable's `todo` set, because a field change only triggers the
+   * reactables watching that field (i.e. changing `b1.title` queues only `Author.titlesOfBooks`).
+   *
+   * `em.create`-d and `em.delete`-d entities still register their reactable keys here once per entity type
+   * (with `todo: undefined`), so this map stays the master ordered list. The entities themselves live in a
+   * single shared `Set` in `#allBuckets` so we reuse one `Set` across all `R` reactables on that type.
+   */
+  #pendingReactables: Map<Reactable, PendingReactable> = new Map();
+  /**
+   * Tracks `em.create`-d and `em.delete`-d entities in one shared `Set` per metadata reactable list.
+   *
+   * I.e. `em.create`-ing 50k authors with 20 reactables registers those 20 keys in `pendingReactables` once
+   * (with `todo: undefined`), and adds each author once to `Author`'s shared `Set` (50k adds instead of 1M).
+   * At flush, all 20 reactables reuse that single `Set` instead of each building and copying its own `todo`/`done`.
+   *
+   * Each `ReactablePhase` has its own `AllReactablesBuckets` so pre-flush `reactables` and post-flush `reactiveQueries`
+   * drain independently without clearing the other phase's work.
+   */
+  #allBuckets: Record<ReactablePhase, AllReactablesBuckets> = {
+    reactables: new AllReactablesBuckets(),
+    reactiveQueries: new AllReactablesBuckets(),
+  };
   /** Queued state changes, including changes made by callbacks, are processed in reaction passes. */
-  private pendingTransitions: PendingTransition[] = [];
+  #pendingTransitions: PendingTransition[] = [];
   /**
    * Initial assignments are collapsed until reactions first see the entity.
    *
@@ -37,13 +66,13 @@ export class ReactionsManager {
    * later assignments update its `to` in place. An entity usually has one or two transition fields, so a
    * short array is cheaper than a nested Map.
    */
-  private transitionCreations: Map<Entity, PendingTransition[]> = new Map();
+  #transitionCreations: Map<Entity, PendingTransition[]> = new Map();
   /** New entities that reactions have seen, so their assignments are transitions. */
-  private postCreationWindowEntities: Set<Entity> = new Set();
+  #postCreationWindowEntities: Set<Entity> = new Set();
   /** Only matching callbacks are retained until SQL and final validation finish. */
-  private pendingCommitTransitions: PendingCommitCallback[] = [];
+  #pendingCommitTransitions: PendingCommitCallback[] = [];
   /** Failed actions to retry post-hooks, deduped by target field name -> entity (rare error path). */
-  private actionsPendingTypeErrors: Map<string, Map<Entity, ReactiveAction>> = new Map();
+  #actionsPendingTypeErrors: Map<string, Map<Entity, ReactiveAction>> = new Map();
   /**
    * A map of entity tagName -> fields that have been marked as dirty.
    *
@@ -53,7 +82,7 @@ export class ReactionsManager {
    *
    * Instead, we just track the dirty fields by type-of-entity, which is enough for `isPendingRecalc`.
    */
-  private dirtyFields: Map<string, Set<string>> = new Map();
+  #dirtyFields: Map<string, Set<string>> = new Map();
   /**
    * Tracks which entities have already run a `runOnce` reactable, keyed by the target field
    * name -> entities. We key on `r.name` (not `r` itself) b/c two `Reactable`s reverse-indexed
@@ -62,16 +91,16 @@ export class ReactionsManager {
    * there are many) means we allocate just one `Set` per distinct field name, rather than a
    * `Set` per entity or the old per-action `${entity.toTaggedString()}_${r.name}` key strings.
    */
-  private processedActions: Map<string, Set<Entity>> = new Map();
+  #processedActions: Map<string, Set<Entity>> = new Map();
   #needsRecalc = { populate: false, query: false, reaction: false };
   // Accessible for EntityManager.runValidation to reuse
   logger: ReactionLogger = globalLogger ?? noopReactionLogger;
-  private em: EntityManager;
+  #em: EntityManager;
   /** These are NPEs that *might* have been from invalid m2o fields, so we only throw them after validation. */
-  private suppressedTypeErrors: Error[] = [];
+  #suppressedTypeErrors: Error[] = [];
 
   constructor(em: EntityManager) {
-    this.em = em;
+    this.#em = em;
   }
 
   /**
@@ -87,16 +116,16 @@ export class ReactionsManager {
     const transitions = meta.transitions!.get(fieldName);
     if (!transitions) return;
     // If this is a new entity still within its creation window, only keep the last step
-    if (entity.isNewEntity && !this.postCreationWindowEntities.has(entity)) {
-      let creations = this.transitionCreations.get(entity);
-      if (!creations) this.transitionCreations.set(entity, (creations = []));
+    if (entity.isNewEntity && !this.#postCreationWindowEntities.has(entity)) {
+      let creations = this.#transitionCreations.get(entity);
+      if (!creations) this.#transitionCreations.set(entity, (creations = []));
       const existing = creations.find((pending) => pending.fieldName === fieldName);
       if (existing) {
         existing.step.to = to;
       } else {
         const pending = { entity, fieldName, step: { from: created, to } };
         creations.push(pending);
-        this.pendingTransitions.push(pending);
+        this.#pendingTransitions.push(pending);
       }
     } else {
       // Base and subtype tables are all checked, so each type can only restrict its base type's changes
@@ -105,33 +134,33 @@ export class ReactionsManager {
         const message = `Cannot change ${fieldName} from ${describeValue(meta, fieldName, from)} to ${describeValue(meta, fieldName, to)}`;
         throw new ValidationErrors([{ entity, message }]);
       }
-      this.pendingTransitions.push({ entity, fieldName, step: { from, to } });
+      this.#pendingTransitions.push({ entity, fieldName, step: { from, to } });
     }
   }
 
   /** Forgets a field's creation transition after a factory assigns its trusted initial value. */
   forgetCreationTransition(entity: Entity, fieldName: string): void {
-    const creations = this.transitionCreations.get(entity);
+    const creations = this.#transitionCreations.get(entity);
     const i = creations?.findIndex((pending) => pending.fieldName === fieldName) ?? -1;
     if (i === -1) return;
     // Remove it from both lists, so `needsRecalc` doesn't run an empty reaction pass for it
     const [pending] = creations!.splice(i, 1);
-    this.pendingTransitions.splice(this.pendingTransitions.lastIndexOf(pending), 1);
+    this.#pendingTransitions.splice(this.#pendingTransitions.lastIndexOf(pending), 1);
   }
 
   /** Returns whether callbacks need a commit phase, even if there are no net SQL changes. */
   hasPendingCommitTransitions(): boolean {
-    return this.pendingCommitTransitions.some((pending) => !pending.entity.isDeletedEntity);
+    return this.#pendingCommitTransitions.some((pending) => !pending.entity.isDeletedEntity);
   }
 
   /** Runs the queued callbacks after all SQL and validation succeed, without rechecking guards. */
   async runCommitTransitions(): Promise<void> {
-    const batch = this.pendingCommitTransitions.splice(0);
+    const batch = this.#pendingCommitTransitions.splice(0);
     for (const wave of groupIntoEntityWaves(batch)) {
       const results = await Promise.allSettled(
         wave.map(async (pending) => {
           if (!pending.entity.isDeletedEntity) {
-            await pending.callback.run(pending.entity, this.em.ctx, pending.step, pending.callback.evaluation);
+            await pending.callback.run(pending.entity, this.#em.ctx, pending.step, pending.callback.evaluation);
           }
         }),
       );
@@ -153,7 +182,8 @@ export class ReactionsManager {
       //   its `.load()` called again so that it's `setField` marks `initials` as
       //   dirty, otherwise it will be left out of any INSERTs/UPDATEs.
       // Setters stay synchronous because recalcPendingReactables finds the affected entities later.
-      this.#getPending(r).todo.add(entity);
+      const pending = this.#getPending(r);
+      (pending.todo ??= new Set()).add(entity);
       this.#needsRecalc[r.kind] = true;
       this.logger.logQueued(entity, field.fieldName, r);
     }
@@ -167,8 +197,10 @@ export class ReactionsManager {
     if (!field.downstream) return;
     for (const r of field.downstream) {
       if (!this.#shouldReact(entity, r)) continue;
-      const pending = this.#getPending(r);
-      if (pending.done.has(entity)) {
+      // Skip if nothing queued `r` in this flush; there is no work to cancel or re-run.
+      const pending = this.#pendingReactables.get(r);
+      if (!pending) continue;
+      if (this.#hasWalked(r, pending, entity)) {
         // Ironically, if we've already run this reactable, asking to dequeue probably means
         // we need to run it again (to recalc its value), b/c this could be a mid-flush change, i.e.:
         // - firstName = a1 from db
@@ -176,24 +208,34 @@ export class ReactionsManager {
         // - firstName is changed back to a1, which is the original value, so setField
         //   thinks we can dequeue the reactable
         // - but actually our reactable needs to be re-run with the restored value
-        pending.todo.add(entity);
+        (pending.todo ??= new Set()).add(entity);
         this.#needsRecalc[r.kind] = true;
       } else if (r.fields.length === 1) {
         // We can only delete/dequeue a reaction if `fieldName` is the only or last field
         // that had triggered `r` to run. Since we don't track that currently, i.e. we'd
         // need to have a `Pending.dirtyFields`, for now just only dequeue if `r` only
         // has one field (which is us) anyway.
-        pending.todo.delete(entity);
+        // Delete only from `pending.todo`, leaving `#allBuckets` intact. If caller code sets and
+        // reverts a field on a new entity before flush, that entity still runs its create work.
+        pending.todo?.delete(entity);
       }
     }
   }
 
-  /** Queue all downstream reactive fields that depend on this entity being created or deleted. */
+  /** Queues all downstream reactables when Joist creates or deletes `entity`. */
   queueAllDownstreamFields(entity: Entity, reason: "created" | "deleted"): void {
-    for (const r of this.#getReactables(entity)) {
-      this.#getPending(r).todo.add(entity);
-      this.#needsRecalc[r.kind] = true;
-      this.logger.logQueuedAll(entity, reason, r);
+    const byPhase = this.#getReactablesByPhase(entity);
+    if (byPhase.reactables.length > 0) {
+      this.#addToBucket(this.#allBuckets.reactables, byPhase.reactables, entity);
+    }
+    if (byPhase.reactiveQueries.length > 0) {
+      this.#addToBucket(this.#allBuckets.reactiveQueries, byPhase.reactiveQueries, entity);
+    }
+    if (this.logger !== noopReactionLogger) {
+      // Iterate `byPhase.all` instead of the split phase lists so reaction logs stay in registration order.
+      for (const r of byPhase.all) {
+        this.logger.logQueuedAll(entity, reason, r);
+      }
     }
   }
 
@@ -224,8 +266,8 @@ export class ReactionsManager {
    *
    * We also do this in a loop to handle reactive fields depending on other reactive fields.
    */
-  async recalcPendingReactables(kind: "reactables" | "reactiveQueries", validateOnly = false) {
-    if (this.needsRecalc(kind)) this.logger.logStartingRecalc(this.em, kind);
+  async recalcPendingReactables(kind: ReactablePhase, validateOnly = false) {
+    if (this.needsRecalc(kind)) this.logger.logStartingRecalc(this.#em, kind);
 
     let loops = 0;
     while (this.needsRecalc(kind)) {
@@ -242,28 +284,48 @@ export class ReactionsManager {
         this.#needsRecalc.query = false;
       }
 
+      // Drain this phase's pending work before the first await. Any walk or action that creates
+      // or mutates an entity then queues into a fresh `todo` or `#allBuckets` entry for the next pass.
+      const isQueries = kind === "reactiveQueries";
+      const drainedByReactable = this.#allBuckets[kind].drain();
+      const snapshot: { r: Reactable; sources: Set<Entity> }[] = [];
+      for (const [r, pending] of this.#pendingReactables) {
+        if (isQueries ? r.kind !== "query" : r.kind === "query") continue;
+        const todo = pending.todo && pending.todo.size > 0 ? pending.todo : undefined;
+        pending.todo = undefined;
+        if (todo) {
+          // Reuse `todo` as `done` on the first pass to avoid copying the Set. This is safe
+          // because `combineSourceSets` and `followReverseHint` only read `todo`, and nothing
+          // writes to `pending.done` until the next pass.
+          if (!pending.done) {
+            pending.done = todo;
+          } else {
+            for (const entity of todo) pending.done.add(entity);
+          }
+        }
+        const sources = combineSourceSets(todo, drainedByReactable?.get(r));
+        if (sources) snapshot.push({ r, sources });
+      }
+
       // Dedupe actions by (target field name, entity); see the `processedActions` docs for why
       // we key on `r.name` instead of `r` or the old per-action key strings
       const seen: Map<string, Set<Entity>> = new Map();
       const actions: ReactiveAction[] = [];
+      const isLogging = this.logger !== noopReactionLogger;
 
       const walks = await Promise.all(
-        [...this.pendingReactables.entries()].map(async ([r, pending]) => {
-          // Skip reactive queries until post-flush
-          if (kind === "reactables" && r.kind === "query") return undefined;
-          if (kind === "reactiveQueries" && (r.kind === "populate" || r.kind === "reaction")) return undefined;
-          // Copy pending and clear it
-          const todo = [...pending.todo];
-          if (todo.length === 0) return undefined;
-          pending.todo.clear();
-          for (const doing of todo) pending.done.add(doing);
+        snapshot.map(async (item) => {
+          const { r, sources } = item;
           // Walk back from the source to any downstream entities
-          const entities = r.path.length === 0 ? todo : await followReverseHint(r.name, todo, r.path);
-          const actionableEntities = entities.filter((entity) => !entity.isDeletedEntity && entity instanceof r.cstr);
+          const entities: Iterable<Entity> =
+            r.path.length === 0 ? sources : await followReverseHint(r.name, sources, r.path);
           let seenEntities = seen.get(r.name);
           if (!seenEntities) seen.set(r.name, (seenEntities = new Set()));
-          const processed = r.runOnce ? this.processedActions.get(r.name) : undefined;
-          for (const entity of actionableEntities) {
+          const processed = r.runOnce ? this.#processedActions.get(r.name) : undefined;
+          const entitiesToLog: Entity[] | undefined = isLogging ? [] : undefined;
+          for (const entity of entities) {
+            if (entity.isDeletedEntity || !(entity instanceof r.cstr)) continue;
+            if (entitiesToLog) entitiesToLog.push(entity);
             // We could arrive at the same reactable from multiple paths (eg, 2 dependent fields changed), so we need to
             // dedupe based on the entity and reactable to only run each action once for any given entity per loop
             if (seenEntities.has(entity)) continue;
@@ -272,17 +334,17 @@ export class ReactionsManager {
             seenEntities.add(entity);
             actions.push({ r, entity });
           }
-          return { r, todo, entities: actionableEntities };
+          return isLogging ? { r, todo: [...sources], entities: entitiesToLog! } : undefined;
         }),
       );
-      this.logger.logWalks(walks, "recalc");
-      this.logger.logLoadingStart(this.em, actions);
+      if (isLogging) this.logger.logWalks(walks, "recalc");
+      this.logger.logLoadingStart(this.#em, actions);
       // Use allSettled so that we can watch for derived values that want to use an entity's id
       // i.e. they can fail, but we'll queue them from later.
       const startTime = this.logger.now();
       const results = await runInTrustedContext(() => Promise.allSettled(actions.map((a) => this.#doAction(a))));
       const endTime = this.logger.now();
-      this.logger.logLoadingEnd(this.em, endTime - startTime);
+      this.logger.logLoadingEnd(this.#em, endTime - startTime);
 
       // This loop's actions are already unique by (name, entity), so a plain array dedupes fine
       const actionsPendingAssignedIds: ReactiveAction[] = [];
@@ -303,14 +365,14 @@ export class ReactionsManager {
       // If we have any actions that need to be re-run because they failed due to a missing id, then we assign ids and
       // re-run them.
       if (actionsPendingAssignedIds.length > 0) {
-        await this.em.assignNewIds();
-        this.logger.logLoadingStart(this.em, actionsPendingAssignedIds);
+        await this.#em.assignNewIds();
+        this.logger.logLoadingStart(this.#em, actionsPendingAssignedIds);
         const startTime = this.logger.now();
         const results = await runInTrustedContext(() =>
           Promise.allSettled(actionsPendingAssignedIds.map((a) => this.#doAction(a))),
         );
         const endTime = this.logger.now();
-        this.logger.logLoadingEnd(this.em, endTime - startTime);
+        this.logger.logLoadingEnd(this.#em, endTime - startTime);
         results.forEach((result, i) => {
           if (result.status === "rejected") {
             if (result.reason instanceof TypeError) {
@@ -329,8 +391,8 @@ export class ReactionsManager {
       // Record any successful actions that should only run once so we don't run them again
       for (const action of actions) {
         if (action.r.runOnce) {
-          let set = this.processedActions.get(action.r.name);
-          if (!set) this.processedActions.set(action.r.name, (set = new Set()));
+          let set = this.#processedActions.get(action.r.name);
+          if (!set) this.#processedActions.set(action.r.name, (set = new Set()));
           set.add(action.entity);
         }
       }
@@ -345,24 +407,24 @@ export class ReactionsManager {
 
   async recalcPendingTypeErrors() {
     const actions: ReactiveAction[] = [];
-    for (const byEntity of this.actionsPendingTypeErrors.values()) {
+    for (const byEntity of this.#actionsPendingTypeErrors.values()) {
       for (const action of byEntity.values()) actions.push(action);
     }
-    this.actionsPendingTypeErrors.clear();
+    this.#actionsPendingTypeErrors.clear();
 
     const startTime = this.logger.now();
     const results = await runInTrustedContext(() =>
       Promise.allSettled(actions.filter((a) => !a.entity.isDeletedEntity).map((a) => this.#doAction(a))),
     );
     const endTime = this.logger.now();
-    this.logger.logLoadingEnd(this.em, endTime - startTime);
+    this.logger.logLoadingEnd(this.#em, endTime - startTime);
 
     const failures: any[] = [];
     results.forEach((result) => {
       if (result.status === "rejected") {
         if (result.reason instanceof TypeError) {
           // Defer to the validation error to catch this
-          this.suppressedTypeErrors.push(result.reason);
+          this.#suppressedTypeErrors.push(result.reason);
         } else {
           failures.push(result.reason);
         }
@@ -372,7 +434,7 @@ export class ReactionsManager {
   }
 
   get hasPendingTypeErrors(): boolean {
-    return this.actionsPendingTypeErrors.size > 0;
+    return this.#actionsPendingTypeErrors.size > 0;
   }
 
   /**
@@ -383,26 +445,36 @@ export class ReactionsManager {
    * end up making writes.
    */
   get hasPendingWork(): boolean {
-    if (this.pendingTransitions.length || this.hasPendingCommitTransitions() || this.hasPendingTypeErrors) return true;
-    for (const { todo } of this.pendingReactables.values()) {
-      if (todo.size > 0) return true;
+    if (
+      this.#pendingTransitions.length ||
+      this.hasPendingCommitTransitions() ||
+      this.hasPendingTypeErrors ||
+      this.#allBuckets.reactables.hasPending ||
+      this.#allBuckets.reactiveQueries.hasPending
+    ) {
+      return true;
+    }
+    for (const { todo } of this.#pendingReactables.values()) {
+      if (todo && todo.size > 0) return true;
     }
     return false;
   }
 
   /** Clears pending reaction and transition work after a successful flush, including flushes with no SQL. */
   clear(): void {
-    this.pendingReactables = new Map();
-    this.processedActions.clear();
-    this.pendingTransitions.length = 0;
-    this.transitionCreations.clear();
-    this.postCreationWindowEntities.clear();
-    this.pendingCommitTransitions.length = 0;
+    this.#pendingReactables = new Map();
+    this.#allBuckets.reactables.clear();
+    this.#allBuckets.reactiveQueries.clear();
+    this.#processedActions.clear();
+    this.#pendingTransitions.length = 0;
+    this.#transitionCreations.clear();
+    this.#postCreationWindowEntities.clear();
+    this.#pendingCommitTransitions.length = 0;
     this.#needsRecalc = { populate: false, query: false, reaction: false };
     // The flush recalculated every pending field, so nothing is maybe-dirty until the next mutation.
     // This also keeps `dirtyFields` in sync with `pendingReactables`, because `#getPending` only
     // marks a field dirty when it creates that field's pending entry.
-    this.dirtyFields.clear();
+    this.#dirtyFields.clear();
   }
 
   setLogger(logger: ReactionLogger | undefined): void {
@@ -410,18 +482,18 @@ export class ReactionsManager {
   }
 
   clearSuppressedTypeErrors(): void {
-    this.suppressedTypeErrors = [];
+    this.#suppressedTypeErrors = [];
   }
 
   throwIfAnySuppressedTypeErrors(): void {
-    if (this.suppressedTypeErrors.length > 0) {
-      throw this.suppressedTypeErrors[0];
+    if (this.#suppressedTypeErrors.length > 0) {
+      throw this.#suppressedTypeErrors[0];
     }
   }
 
   #doAction(action: ReactiveAction) {
     const { r, entity } = action;
-    if (r.kind === "reaction") return r.fn(entity, this.em.ctx);
+    if (r.kind === "reaction") return r.fn(entity, this.#em.ctx);
     // Call `recalc` instead of `load`, b/c `load` decides for itself whether to rerun the field's lambda,
     // and `recalc` always reruns it
     return (entity as any)[r.name].recalc();
@@ -429,14 +501,14 @@ export class ReactionsManager {
 
   /** Remembers a TypeError'd action to retry post-hooks, deduped by (target field name, entity). */
   #addPendingTypeError(action: ReactiveAction): void {
-    let byEntity = this.actionsPendingTypeErrors.get(action.r.name);
-    if (!byEntity) this.actionsPendingTypeErrors.set(action.r.name, (byEntity = new Map()));
+    let byEntity = this.#actionsPendingTypeErrors.get(action.r.name);
+    if (!byEntity) this.#actionsPendingTypeErrors.set(action.r.name, (byEntity = new Map()));
     byEntity.set(action.entity, action);
   }
 
-  needsRecalc(kind: "reactables" | "reactiveQueries"): boolean {
+  needsRecalc(kind: ReactablePhase): boolean {
     return kind === "reactables"
-      ? this.#needsRecalc.populate || this.#needsRecalc.reaction || this.pendingTransitions.length > 0
+      ? this.#needsRecalc.populate || this.#needsRecalc.reaction || this.#pendingTransitions.length > 0
       : this.#needsRecalc.query;
   }
 
@@ -447,8 +519,8 @@ export class ReactionsManager {
    * that a reaction then auto-approves records `Requested -> Approved`.
    */
   #endTransitionCreations(): void {
-    for (const entity of this.transitionCreations.keys()) this.postCreationWindowEntities.add(entity);
-    this.transitionCreations.clear();
+    for (const entity of this.#transitionCreations.keys()) this.#postCreationWindowEntities.add(entity);
+    this.#transitionCreations.clear();
   }
 
   /**
@@ -465,8 +537,8 @@ export class ReactionsManager {
   async #processPendingTransitions(validateOnly: boolean): Promise<void> {
     // Ordinary reactions may have created more entities during this pass.
     this.#endTransitionCreations();
-    if (this.pendingTransitions.length === 0) return;
-    const batch = this.pendingTransitions.splice(0);
+    if (this.#pendingTransitions.length === 0) return;
+    const batch = this.#pendingTransitions.splice(0);
     const waves = groupIntoEntityWaves(batch);
     for (let i = 0; i < waves.length; i++) {
       const wave = waves[i];
@@ -481,8 +553,8 @@ export class ReactionsManager {
         for (let j = i; j < waves.length; j++) {
           for (const pending of waves[j]) batch.push(pending);
         }
-        for (const pending of this.pendingTransitions) batch.push(pending);
-        this.pendingTransitions = batch;
+        for (const pending of this.#pendingTransitions) batch.push(pending);
+        this.#pendingTransitions = batch;
         throw new TransitionGuardErrors(errors);
       }
       const callbackResults = await Promise.allSettled(wave.map((pending) => this.#runTransitionCallbacks(pending)));
@@ -509,18 +581,30 @@ export class ReactionsManager {
       if (entity.isDeletedEntity) break;
       if (!matchesTransition(callback.matcher, step)) continue;
       if (callback.phase === "commit") {
-        this.pendingCommitTransitions.push({ entity, callback, step });
+        this.#pendingCommitTransitions.push({ entity, callback, step });
       } else {
-        await callback.run(entity, this.em.ctx, step, callback.evaluation);
+        await callback.run(entity, this.#em.ctx, step, callback.evaluation);
       }
     }
   }
 
-  #getPending(r: Reactable): { todo: Set<Entity>; done: Set<Entity> } {
-    let pending = this.pendingReactables.get(r);
+  /** Adds `entity` to the bucket for `list` and registers `list`'s reactables as pending when created. */
+  #addToBucket(buckets: AllReactablesBuckets, list: readonly Reactable[], entity: Entity): void {
+    if (buckets.add(list, entity)) {
+      for (const r of list) {
+        // Register each reactable when we create the bucket, not at flush, so `isMaybePendingRecalc`
+        // sees `dirtyFields` immediately and `pendingReactables` keeps first-queued order.
+        this.#getPending(r);
+        this.#needsRecalc[r.kind] = true;
+      }
+    }
+  }
+
+  #getPending(r: Reactable): PendingReactable {
+    let pending = this.#pendingReactables.get(r);
     if (!pending) {
-      pending = { todo: new Set(), done: new Set() };
-      this.pendingReactables.set(r, pending);
+      pending = { todo: undefined, done: undefined };
+      this.#pendingReactables.set(r, pending);
       // The dirty field name is constant per reactable, so mark it once on the first
       // queue instead of paying the `getMetadata` + map lookup on every queued entity.
       this.#getDirtyFields(getMetadata(r.cstr)).add(r.name);
@@ -529,19 +613,22 @@ export class ReactionsManager {
   }
 
   #getDirtyFields(meta: EntityMetadata): Set<string> {
-    let dirty = this.dirtyFields.get(meta.tagName);
+    let dirty = this.#dirtyFields.get(meta.tagName);
     if (!dirty) {
       dirty = new Set();
-      this.dirtyFields.set(meta.tagName, dirty);
+      this.#dirtyFields.set(meta.tagName, dirty);
     }
     return dirty;
   }
 
-  #getReactables(entity: Entity): Reactable[] {
-    // If two books are getting merged, and so a normally-immutable `BookReview.book` is being changed,
-    // then even normally-immutable fields need to be recalculated.
+  /** Returns `entity`'s reactables split by flush phase, including read-only ones during a merge. */
+  #getReactablesByPhase(entity: Entity): ReactablesByPhase {
+    // Merging entities can change normally-immutable foreign keys (i.e. reassigning `BookReview.book`
+    // when merging two books), so they must also recalculate read-only reactables.
     const meta = getMetadata(entity);
-    return getEmInternalApi(this.em).isMerging(entity) ? meta.reactablesIncludingReadOnly! : meta.reactables!;
+    return getEmInternalApi(this.#em).isMerging(entity)
+      ? meta.reactablesByPhaseIncludingReadOnly!
+      : meta.reactablesByPhase!;
   }
 
   /** Returns true when `r` should run after one of its fields on `entity` changes. */
@@ -549,9 +636,103 @@ export class ReactionsManager {
     if (r.reactivity === "update") return true;
     // Immutable fields can still change while an entity is new, i.e. in `em.create`, `beforeCreate`, or async defaults.
     if (r.reactivity === "immutable" && entity.isNewEntity) return true;
-    // See `#getReactables` for the merge exception
-    return getEmInternalApi(this.em).isMerging(entity);
+    // See `#getReactablesByPhase` for the merge exception.
+    return getEmInternalApi(this.#em).isMerging(entity);
   }
+
+  /** Returns whether this flush has already walked `r` for `entity`. */
+  #hasWalked(r: Reactable, pending: PendingReactable, entity: Entity): boolean {
+    if (pending.done?.has(entity)) return true;
+    const phase: ReactablePhase = r.kind === "query" ? "reactiveQueries" : "reactables";
+    const buckets = this.#allBuckets[phase];
+    if (!buckets.hasDoneBuckets) return false;
+    const meta = getMetadata(entity);
+    // Ordinary creates and deletes walk in `reactablesByPhase`, which holds only `update` reactables.
+    // Merges walk in `reactablesByPhaseIncludingReadOnly`, which includes `update`, `immutable`, and `read-only` reactables.
+    if (r.reactivity === "update" && buckets.hasDone(meta.reactablesByPhase![phase], entity)) return true;
+    return buckets.hasDone(meta.reactablesByPhaseIncludingReadOnly![phase], entity);
+  }
+}
+
+/**
+ * Tracks `em.create`-d and `em.delete`-d entities for one `ReactablePhase`, grouped by metadata reactable list.
+ *
+ * Mirrors `PendingReactable`'s `todo`/`done` lifecycle across hooks and repeated `recalcPendingReactables`
+ * calls until `clear()`, while sharing one `Set` across all reactables in a list instead of copying every
+ * entity into each reactable's own `todo` and `done` sets.
+ */
+class AllReactablesBuckets {
+  readonly #todo = new Map<readonly Reactable[], Set<Entity>>();
+  readonly #done = new Map<readonly Reactable[], Set<Entity>>();
+
+  get hasPending(): boolean {
+    return this.#todo.size > 0;
+  }
+
+  get hasDoneBuckets(): boolean {
+    return this.#done.size > 0;
+  }
+
+  /** Adds `entity` to `list`'s pending bucket; returns `true` when this call creates the bucket. */
+  add(list: readonly Reactable[], entity: Entity): boolean {
+    let bucket = this.#todo.get(list);
+    if (!bucket) {
+      bucket = new Set();
+      this.#todo.set(list, bucket);
+      bucket.add(entity);
+      return true;
+    }
+    bucket.add(entity);
+    return false;
+  }
+
+  /** Returns whether `entity` has already been walked in `list` during this flush. */
+  hasDone(list: readonly Reactable[], entity: Entity): boolean {
+    return this.#done.get(list)?.has(entity) ?? false;
+  }
+
+  /**
+   * Empties `#todo`, moves its entities into `#done`, and groups the drained buckets by `Reactable`.
+   * Returns `undefined` when no buckets are pending.
+   */
+  drain(): Map<Reactable, Set<Entity>[]> | undefined {
+    if (this.#todo.size === 0) return undefined;
+    // Multiple buckets can contain the same `Reactable`, so collect an array of bucket Sets per `Reactable`.
+    // For example, `SmallPublisher` and `LargePublisher` share base `Publisher` reactables, and
+    // merging vs. non-merging entities of one type use separate lists.
+    const byReactable = new Map<Reactable, Set<Entity>[]>();
+    for (const [list, entities] of this.#todo) {
+      // Move the drained `Set` into `#done` on the first pass, and merge into it on later passes.
+      // That keeps every walked entity in `#done` while `byReactable` only walks this pass's `entities`.
+      const doneBucket = this.#done.get(list);
+      if (!doneBucket) {
+        this.#done.set(list, entities);
+      } else {
+        for (const entity of entities) doneBucket.add(entity);
+      }
+      for (const r of list) {
+        let sets = byReactable.get(r);
+        if (!sets) byReactable.set(r, (sets = []));
+        sets.push(entities);
+      }
+    }
+    this.#todo.clear();
+    return byReactable;
+  }
+
+  /** Clears both pending and walked buckets after a flush completes. */
+  clear(): void {
+    this.#todo.clear();
+    this.#done.clear();
+  }
+}
+
+/** Tracks field-changed entities for one `Reactable` during the current flush. */
+interface PendingReactable {
+  /** Field-changed entities waiting for the next pass. `undefined` until a setter queues one, and after a pass drains it. */
+  todo: Set<Entity> | undefined;
+  /** Field-changed entities from earlier passes. `undefined` until a pass drains a non-empty `todo`. */
+  done: Set<Entity> | undefined;
 }
 
 /** A transition awaiting its guards and callbacks. */
@@ -566,6 +747,24 @@ interface PendingCommitCallback {
   entity: Entity;
   callback: TransitionCallback;
   step: TransitionStep;
+}
+
+/**
+ * Merges a reactable's field-queued entities with its drained `#allBuckets` sets into one read-only `Set`.
+ * Returns `undefined` when neither input has entities.
+ */
+function combineSourceSets(todo: Set<Entity> | undefined, buckets: Set<Entity>[] | undefined): Set<Entity> | undefined {
+  if (!buckets) return todo;
+  // `#addToBucket` only creates non-empty buckets, so return a lone bucket directly without copying.
+  if (!todo && buckets.length === 1) return buckets[0];
+  const combined = new Set<Entity>();
+  if (todo) {
+    for (const entity of todo) combined.add(entity);
+  }
+  for (const bucket of buckets) {
+    for (const entity of bucket) combined.add(entity);
+  }
+  return combined;
 }
 
 /** Groups queued work into parallel waves while preserving each entity's input order. */

@@ -88,10 +88,10 @@ export interface EntityMetadata<T extends Entity = any> {
   config: ConfigApi<any, any>;
   /** The lazy lookup of transition config by field, including config from base types. */
   transitions?: ReadonlyMap<string, FieldTransitions>;
-  /** The lazy list of `update` reactables for this type and its base types (excludes `immutable` and `read-only`). */
-  reactables?: Reactable[];
-  /** All reactables for this type and its base types, including `immutable` and `read-only` ones. */
-  reactablesIncludingReadOnly?: Reactable[];
+  /** Lazily caches `update` reactables for this type and its base types by flush phase (excludes `immutable` and `read-only`). */
+  reactablesByPhase?: ReactablesByPhase;
+  /** Lazily caches all reactables for this type and its base types by flush phase, including `immutable` and `read-only` ones. */
+  reactablesByPhaseIncludingReadOnly?: ReactablesByPhase;
   /** The lazy list of reactive validation rules for this metadata and its subtypes. */
   reactiveRules?: ReactiveRule[];
   /** The lazy list of reactive *commit* rules (post-flush/pre-commit) for this metadata and its subtypes. */
@@ -298,6 +298,19 @@ export type ManyToManyEnumField = {
   /** Whether the join table has a surrogate `id` PK; if false the FK pair is the composite PK. */
   hasJoinTableId: boolean;
 };
+
+/** One of the two flush-phase keys on `ReactablesByPhase` (`reactables` before SQL flushes, `reactiveQueries` after). */
+export type ReactablePhase = "reactables" | "reactiveQueries";
+
+/** Groups an entity's reactables by when `ReactionsManager` runs them during a flush. */
+export interface ReactablesByPhase {
+  /** All reactables in their original order; reaction logging iterates this list. */
+  readonly all: readonly Reactable[];
+  /** `populate` and `reaction` reactables. `ReactionsManager` runs these before SQL flushes. */
+  readonly reactables: readonly Reactable[];
+  /** `query` reactables. `ReactionsManager` runs these after SQL flushes. */
+  readonly reactiveQueries: readonly Reactable[];
+}
 
 export type OneToOneField = {
   kind: "o2o";

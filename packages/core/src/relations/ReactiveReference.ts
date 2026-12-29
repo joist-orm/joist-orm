@@ -154,8 +154,8 @@ export class ReactiveReferenceImpl<
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded`, `#cacheState`,
   // and subclass state (`AsyncReactiveReferenceImpl.#isRecalced`), or -1 before the first sync.
   #cacheVersion = -1;
-  #loadPromise: Promise<U | N> | undefined;
-  // Separate from `#loadPromise`, so a recalc doesn't reuse an in-flight load of our stored value.
+  #loadStoredPromise: Promise<U | N> | undefined;
+  // Separate from `#loadStoredPromise`, so a recalc doesn't reuse an in-flight load of our stored value.
   // `AsyncReactiveReferenceImpl` shares this slot so it doesn't allocate a second promise field.
   protected _recalcPromise: Promise<U | N> | undefined;
 
@@ -196,14 +196,14 @@ export class ReactiveReferenceImpl<
       this.markLoaded(current as U | N);
       return Promise.resolve(current as U | N);
     }
-    return (this.#loadPromise ??= getEmInternalApi(this.entity.em)
+    return (this.#loadStoredPromise ??= getEmInternalApi(this.entity.em)
       .loadByDbId(this.otherMeta.cstr, current)
       .then((loaded) => {
         this.markLoaded(loaded);
         return loaded;
       })
       .finally(() => {
-        this.#loadPromise = undefined;
+        this.#loadStoredPromise = undefined;
       }));
   }
 
@@ -447,7 +447,7 @@ export class ReactiveReferenceImpl<
     this.#loaded = notLoaded;
     this.resetCache();
     this.#cacheVersion = -1;
-    this.#loadPromise = undefined;
+    this.#loadStoredPromise = undefined;
     this._recalcPromise = undefined;
   }
 

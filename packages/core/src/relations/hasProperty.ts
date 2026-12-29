@@ -150,6 +150,8 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
     return this.compute(cacheManager);
   }
 
+  // Internal API
+
   /**
    * Loads this property's dependencies without running its callback. `em.populate` uses this so a caller computes
    * the value only when reading `.get`.

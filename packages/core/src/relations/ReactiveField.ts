@@ -4,15 +4,14 @@ import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
-import { isLoadedForRecalc } from "src/loading/loadHints.ts";
+import { type LoadHint, isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
 import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
+import { hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-
-import { hasReactiveReadHook } from "./relationVisibility.ts";
 
 /**
  * A `ReactiveField` is a value that is derived from other entities/values,
@@ -114,7 +113,6 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   declare [PropertyT]: T;
 
   readonly #opts: ReactiveFieldOpts<T, H, V>;
-  #loadPromise: any;
   // Stores `true` when `loadHint` has fresh values, `cacheManager.loadVersion` when not, or `undefined` before checking.
   #hintLoaded: true | number | undefined;
   // Tracks what `fieldValue` holds so `.get` and `recalc()` can skip redundant work:
@@ -126,6 +124,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded` and `#cacheState`
   // (-1 before the first sync).
   #cacheVersion = -1;
+  #recalcPromise: Promise<V> | undefined;
 
   constructor(entity: T, opts: ReactiveFieldOpts<T, H, V>) {
     super(entity);
@@ -146,8 +145,8 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   /** Whether `.get` can return our stored value or calculate a fresh one without throwing. */
   get isLoaded(): boolean {
     // On a new entity, `isSet` can be true from a sync default before `fn` has ever run.
-    if (this._isUncalculatedNewEntity) return this.isHintLoaded();
-    return this.isSet || this.isHintLoaded();
+    if (this._isUncalculatedNewEntity) return this._isHintLoaded();
+    return this.isSet || this._isHintLoaded();
   }
 
   /**
@@ -161,40 +160,33 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
    */
   get get(): V {
     const cacheManager = this._maybeResetCache();
-    // Some ReactiveFields can have surprisingly expensive calculations, especially in loops
-    // or those that invoke loops, so cache the value.
     if (this.#cacheState) return this.fieldValue;
-    // Merely having `loadHint` loaded in memory does not trigger a recalculation: only recalculate when this
-    // entity is new, or when a mutation might have changed us. Otherwise, return the stored value without
-    // walking `loadHint` or dirtying the entity on a read.
-    //
-    // We can't trust a new entity's value, even if it's set, because `em.create` sets each field's default.
-    // I.e. `config.setDefault("isFunny", false)` sets `isFunny` to `false` before anything has calculated it.
+
+    // `em.create` can supply a default before `fn` calculates a new entity's field.
+    // I.e. `TaskThird.asyncDerived` starts as "not calculated yet" until Joist loads `copiedFrom`.
     const shouldRecalc = this.entity.isNewEntity || !this.isSet || cacheManager.isPendingRecalc(this.cacheTargetId);
-    if (shouldRecalc && this.isHintLoaded()) {
-      return this.calculate();
-    } else if (this.isSet) {
-      // Only cache `"stored"` for persisted entities; a new entity's `isSet` is an uncalculated sync default,
-      // so leaving `#cacheState` as `false` lets `.get` calculate once its dependencies load.
-      if (!this.entity.isNewEntity) {
-        this.#cacheState = "stored";
-        // Record a stale read so `onAnyLoad()` resets this cache (and downstream caches) once missing data loads;
-        // see `CacheManager.recordStaleRead`.
-        cacheManager.recordStaleRead(this.cacheTargetId, this.#opts.field);
-      }
-      return this.fieldValue;
-    } else {
-      throw new Error(`${this.fieldName} has not been derived yet`);
+    if (shouldRecalc && this._isHintLoaded()) {
+      return this._calculate();
     }
+    if (!this.isSet) throw new Error(`${this.fieldName} has not been derived yet`);
+
+    // Leave a new entity's default uncached so `.get` can calculate once the dependencies load.
+    if (!this.entity.isNewEntity) {
+      this.#cacheState = "stored";
+      cacheManager.recordStaleRead(this.cacheTargetId, this.#opts.field);
+    }
+    return this.fieldValue;
   }
 
   get fieldValue(): V {
     return getFieldByMetadata(this.entity, this.#opts.field);
   }
 
-  get isSet() {
+  get isSet(): boolean {
     return isFieldSet(this.entity, this.fieldName);
   }
+
+  // Internal API
 
   /**
    * Returns our stored value without loading our load hint, even if a mutation might have changed it.
@@ -215,9 +207,9 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
       this._isUncalculatedNewEntity ||
       getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this.cacheTargetId)
     ) {
-      return this.isHintLoaded();
+      return this._isHintLoaded();
     }
-    return this.isSet || this.isHintLoaded();
+    return this.isSet || this._isHintLoaded();
   }
 
   /**
@@ -231,10 +223,8 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     if (this.#cacheState === "factory-value" || this.#cacheState === "calculated") {
       return undefined;
     }
-    if (!this.isHintLoaded()) {
-      return this.recalc();
-    }
-    this.calculate();
+    if (!this._isHintLoaded()) return this.recalc();
+    this._calculate();
     return undefined;
   }
 
@@ -250,30 +240,28 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     if (this.#cacheState === "factory-value" || (!opts?.forceReload && this.#cacheState === "calculated")) {
       return this.fieldValue;
     }
-    if (!this.isHintLoaded() || opts?.forceReload) {
-      return (this.#loadPromise ??= this.entity.em
-        .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload } as any)
-        .then(() => {
-          // Sync after `populate` because its `onAnyLoad` calls can advance our target version.
-          // Pass `forceReload` so a forced reload clears any cached state and calls `onInvalidate`
-          // even when `loadHint` had no relations whose reload bumped our target version.
-          this._maybeResetCache(opts?.forceReload);
-          this.#hintLoaded = true;
-          // Clear `#cacheState` and recalculate inside `.then()`, not before `populate`, to avoid a race:
-          // - `em.recalc` (or `em.flush`) runs two reactive fields concurrently.
-          // - The other field's `loadHint` loads first, and its `.get` reads our `.get` while our `populate` is
-          //   still in flight.
-          // - Our `.get` sees `loadHint` is unloaded, falls back to the stale `fieldValue`, and sets
-          //   `#cacheState = "stored"`.
-          // - If we cleared `#cacheState` before `populate`, later `.get` calls would still return the stale value.
-          //   Instead, `calculate()` clears `#cacheState` and runs `fn` here (even on `forceReload`).
-          return this.calculate();
-        })
-        .finally(() => {
-          this.#loadPromise = undefined;
-        }));
-    }
-    return this.calculate();
+    if (!opts?.forceReload && this._isHintLoaded()) return this._calculate();
+    return (this.#recalcPromise ??= this.entity.em
+      .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
+      .then(() => {
+        // Sync after `populate` because its `onAnyLoad` calls can advance our target version.
+        // Pass `forceReload` so a forced reload clears any cached state and calls `onInvalidate`
+        // even when `loadHint` had no relations whose reload bumped our target version.
+        this._maybeResetCache(opts?.forceReload);
+        this.#hintLoaded = true;
+        // Clear `#cacheState` and recalculate inside `.then()`, not before `populate`, to avoid a race:
+        // - `em.recalc` (or `em.flush`) runs two reactive fields concurrently.
+        // - The other field's `loadHint` loads first, and its `.get` reads our `.get` while our `populate` is
+        //   still in flight.
+        // - Our `.get` sees `loadHint` is unloaded, falls back to the stale `fieldValue`, and sets
+        //   `#cacheState = "stored"`.
+        // - If we cleared `#cacheState` before `populate`, later `.get` calls would still return the stale value.
+        //   Instead, `_calculate()` clears `#cacheState` and runs `fn` here (even on `forceReload`).
+        return this._calculate();
+      })
+      .finally(() => {
+        this.#recalcPromise = undefined;
+      }));
   }
 
   setFactoryValue(newValue: any): void {
@@ -289,7 +277,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     return this.#opts.reactiveHint;
   }
 
-  get loadHint(): any {
+  get loadHint(): LoadHint<T> {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
@@ -299,7 +287,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   /** Whether `loadHint` has fresh values so we can recalculate synchronously. */
-  protected isHintLoaded(): boolean {
+  protected _isHintLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
     // Cache the answer because `isLoadedForRecalc(subgraph)` is expensive. `CacheManager` invalidates `true` when a
     // watched field changes, and `cacheManager.loadVersion` lets us re-check `false` after any load or mutation.
@@ -314,7 +302,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   /** Invokes `fn` against our loaded subgraph, and stores the latest value in the entity. */
-  protected calculate(): V {
+  protected _calculate(): V {
     const { fn, evaluation } = this.#opts;
     this.#cacheState = false;
     const { cacheManager, isValidating, metrics } = getEmInternalApi(this.entity.em);
@@ -358,7 +346,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     if (force || this.#cacheVersion !== version) {
       const wasCached = this.#cacheVersion !== -1;
       // Clearing `#hintLoaded` forces the next check to re-walk `loadHint`.
-      // If `loadHint` still has fresh values in memory, `isHintLoaded` returns `true` again.
+      // If `loadHint` still has fresh values in memory, `_isHintLoaded` returns `true` again.
       this.#hintLoaded = undefined;
       // Keep factory-pinned values so test factories don't lose their hard-coded values.
       if (this.#cacheState !== "factory-value") this.#cacheState = false;
@@ -380,7 +368,7 @@ export function isReactiveField(maybeReactiveField: any): maybeReactiveField is 
  * Checks the caller's access before calculating a fresh value in trusted context.
  *
  * For cached and stored values, `.get` uses `fieldValue`, which runs read hooks as the caller.
- * A fresh calculation skips `fieldValue`, so `calculate` must check access itself.
+ * A fresh calculation skips `fieldValue`, so `_calculate` must check access itself.
  */
 class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extends ReactiveFieldImpl<T, H, V> {
   override get isLoaded(): boolean {
@@ -392,7 +380,7 @@ class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extend
   }
 
   override recalcSyncOrAsync(): Promise<V> | undefined {
-    // Check access here too: `calculate()` runs too late to guard cached returns or dependency inspection.
+    // Check access here too: `_calculate()` runs too late to guard cached returns or dependency inspection.
     checkBeforeGetField(this.entity, this.fieldName);
     return super.recalcSyncOrAsync();
   }
@@ -403,12 +391,12 @@ class PluginReactiveField<T extends Entity, H extends ReactiveHint<T>, V> extend
     return super.recalc(opts);
   }
 
-  protected override isHintLoaded(): boolean {
-    return runInTrustedContext(() => super.isHintLoaded());
+  protected override _isHintLoaded(): boolean {
+    return runInTrustedContext(() => super._isHintLoaded());
   }
 
-  protected override calculate(): V {
+  protected override _calculate(): V {
     checkBeforeGetField(this.entity, this.fieldName);
-    return runInTrustedContext(() => super.calculate());
+    return runInTrustedContext(() => super._calculate());
   }
 }

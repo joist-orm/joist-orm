@@ -3,6 +3,7 @@ import { getEmInternalApi } from "src/EntityManager.ts";
 import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
 import { type ReactiveField } from "src/index.ts";
+import type { LoadHint } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
@@ -13,9 +14,8 @@ import {
 } from "src/reactivity/reactiveHints.ts";
 import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
+import { hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-
-import { hasReactiveReadHook } from "./relationVisibility.ts";
 
 /**
  * The opts for one async reactive field on one entity type, i.e. `LargePublisher.numberOfBookReviews`.
@@ -70,7 +70,7 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   declare [PropertyT]: T;
 
   readonly #opts: AsyncReactiveFieldOpts<T, H1, V>;
-  #loadPromise: any;
+  #recalcPromise: Promise<V> | undefined;
   #useFactoryValue = false;
 
   constructor(entity: T, opts: AsyncReactiveFieldOpts<T, H1, V>) {
@@ -90,30 +90,26 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
     return this.recalc(opts);
   }
 
-  /** Whether `.get` can return a stored or calculated value without throwing. */
+  /** Whether `.get` can return the stored value without throwing. */
   get isLoaded(): boolean {
     return this.isSet;
   }
 
-  /** Returns the previously-calculated value. */
+  /** Returns the stored value because a synchronous read cannot rerun the query. */
   get get(): V {
-    // Regular ReactiveFields repeatedly call their `fn` lambda to calculate the value, to ensure
-    // they always return the latest/correct value, but because AsyncReactiveFields are fundamentally
-    // calculated from DB queries, we can only return the previously-calculated value, if set.
-    if (this.isSet) {
-      return this.fieldValue;
-    } else {
-      throw new Error(`${this.fieldName} has not been derived yet`);
-    }
+    if (this.isSet) return this.fieldValue;
+    throw new Error(`${this.fieldName} has not been derived yet`);
   }
 
   get fieldValue(): V {
     return getFieldByMetadata(this.entity, this.#opts.field);
   }
 
-  get isSet() {
+  get isSet(): boolean {
     return isFieldSet(this.entity, this.fieldName);
   }
+
+  // Internal API
 
   /** Reruns our async query and stores the latest value. */
   recalcSyncOrAsync(): Promise<V> {
@@ -122,36 +118,16 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
 
   /** Loads our load hint, reruns our query-based `fn`, and stores the latest value. */
   recalc(opts?: { forceReload?: boolean }): Promise<V> {
-    return (this.#loadPromise ??= this.entity.em
-      .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload } as any)
-      .then(() => {
-        // Even if the factory used a `with...`, we'll still go through the RFQ logic, but just ignore the new value
-        if (this.#useFactoryValue) return this.fieldValue;
-        const { fn, evaluation } = this.#opts;
-        const metrics = getEmInternalApi(this.entity.em).metrics;
-        if (!metrics) return fn(this.entity as Reacted<T, H1>);
-
-        const totals = metrics.start(evaluation);
-        const started = performance.now();
-        let value: Promise<V>;
-        try {
-          value = fn(this.entity as Reacted<T, H1>);
-        } catch (error) {
-          metrics.finish(totals, started);
-          throw error;
-        }
-        return metrics.finish(totals, started, value);
-      })
+    return (this.#recalcPromise ??= this.entity.em
+      .populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload })
+      .then(() => this._calculate())
       .then((newValue) => {
         setField(this.entity, this.fieldName, newValue);
-        this.#loadPromise = undefined;
         return newValue;
       })
-      .catch((e) => {
-        // If we blow up calling `fn` i.e. due to a NoIdError, we want to make
-        // sure that the next `.load` call tries again.
-        this.#loadPromise = undefined;
-        throw e;
+      .finally(() => {
+        // Share only the pending query. After a `NoIdError`, `ReactionsManager` assigns IDs and tries again.
+        this.#recalcPromise = undefined;
       }));
   }
 
@@ -169,13 +145,32 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
     return this.#opts.reactiveHint;
   }
 
-  get loadHint(): any {
+  get loadHint(): LoadHint<T> {
     // Only convert the loadHint, so we don't pull the reactiveHint-referenced data into memory
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(
       meta,
       this.#opts.loadHint,
     ));
+  }
+
+  /** Runs the query unless a test factory supplied the value. */
+  private _calculate(): V | Promise<V> {
+    if (this.#useFactoryValue) return this.fieldValue;
+    const { fn, evaluation } = this.#opts;
+    const { metrics } = getEmInternalApi(this.entity.em);
+    if (!metrics) return fn(this.entity as Reacted<T, H1>);
+
+    const totals = metrics.start(evaluation);
+    const started = performance.now();
+    let value: Promise<V>;
+    try {
+      value = fn(this.entity as Reacted<T, H1>);
+    } catch (error) {
+      metrics.finish(totals, started);
+      throw error;
+    }
+    return metrics.finish(totals, started, value);
   }
 }
 

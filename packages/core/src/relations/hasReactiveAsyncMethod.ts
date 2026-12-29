@@ -3,7 +3,7 @@ import { requireCacheTargetId } from "src/CacheTargets.ts";
 import type { Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
-import { isLoaded } from "src/loading/loadHints.ts";
+import { type LoadHint, isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { type LazyRelation, lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
@@ -60,11 +60,11 @@ export class ReactiveAsyncMethodImpl<
 
   readonly #opts: ReactiveAsyncMethodOpts<T, H, A, V>;
   // Stores `true` when loaded, `cacheManager.loadVersion` when unloaded, or `undefined` when unchecked.
-  private loaded: true | number | undefined;
-  // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `loaded` (-1 before the first sync,
+  #hintLoaded: true | number | undefined;
+  // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded` (-1 before the first sync,
   // or `FORCE_INVALIDATE` after a forced reload so the next read runs `onInvalidate`).
   #cacheVersion = -1;
-  private loadPromise: Promise<unknown> | undefined;
+  #loadPromise: Promise<unknown> | undefined;
 
   constructor(
     readonly entity: T,
@@ -82,32 +82,29 @@ export class ReactiveAsyncMethodImpl<
       try {
         await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload: true });
       } finally {
-        // Even a failed reload can replace some dependencies. Clear `loaded`, and mark a previously cached
+        // Even a failed reload can replace some dependencies. Clear `#hintLoaded`, and mark a previously cached
         // method for lazy `onInvalidate` on its next read or call.
-        this.loaded = undefined;
+        this.#hintLoaded = undefined;
         if (this.#cacheVersion !== -1) this.#cacheVersion = FORCE_INVALIDATE;
       }
     } else if (!this.isLoaded) {
-      this.loadPromise ??= this.entity.em.populate(this.entity, this.loadHint);
-      try {
-        await this.loadPromise;
-      } finally {
-        this.loadPromise = undefined;
-        this.loaded = undefined;
-      }
+      await (this.#loadPromise ??= this.entity.em.populate(this.entity, this.loadHint).finally(() => {
+        this.#loadPromise = undefined;
+        this.#hintLoaded = undefined;
+      }));
     }
     return isPopulate ? (undefined as V) : this.call(...args);
   }
 
   get isLoaded(): boolean {
     const cacheManager = this._maybeResetCache();
-    if (this.loaded === true) return true;
-    if (this.loaded === cacheManager.loadVersion) return false;
+    if (this.#hintLoaded === true) return true;
+    if (this.#hintLoaded === cacheManager.loadVersion) return false;
     if (isLoaded(this.entity, this.loadHint)) {
-      this.loaded = true;
+      this.#hintLoaded = true;
       return true;
     }
-    this.loaded = cacheManager.loadVersion;
+    this.#hintLoaded = cacheManager.loadVersion;
     return false;
   }
 
@@ -130,6 +127,8 @@ export class ReactiveAsyncMethodImpl<
     return metrics.finish(totals, started, value);
   }
 
+  // Internal API
+
   get fieldName(): string {
     return this.#opts.fieldName;
   }
@@ -138,7 +137,7 @@ export class ReactiveAsyncMethodImpl<
     return this.#opts.reactiveHint;
   }
 
-  get loadHint() {
+  get loadHint(): LoadHint<T> {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
@@ -147,13 +146,13 @@ export class ReactiveAsyncMethodImpl<
     return requireCacheTargetId(this.#opts.lazy, this.fieldName);
   }
 
-  /** Clears `loaded` and calls `onInvalidate` lazily when `CacheManager` advances past `#cacheVersion`. */
+  /** Rechecks dependencies on the next read after a watched field changes or a caller forces a reload. */
   private _maybeResetCache(): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
     const version = cacheManager.versionOf(this.cacheTargetId);
     if (this.#cacheVersion !== version) {
       const wasCached = this.#cacheVersion !== -1;
-      this.loaded = undefined;
+      this.#hintLoaded = undefined;
       // Update `#cacheVersion` before calling `onInvalidate` so a re-entrant read inside the callback
       // cannot trigger `onInvalidate` again in infinite recursion.
       this.#cacheVersion = version;

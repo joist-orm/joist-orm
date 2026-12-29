@@ -115,11 +115,6 @@ export class AsyncReactiveReferenceImpl<
     super(entity, opts);
   }
 
-  protected override resetCache(): void {
-    super.resetCache();
-    this.#isRecalced = false;
-  }
-
   /** Reruns our async `fn` and stores its result. */
   override recalcSyncOrAsync(): Promise<U | N> {
     return this.recalc();
@@ -187,6 +182,11 @@ export class AsyncReactiveReferenceImpl<
     const cacheManager = this.maybeResetCache();
     return !this.#isRecalced && cacheManager.isPendingRecalc(this.targetId);
   }
+
+  protected override resetCache(): void {
+    super.resetCache();
+    this.#isRecalced = false;
+  }
 }
 
 /** Type guard utility for determining if an entity field is an AsyncReactiveReference. */
@@ -201,6 +201,16 @@ class PluginAsyncReactiveReference<
   H1 extends ReactiveHint<T>,
   N extends never | undefined,
 > extends AsyncReactiveReferenceImpl<T, U, H1, N> {
+  override async load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
+    checkBeforeGetField(this.entity, this.fieldName);
+    const target = await runInTrustedContext(() => super.load(opts));
+    return this._check(target);
+  }
+
+  override get isLoaded(): boolean {
+    return runInTrustedContext(() => super.isLoaded);
+  }
+
   override get get(): U | N {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = runInTrustedContext(() => super.get);
@@ -213,24 +223,14 @@ class PluginAsyncReactiveReference<
     return this._check(target);
   }
 
-  override async load(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
-    checkBeforeGetField(this.entity, this.fieldName);
-    const target = await runInTrustedContext(() => super.load(opts));
-    return this._check(target);
+  override get isLoadedForRecalc(): boolean {
+    return runInTrustedContext(() => super.isLoadedForRecalc);
   }
 
   override async recalc(opts?: { withDeleted?: boolean; forceReload?: true }): Promise<U | N> {
     checkBeforeGetField(this.entity, this.fieldName);
     const target = await runInTrustedContext(() => super.recalc(opts));
     return this._check(target);
-  }
-
-  override get isLoaded(): boolean {
-    return runInTrustedContext(() => super.isLoaded);
-  }
-
-  override get isLoadedForRecalc(): boolean {
-    return runInTrustedContext(() => super.isLoadedForRecalc);
   }
 
   /** Checks visibility when returning the target entity. */

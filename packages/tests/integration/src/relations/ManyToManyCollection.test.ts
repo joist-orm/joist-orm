@@ -1616,4 +1616,71 @@ describe("ManyToManyCollection", () => {
     // Then the collection returns the locally-added new tag from memory
     expect(foundTag).toMatchEntity(newT);
   });
+
+  it("leaves the target collection unloaded when importEntity fails on a dirty member", async () => {
+    // Given a book with two tags where the second tag is dirty in the source EM
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertTag({ name: "t1" });
+    await insertTag({ name: "t2" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    await insertBookToTag({ book_id: 1, tag_id: 2 });
+    const sourceEm = newEntityManager();
+    const sourceBook = await sourceEm.load(Book, "b:1", "tags");
+    sourceBook.tags.get[1].name = "dirty";
+    // And the target EM already has the book with tags unloaded
+    const targetEm = newEntityManager();
+    const targetBook = await targetEm.load(Book, "b:1");
+    // When the target EM tries to import the source book's tags
+    expect(() => targetEm.importEntity(sourceBook, "tags")).toThrow("cannot import dirty entities");
+    // Then the target book's tags remain unloaded and can still load from the database
+    expect(targetBook.tags.isLoaded).toBe(false);
+    expect(await targetBook.tags.load()).toMatchEntity([{ name: "t1" }, { name: "t2" }]);
+  });
+
+  it("clears a prior add when set replaces an unloaded collection before loading", async () => {
+    // Given a book with two tags in the database and a third unassigned tag
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertTag({ name: "t1" });
+    await insertTag({ name: "t2" });
+    await insertTag({ name: "t3" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    await insertBookToTag({ book_id: 1, tag_id: 2 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    const [t1, t3] = await em.loadAll(Tag, ["t:1", "t:3"]);
+    // When we add t3 to the unloaded collection, replace the collection with t1, and load it
+    book.tags.add(t3);
+    book.tags.set([t1]);
+    const tags = await book.tags.load();
+    // Then t3 is absent from the book's tags, its tracked changes, and t3's books
+    expect(tags).toMatchEntity([t1]);
+    expect(book.changes.tags.added).toEqual([]);
+    expect(book.changes.tags.removed).toMatchEntity([{ name: "t2" }]);
+    expect(book.changes.tags.changed).toMatchEntity([{ name: "t2" }]);
+    expect(await t3.books.load()).toEqual([]);
+  });
+
+  it("returns undefined from find for a database member removed by a pending set", async () => {
+    // Given a book with two tags in the database loaded without its tags collection
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertTag({ name: "t1" });
+    await insertTag({ name: "t2" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    await insertBookToTag({ book_id: 1, tag_id: 2 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    const [t1, t2] = await em.loadAll(Tag, ["t:1", "t:2"]);
+    // When we replace the unloaded collection with t1 and look up t2 by id
+    book.tags.set([t1]);
+    resetQueryCount();
+    const foundRemoved = await book.tags.find(t2.id);
+    const foundKept = await book.tags.find(t1.id);
+    // Then find returns undefined for t2 and t1 for t1 without querying the database
+    expect(foundRemoved).toBeUndefined();
+    expect(foundKept).toMatchEntity(t1);
+    expect(numberOfQueries).toEqual(0);
+  });
 });

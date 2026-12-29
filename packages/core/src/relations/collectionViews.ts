@@ -69,3 +69,18 @@ function filterDeletedSet<U extends Entity>(src: ReadonlySet<U>, includeSoftDele
 function isHidden(entity: Entity, includeSoftDeleted: boolean): boolean {
   return entity.isDeletedEntity || (!includeSoftDeleted && isSoftDeleted(entity));
 }
+
+/** Maps an array or `Set` of entities with `findEntity` into a fresh array, or returns `EMPTY_FROZEN` when empty. */
+export function mapEntities<U extends Entity>(entities: readonly U[] | Set<U>, findEntity: (e: U) => U): readonly U[] {
+  if (entities instanceof Set) {
+    if (entities.size === 0) return EMPTY_FROZEN;
+    const result = new Array<U>(entities.size);
+    let i = 0;
+    for (const e of entities) result[i++] = findEntity(e);
+    return result;
+  }
+  if (entities.length === 0) return EMPTY_FROZEN;
+  const result = new Array<U>(entities.length);
+  for (let i = 0; i < entities.length; i++) result[i] = findEntity(entities[i]);
+  return result;
+}

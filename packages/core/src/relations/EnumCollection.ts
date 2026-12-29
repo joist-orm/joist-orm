@@ -90,16 +90,19 @@ export class EnumCollectionImpl<T extends Entity, E>
   async load(opts: { forceReload?: boolean } = {}): Promise<ReadonlyArray<E>> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.#loaded || (opts.forceReload && !this.entity.isNewEntity)) {
-      if (!this.isPreloaded) {
-        await (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this).load(this.entity))
-          .catch(function load(err: any) {
-            throw appendStack(err, new Error());
-          })
+      if (this.isPreloaded) {
+        this.preload();
+      } else {
+        const loadPromise = (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this)
+          .load(this.entity)
+          .then(() => this.preload())
           .finally(() => {
-            this.#loadPromise = undefined;
-          });
+            if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
+          }));
+        await loadPromise.catch(function load(err: any) {
+          throw appendStack(err, new Error());
+        });
       }
-      this.preload();
       if (this.#pendingSet) {
         const pending = this.#pendingSet;
         this.#pendingSet = undefined;

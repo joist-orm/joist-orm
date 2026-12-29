@@ -5,7 +5,6 @@ import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
 import { getStoredField } from "src/fields.ts";
 import {
   type Collection,
-  type DbId,
   type Entity,
   type EntityMetadata,
   type IdOf,
@@ -29,6 +28,32 @@ import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relation
 import { runInTrustedContext } from "src/trusted.ts";
 import { EMPTY_FROZEN, compareValues, fail } from "src/utils.ts";
 
+// `#flags` holds two orthogonal bits:
+//   - `0` (`!IS_LOADED && !HAS_BEEN_SET`): unloaded (edits live in `#extra`)
+//   - `HAS_BEEN_SET`: pending set (`#loaded` holds the pending `Set<U>`)
+//   - `IS_LOADED`: loaded (`#loaded` holds `readonly U[] | Set<U>`)
+//   - `IS_LOADED | HAS_BEEN_SET`: loaded after `set()`
+//
+// State transitions:
+//   Constructor (new entity)             → `IS_LOADED` (`EMPTY_FROZEN`)
+//   Constructor (existing entity)        → `0` (copies pending percolates into `#extra`)
+//   unloaded + add/remove                → `0` (records edits in `#extra`)
+//   unloaded + set                       → `HAS_BEEN_SET`
+//   unloaded + load/preload              → `IS_LOADED` (merges `#extra` edits if present)
+//   pending set + add/remove/set         → `HAS_BEEN_SET`
+//   pending set + load/preload           → `IS_LOADED | HAS_BEEN_SET` (diffs against database rows)
+//   loaded + forceReload                 → `IS_LOADED` (reapplies unflushed `#extra` edits)
+const IS_LOADED = 1;
+const HAS_BEEN_SET = 2;
+
+/** Holds rarely used fields for `OneToManyCollection` so read-only collections stay small. */
+type O2MExtra<U> = {
+  added: Set<U> | undefined;
+  removed: Set<U> | undefined;
+  allSorted: U[] | undefined;
+  loadPromise: Promise<void> | undefined;
+};
+
 /** An alias for creating `OneToManyCollection`s. */
 export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> {
   return lazyField((entity: T, _fieldName, field: OneToManyField) => {
@@ -38,33 +63,39 @@ export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> 
   });
 }
 
+/** Tracks the "many" side of a one-to-many relation. */
 export class OneToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements Collection<T, U>
 {
   cacheTargetId?: number;
   readonly #field: OneToManyField;
-  #state: O2MState<T, U>;
-  #loadPromise: any;
-  // Constantly filtering+sorting our `.get` values can be surprisingly expensive if called
-  // when processing many entities/writing code that calls it repeatedly, so we cache
-  // both the "without deleted" default (`getSorted`) and "with deleted" (`allSorted`).
-  #getSorted: U[] | undefined;
-  #allSorted: U[] | undefined;
-  // Matches CacheManager's version when we cached `#getSorted` and `#allSorted` (-1 before the first sync).
+  // Stores the `IS_LOADED` and `HAS_BEEN_SET` bits defined above.
+  #flags: number;
+  // Records `CacheManager`'s version when we cached `#getSorted` or `#extra.allSorted`, or `-1` when uncached.
   #cacheVersion = -1;
+  // While loaded, holds a read-only array so `#buildView` can freeze clean results in place.
+  // The first edit calls `_mutableLoaded()` to copy that array into a `Set`.
+  // While pending-set, holds the pending `Set`; while unloaded, stays `undefined`.
+  #loaded: readonly U[] | Set<U> | undefined;
+  // Caches the `.get` view directly on the collection so read-only `.get` calls never allocate `#extra`.
+  #getSorted: U[] | undefined;
+  // `_getExtra()` allocates this object on demand, and `_maybeClearExtra()` clears it once all four fields are undefined.
+  #extra: O2MExtra<U> | undefined;
 
   constructor(entity: T, field: OneToManyField) {
     super(entity);
     this.#field = field;
     if (getInstanceData(entity).isOrWasNew) {
-      this.#state = new O2MLoadedState<T, U>(this, EMPTY_FROZEN, false);
+      this.#flags = IS_LOADED;
+      this.#loaded = EMPTY_FROZEN;
     } else {
+      this.#flags = 0;
       const pending = getEmInternalApi(entity.em).pendingPercolate.take(entity, this.fieldName);
-      if (pending) {
-        this.#state = new O2MUnloadedAddedRemovedState<T, U>(this, pending.adds as U[], pending.removes as U[]);
-      } else {
-        this.#state = new O2MUnloadedPristineState<T, U>(this);
+      if (pending && (pending.adds.length > 0 || pending.removes.length > 0)) {
+        const extra = this._getExtra();
+        if (pending.adds.length > 0) extra.added = new Set(pending.adds as U[]);
+        if (pending.removes.length > 0) extra.removed = new Set(pending.removes as U[]);
       }
     }
   }
@@ -72,17 +103,23 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   // opts is an internal parameter
   async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.#state.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
+    if (!this.isLoaded || (opts.forceReload && !this.entity.isNewEntity)) {
       if (this.isPreloaded) {
         this.preload();
       } else {
-        await (this.#loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(this.entity))
+        const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this).load(
+          this.entity,
+        ));
+        await loadPromise
           .then(() => this.preload())
           .catch(function load(err: any) {
             throw appendStack(err as Error, new Error());
           })
           .finally(() => {
-            this.#loadPromise = undefined;
+            if (this.#extra?.loadPromise === loadPromise) {
+              this.#extra.loadPromise = undefined;
+              this._maybeClearExtra();
+            }
           });
       }
     }
@@ -93,9 +130,14 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     const otherId = toDbId(this.otherMeta, id);
     if (otherId === undefined) return undefined;
-    const inMemory = this.#state.find(otherId);
-    if (inMemory) return inMemory;
-    if (this.#state.isLoaded) return undefined;
+    // Loaded and pending-set collections store members in `#loaded`; unloaded collections only know `#extra.added`.
+    const inMemory = this.#loaded ?? this.#extra?.added;
+    if (inMemory) {
+      for (const u of inMemory) {
+        if (getDbId(u) === otherId) return u;
+      }
+    }
+    if (this.isLoaded) return undefined;
     const ownerId = getDbId(this.entity);
     if (ownerId === undefined) return undefined;
     return oneToManyFindDataLoader(this.entity.em, this)
@@ -114,12 +156,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   get isLoaded(): boolean {
-    return this.#state.isLoaded;
+    return (this.#flags & IS_LOADED) !== 0;
   }
 
   protected resetCache(): void {
     this.#getSorted = undefined;
-    this.#allSorted = undefined;
+    if (this.#extra?.allSorted !== undefined) {
+      this.#extra.allSorted = undefined;
+      this._maybeClearExtra();
+    }
   }
 
   get isPreloaded(): boolean {
@@ -127,16 +172,52 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   preload(): void {
+    // `getPreloadedForLoad` checks `isLoaded` and `hasBeenSet` to skip invalidating caches on a first load.
+    // Call it before `_applyLoad` sets `IS_LOADED`.
     const preloaded = getPreloadedForLoad<U>(this);
     if (preloaded) {
-      this.#state = this.#state.applyLoad(preloaded);
+      this._applyLoad(preloaded);
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
 
-  /** Copy another em's `source` collection into our state. */
+  /** Copies another EM's `source` collection into this collection's state. */
   import(source: OneToManyCollection<T, U>, findEntity: (e: U) => U): void {
-    this.#state = source.#state.import(this, findEntity);
+    const srcExtra = source.#extra;
+    let nextLoaded: readonly U[] | Set<U> | undefined;
+    let nextAdded: Set<U> | undefined;
+    let nextRemoved: Set<U> | undefined;
+
+    // Map all source entities before mutating `this` so a throwing `findEntity` leaves this collection intact.
+    if (source._isUnloadedSet) {
+      nextLoaded = mapEntitySet(source.#loaded as Set<U>, findEntity);
+    } else {
+      if (source.isLoaded) {
+        nextLoaded = mapEntities(source.#loaded!, findEntity);
+      }
+      if (srcExtra?.added && srcExtra.added.size > 0) {
+        nextAdded = mapEntitySet(srcExtra.added, findEntity);
+      }
+      if (srcExtra?.removed && srcExtra.removed.size > 0) {
+        nextRemoved = mapEntitySet(srcExtra.removed, findEntity);
+      }
+    }
+
+    this.#flags = source.#flags;
+    this.#loaded = nextLoaded;
+    if (nextAdded || nextRemoved) {
+      const extra = this._getExtra();
+      extra.added = nextAdded;
+      extra.removed = nextRemoved;
+    } else {
+      this._clearEdits();
+    }
+    if (source._isUnloadedSet) {
+      // Add to `pendingLoads` so `em.flush()` diffs the pending set against the database.
+      // Skip percolation because the imported children already point to this entity.
+      getEmInternalApi(this.entity.em).pendingLoads.add(this);
+    }
+    this.resetCache();
   }
 
   // todo: this only be a readonly U[]
@@ -150,12 +231,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
+    if (this.#loaded === undefined) {
+      throw new Error("get was called when not loaded");
+    }
     this._maybeResetCache();
-    const cached = withDeleted ? this.#allSorted : this.#getSorted;
+    const cached = withDeleted ? this.#extra?.allSorted : this.#getSorted;
     if (cached !== undefined) return cached;
 
-    const sorted = this._buildView(this.#state.doGet(), withDeleted);
-    if (withDeleted) this.#allSorted = sorted;
+    const sorted = this._buildView(this.#loaded, withDeleted);
+    if (withDeleted) this._getExtra().allSorted = sorted;
     else this.#getSorted = sorted;
     return sorted;
   }
@@ -172,27 +256,68 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   set(values: readonly U[]): void {
     ensureNotDeleted(this.entity);
-    this.#state = this.#state.set(values);
+    if (this.isLoaded) {
+      this.#flags |= HAS_BEEN_SET;
+      let valuesSet = new Set(values);
+
+      if (this._shouldDeleteRemoved) {
+        const implicitlyDeleted = [...this.#loaded!].filter((e) => !valuesSet.has(e));
+        implicitlyDeleted.forEach((e) => this.entity.em.delete(e));
+        // Keep implicitly deleted children in `#loaded` so `getWithDeleted` still includes them.
+        values = [...values, ...implicitlyDeleted];
+        valuesSet = new Set(values);
+      }
+
+      const loaded = new Set(this.#loaded!);
+      for (const other of loaded) {
+        if (!valuesSet.has(other)) this.remove(other);
+      }
+      for (const other of values) {
+        if (!loaded.has(other)) this.add(other);
+      }
+    } else {
+      // Switch to pending-set and clear prior unloaded edits before percolating.
+      // That way, nested `add` or `removeIfLoaded` calls update the pending set instead of leaving stale `#extra` entries.
+      const pending = new Set(values);
+      this.#loaded = pending;
+      this.#flags = HAS_BEEN_SET;
+      this._clearEdits();
+      getEmInternalApi(this.entity.em).pendingLoads.add(this);
+      this._percolatePendingSet(pending);
+    }
     this.registerAsMutated();
   }
 
   add(other: U): void {
     ensureNotDeleted(this.entity);
-    this.#state = this.#state.add(other);
+    if (this._isUnloadedSet) {
+      (this.#loaded as Set<U>).add(other);
+    } else {
+      if (this.isLoaded) {
+        this._mutableLoaded().add(other);
+      }
+      const extra = this._getExtra();
+      (extra.added ??= new Set()).add(other);
+      extra.removed?.delete(other);
+    }
     this.percolateAdd(other);
     this.registerAsMutated();
   }
 
-  remove(other: U, opts: { requireLoaded: boolean } = { requireLoaded: true }) {
+  remove(other: U, opts: { requireLoaded: boolean } = { requireLoaded: true }): void {
     ensureNotDeleted(this.entity, "pending");
-    this.#state = this.#state.remove(other, opts);
+    // A pending-set collection is unloaded, but `set()` already supplied its members so `remove()` can edit them.
+    if (this.#loaded === undefined && opts.requireLoaded) {
+      throw new Error("remove was called when not loaded");
+    }
+    this._removeFromState(other);
     this.percolateRemove(other);
     this.registerAsMutated();
   }
 
   removeAll(): void {
     ensureNotDeleted(this.entity);
-    if (!this.#state.isLoaded) {
+    if (!this.isLoaded) {
       throw new Error("removeAll was called when not loaded");
     }
     this.set([]);
@@ -217,12 +342,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   setFromOpts(others: U[]): void {
-    this.#state = new O2MLoadedState<T, U>(this, EMPTY_FROZEN, false);
+    this.#flags = IS_LOADED;
+    this.#loaded = EMPTY_FROZEN;
+    this._clearEdits();
+    this.resetCache();
     others.forEach((o) => this.add(o));
   }
 
-  removeIfLoaded(other: U) {
-    this.#state = this.#state.removeIfLoaded(other);
+  removeIfLoaded(other: U): void {
+    this._removeFromState(other);
     this.registerAsMutated();
   }
 
@@ -244,7 +372,9 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
         m2o.set(undefined);
       }
     });
-    this.#state = new O2MLoadedState<T, U>(this, EMPTY_FROZEN, false);
+    this.#flags = IS_LOADED;
+    this.#loaded = EMPTY_FROZEN;
+    this._clearEdits();
     this.resetCache();
   }
 
@@ -262,7 +392,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   current(opts?: { withDeleted?: boolean }): U[] {
-    return this._buildView(this.#state.current(), opts?.withDeleted === true);
+    const src = this.#loaded ?? this.#extra?.added ?? EMPTY_FROZEN;
+    return this._buildView(src, opts?.withDeleted === true);
   }
 
   public get meta(): EntityMetadata {
@@ -274,7 +405,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   public get hasBeenSet(): boolean {
-    return this.#state.hasBeenSet;
+    return (this.#flags & HAS_BEEN_SET) !== 0;
   }
 
   public toString(): string {
@@ -283,7 +414,149 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** Called after `em.flush` to reset our dirty tracking. */
   public resetAddedRemoved(): void {
-    this.#state.resetAddedRemoved();
+    this._clearEdits();
+  }
+
+  /** Returns whether `set()` populated this collection before it loaded from the database. */
+  private get _isUnloadedSet(): boolean {
+    return this.#flags === HAS_BEEN_SET;
+  }
+
+  /** Returns `#extra`, allocating all four fields upfront so every instance shares one V8 hidden class. */
+  private _getExtra(): O2MExtra<U> {
+    return (this.#extra ??= { added: undefined, removed: undefined, allSorted: undefined, loadPromise: undefined });
+  }
+
+  /** Clears tracked adds and removes on `#extra` and releases `#extra` when no other fields remain. */
+  private _clearEdits(): void {
+    const extra = this.#extra;
+    if (extra && (extra.added !== undefined || extra.removed !== undefined)) {
+      extra.added = undefined;
+      extra.removed = undefined;
+      this._maybeClearExtra();
+    }
+  }
+
+  /** Releases `#extra` once all four fields are undefined so read-only collections stay small. */
+  private _maybeClearExtra(): void {
+    const extra = this.#extra;
+    if (extra && !extra.added && !extra.removed && !extra.allSorted && !extra.loadPromise) {
+      this.#extra = undefined;
+    }
+  }
+
+  /** Returns whether removing a child must delete it because the relation cascades deletes and the FK is immutable. */
+  private get _shouldDeleteRemoved(): boolean {
+    return this._isCascadeDelete && Boolean(this.otherMeta.allFields[this.otherFieldName].immutable);
+  }
+
+  /** Returns a mutable `Set` of the loaded entities, copying a backing array on the first edit. */
+  private _mutableLoaded(): Set<U> {
+    const loaded = this.#loaded!;
+    return loaded instanceof Set ? loaded : (this.#loaded = new Set(loaded));
+  }
+
+  /** Removes `other` from our in-memory collection state without percolating to the inverse side. */
+  private _removeFromState(other: U): void {
+    if (this._isUnloadedSet) {
+      (this.#loaded as Set<U>).delete(other);
+    } else {
+      if (this.isLoaded) {
+        if (this.#loaded instanceof Set) {
+          this.#loaded.delete(other);
+        } else if (this.#loaded!.includes(other)) {
+          // Check `includes` first so removing an absent child does not copy a read-only array into a `Set`.
+          this._mutableLoaded().delete(other);
+        }
+      }
+      const extra = this._getExtra();
+      extra.added?.delete(other);
+      (extra.removed ??= new Set()).add(other);
+    }
+  }
+
+  /** Updates inverse m2o references for a pending `set()`, adding new members and detaching prior in-memory members. */
+  private _percolatePendingSet(pending: Set<U>): void {
+    for (const other of pending) {
+      this.percolateAdd(other);
+    }
+    const otherField = this.otherMeta.allFields[this.otherFieldName];
+    for (const other of getEmInternalApi(this.entity.em).getEntities(this.otherMeta.cstr) as readonly U[]) {
+      if (pending.has(other)) continue;
+      if (sameEntityForField(otherField, this._getOtherRelation(other).current(), this.entity)) {
+        this.percolateRemove(other);
+      }
+    }
+  }
+
+  /** Merges database rows into this collection's state for initial loads, unloaded sets, and `forceReload`. */
+  private _applyLoad(dbEntities: readonly U[]): void {
+    if (this._isUnloadedSet) {
+      this._applyLoadToUnloadedSet(dbEntities);
+      return;
+    }
+
+    const wasLoaded = this.isLoaded;
+    this.#flags |= IS_LOADED;
+    const added = this.#extra?.added;
+    const removed = this.#extra?.removed;
+    if ((added && added.size > 0) || (removed && removed.size > 0)) {
+      // Start from `dbEntities` without mutating it, then append unflushed adds and drop unflushed removes.
+      // I.e., if the database returns `[b1, b2]` while `b3` is added and `b1` is removed, the result is `[b2, b3]`.
+      const merged = new Set(dbEntities);
+      if (added) {
+        for (const other of added) merged.add(other);
+      }
+      if (removed) {
+        for (const other of removed) merged.delete(other);
+      }
+      this.#loaded = merged.size === 0 ? EMPTY_FROZEN : [...merged];
+    } else {
+      this.#loaded = dbEntities;
+    }
+    if (wasLoaded) {
+      this.resetCache();
+    }
+  }
+
+  /** Diffs an unloaded `set()`'s desired members against `dbEntities`, detaching or deleting removed rows. */
+  private _applyLoadToUnloadedSet(dbEntities: readonly U[]): void {
+    const pending = this.#loaded as Set<U>;
+    let added: Set<U> | undefined;
+    if (pending.size > 0) {
+      const dbSet = new Set(dbEntities);
+      for (const other of pending) {
+        if (!dbSet.has(other)) (added ??= new Set()).add(other);
+      }
+    }
+    let removed: Set<U> | undefined;
+    for (const other of dbEntities) {
+      if (!pending.has(other)) (removed ??= new Set()).add(other);
+    }
+
+    const deleteRemoved = removed !== undefined && this._shouldDeleteRemoved;
+    if (removed && !deleteRemoved) {
+      // Detach removed children while still in unloaded-set so re-entrant `removeIfLoaded` hits O(1) `Set.delete`.
+      for (const other of removed) {
+        this.percolateRemove(other);
+      }
+    }
+
+    this.#flags = IS_LOADED | HAS_BEEN_SET;
+    this.#loaded = pending.size === 0 ? EMPTY_FROZEN : [...pending];
+    if (added || removed) {
+      const extra = this._getExtra();
+      extra.added = added;
+      extra.removed = removed;
+    }
+
+    if (removed && deleteRemoved) {
+      // Delete removed children after committing `#loaded` and `#extra` so `beforeDelete` hooks see the final state.
+      for (const other of removed) {
+        this.entity.em.delete(other);
+      }
+    }
+    this.resetCache();
   }
 
   /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted` and sorting if configured. */
@@ -299,7 +572,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
         (sortField?.kind === "primitive" && !sortField.derived && !sortField.lazy) ||
         (sortField?.kind === "enum" && !sortField.derived);
       const compare = makeComparator<U>(field, direction, isDirectSortField);
-      // When `list === src`, `list` aliases `O2MLoadedState.#loaded`, so `sortView` copies it before reordering.
+      // When `list === src`, `list` aliases `#loaded`, so `sortView` copies it before reordering.
       const isBackingArray = list === src;
       // Reactive and reference sort keys use business getters, not just their stored column values.
       list =
@@ -322,42 +595,20 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   // Exposed for changes
   added(): U[] {
-    return this.#state.added();
+    if (this._isUnloadedSet) {
+      return [...(this.#loaded as Set<U>)];
+    }
+    return this.#extra?.added ? [...this.#extra.added] : [];
   }
 
   removed(): U[] {
-    return this.#state.removed();
+    return this.#extra?.removed ? [...this.#extra.removed] : [];
   }
 
   declare [RelationT]: T;
   declare [RelationU]: U;
 }
 
-/**
- * State interface for OneToManyCollection state machine.
- *
- * States handle only data tracking — side effects (percolation, mutation registration)
- * are handled by the collection methods that call into these states.
- *
- * State transitions:
- * ```
- * Constructor (new entity)      → Loaded (empty [])
- * Constructor (existing entity) → UnloadedPristine
- *
- * UnloadedPristine + add/remove    → UnloadedAddedRemoved
- * UnloadedPristine + set           → PendingSet
- * UnloadedPristine + load/preload  → Loaded
- *
- * UnloadedAddedRemoved + set          → PendingSet
- * UnloadedAddedRemoved + load/preload → Loaded (merges adds/removes)
- *
- * PendingSet + add/remove  → PendingSet (self)
- * PendingSet + set          → PendingSet (self, replace)
- * PendingSet + load/preload → Loaded (diffs pending vs DB)
- *
- * Loaded + forceReload → Loaded (refreshed, re-merges pending)
- * ```
- */
 /** Selected once, when a relation is first accessed; late plugins do not upgrade existing relations. */
 class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneToManyCollection<T, U> {
   readonly #visible = new VisibleMembersCache<U>(this);
@@ -394,421 +645,6 @@ class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneT
   }
 }
 
-interface O2MState<T extends Entity, U extends Entity> {
-  add(other: U): O2MState<T, U>;
-  remove(other: U, opts: { requireLoaded: boolean }): O2MState<T, U>;
-  removeIfLoaded(other: U): O2MState<T, U>;
-  set(values: readonly U[]): O2MState<T, U>;
-  /** Returns this state's shared backing array or `Set` (which may be frozen); callers must not mutate it. */
-  doGet(): readonly U[] | Set<U>;
-  find(otherId: DbId): U | undefined;
-  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U>;
-  current(): readonly U[] | Set<U>;
-  import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U>;
-  readonly isLoaded: boolean;
-  readonly hasBeenSet: boolean;
-  added(): U[];
-  removed(): U[];
-  resetAddedRemoved(): void;
-}
-
-/** Initial state for existing entities - no data loaded yet. */
-class O2MUnloadedPristineState<T extends Entity, U extends Entity> implements O2MState<T, U> {
-  readonly isLoaded = false;
-  readonly hasBeenSet = false;
-  #o2m: OneToManyCollection<T, U>;
-
-  constructor(o2m: OneToManyCollection<T, U>) {
-    this.#o2m = o2m;
-  }
-
-  add(other: U): O2MState<T, U> {
-    return new O2MUnloadedAddedRemovedState<T, U>(this.#o2m, [other], []);
-  }
-
-  remove(_other: U, opts: { requireLoaded: boolean }): O2MState<T, U> {
-    if (opts.requireLoaded) {
-      throw new Error("remove was called when not loaded");
-    }
-    return new O2MUnloadedAddedRemovedState<T, U>(this.#o2m, [], [_other]);
-  }
-
-  removeIfLoaded(other: U): O2MState<T, U> {
-    return new O2MUnloadedAddedRemovedState<T, U>(this.#o2m, [], [other]);
-  }
-
-  set(values: readonly U[]): O2MState<T, U> {
-    return new O2MPendingSetState<T, U>(this.#o2m, values);
-  }
-
-  doGet(): U[] {
-    throw new Error("get was called when not loaded");
-  }
-
-  find(_otherId: DbId): U | undefined {
-    return undefined;
-  }
-
-  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
-    return new O2MLoadedState<T, U>(this.#o2m, dbEntities, false);
-  }
-
-  current(): readonly U[] {
-    return EMPTY_FROZEN;
-  }
-
-  import(target: OneToManyCollection<T, U>, _findEntity: (e: U) => U): O2MState<T, U> {
-    return new O2MUnloadedPristineState<T, U>(target);
-  }
-
-  added(): U[] {
-    return [];
-  }
-
-  removed(): U[] {
-    return [];
-  }
-
-  resetAddedRemoved(): void {}
-}
-
-/** State when add/remove called before load - tracks changes to merge later. */
-class O2MUnloadedAddedRemovedState<T extends Entity, U extends Entity> implements O2MState<T, U> {
-  readonly isLoaded = false;
-  readonly hasBeenSet = false;
-  #o2m: OneToManyCollection<T, U>;
-  #added: Set<U>;
-  #removed: Set<U>;
-
-  constructor(o2m: OneToManyCollection<T, U>, added: U[], removed: U[]) {
-    this.#o2m = o2m;
-    this.#added = new Set(added);
-    this.#removed = new Set(removed);
-  }
-
-  add(other: U): O2MState<T, U> {
-    this.#added.add(other);
-    this.#removed.delete(other);
-    return this;
-  }
-
-  remove(other: U, opts: { requireLoaded: boolean }): O2MState<T, U> {
-    if (opts.requireLoaded) {
-      throw new Error("remove was called when not loaded");
-    }
-    this.#removed.add(other);
-    this.#added.delete(other);
-    return this;
-  }
-
-  removeIfLoaded(other: U): O2MState<T, U> {
-    this.#added.delete(other);
-    this.#removed.add(other);
-    return this;
-  }
-
-  set(values: readonly U[]): O2MState<T, U> {
-    // We should do the implicit deletion check?
-    // Should we keep #added/#removed?
-    return new O2MPendingSetState<T, U>(this.#o2m, values);
-  }
-
-  doGet(): U[] {
-    throw new Error("get was called when not loaded");
-  }
-
-  find(otherId: DbId): U | undefined {
-    for (const u of this.#added) {
-      if (getDbId(u) === otherId) return u;
-    }
-    return undefined;
-  }
-
-  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
-    // Push added entities on the end to better match the db order of "newer things come last"
-    const loaded = new Set(dbEntities);
-    for (const e of this.#added) loaded.add(e);
-    for (const e of this.#removed) loaded.delete(e);
-    return new O2MLoadedState<T, U>(
-      this.#o2m,
-      loaded.size === 0 ? EMPTY_FROZEN : [...loaded],
-      false,
-      [...this.#added],
-      [...this.#removed],
-    );
-  }
-
-  current(): Set<U> {
-    return this.#added;
-  }
-
-  import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
-    return new O2MUnloadedAddedRemovedState<T, U>(
-      target,
-      mapEntities([...this.#added], findEntity),
-      mapEntities([...this.#removed], findEntity),
-    );
-  }
-
-  added(): U[] {
-    return [...this.#added];
-  }
-
-  removed(): U[] {
-    return [...this.#removed];
-  }
-
-  resetAddedRemoved(): void {
-    // This is called after em.flush, so these changes have been pushed into the db; we don't
-    // need to track them anymore b/c any future `o2m.load` will see up.
-    this.#added = new Set();
-    this.#removed = new Set();
-  }
-}
-
-/** State when set() called before load - holds pending values to diff on load. */
-class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState<T, U> {
-  readonly isLoaded = false;
-  readonly hasBeenSet = true;
-  #o2m: OneToManyCollection<T, U>;
-  #pendingValues: Set<U>;
-
-  constructor(o2m: OneToManyCollection<T, U>, pendingValues: readonly U[], skipPercolate = false) {
-    this.#o2m = o2m;
-    this.#pendingValues = new Set(pendingValues);
-    // We percolate on normal set() calls to immediately update the other side's m2o references.
-    // We skip percolation on import() because those entities already have correct references
-    // in the cloned EntityManager.
-    if (!skipPercolate) this._percolate();
-    getEmInternalApi(o2m.entity.em).pendingLoads.add(o2m);
-  }
-
-  add(other: U): O2MState<T, U> {
-    this.#pendingValues.add(other);
-    return this;
-  }
-
-  remove(other: U, _opts: { requireLoaded: boolean }): O2MState<T, U> {
-    this.#pendingValues.delete(other);
-    return this;
-  }
-
-  removeIfLoaded(other: U): O2MState<T, U> {
-    this.#pendingValues.delete(other);
-    return this;
-  }
-
-  set(values: readonly U[]): O2MState<T, U> {
-    this.#pendingValues = new Set(values);
-    this._percolate();
-    return this;
-  }
-
-  doGet(): Set<U> {
-    return this.#pendingValues;
-  }
-
-  find(otherId: DbId): U | undefined {
-    for (const u of this.#pendingValues) {
-      if (getDbId(u) === otherId) return u;
-    }
-    return undefined;
-  }
-
-  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
-    const o2m = this.#o2m;
-    const entity = o2m.entity;
-    // Handle cascade delete + immutable: entities removed from the collection that
-    // cannot have their FK changed should be deleted instead
-    const otherCannotChange = o2m.otherMeta.allFields[o2m.otherFieldName].immutable;
-    const isCascade = isCascadeDelete(o2m, o2m.fieldName);
-    // Calc our added/removed so that `.changes` in the new loaded state are correct
-    const dbSet = new Set(dbEntities);
-    const added: U[] = [];
-    for (const other of this.#pendingValues) {
-      if (!dbSet.has(other)) added.push(other);
-    }
-    const removed: U[] = [];
-    for (const other of dbEntities) {
-      if (!this.#pendingValues.has(other)) {
-        removed.push(other);
-        if (isCascade && otherCannotChange) {
-          entity.em.delete(other);
-        } else {
-          o2m.percolateRemove(other);
-        }
-      }
-    }
-    return new O2MLoadedState<T, U>(
-      o2m,
-      this.#pendingValues.size === 0 ? EMPTY_FROZEN : [...this.#pendingValues],
-      true,
-      added,
-      removed,
-    );
-  }
-
-  current(): Set<U> {
-    return this.#pendingValues;
-  }
-
-  import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
-    return new O2MPendingSetState<T, U>(target, mapEntities([...this.#pendingValues], findEntity), true);
-  }
-
-  added(): U[] {
-    return [...this.#pendingValues];
-  }
-
-  removed(): U[] {
-    return [];
-  }
-
-  resetAddedRemoved(): void {}
-
-  private _percolate(): void {
-    const o2m = this.#o2m;
-    // All new values, we immediately tell them we're their new parent
-    for (const other of this.#pendingValues) {
-      o2m.percolateAdd(other);
-    }
-    // If we're an existing entity, we can scan for any in-memory entities that were previously
-    // pointing to us, but now should not
-    if (!o2m.entity.isNewEntity) {
-      const otherField = o2m.otherMeta.allFields[o2m.otherFieldName];
-      for (const other of getEmInternalApi(o2m.entity.em).getEntities(o2m.otherMeta.cstr) as readonly U[]) {
-        if (this.#pendingValues.has(other)) continue;
-        if (sameEntityForField(otherField, (other as any)[o2m.otherFieldName].current(), o2m.entity)) {
-          o2m.percolateRemove(other);
-        }
-      }
-    }
-  }
-}
-
-/** State when collection is loaded - all operations work directly on loaded entities. */
-class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, U> {
-  readonly isLoaded = true;
-  #o2m: OneToManyCollection<T, U>;
-  // Holds the loader's array until the first mutation, when `_mutableLoaded` copies it into a `Set`.
-  // Most collections are read-only and never need a `Set`.
-  // `_buildView` freezes clean, ordered arrays in place, so `_mutableLoaded` copies `#loaded` before mutating it.
-  #loaded: readonly U[] | Set<U>;
-  // Undefined until there are unflushed adds or removes
-  #added: Set<U> | undefined;
-  #removed: Set<U> | undefined;
-  #hasBeenSet: boolean;
-
-  constructor(o2m: OneToManyCollection<T, U>, loaded: readonly U[], hasBeenSet: boolean, added?: U[], removed?: U[]) {
-    this.#o2m = o2m;
-    this.#loaded = loaded;
-    this.#added = added && added.length > 0 ? new Set(added) : undefined;
-    this.#removed = removed && removed.length > 0 ? new Set(removed) : undefined;
-    this.#hasBeenSet = hasBeenSet;
-  }
-
-  get hasBeenSet(): boolean {
-    return this.#hasBeenSet;
-  }
-
-  /** Returns our own `Set` of the loaded entities, for callers that will change it. */
-  private _mutableLoaded(): Set<U> {
-    const loaded = this.#loaded;
-    return loaded instanceof Set ? loaded : (this.#loaded = new Set(loaded));
-  }
-
-  add(other: U): O2MState<T, U> {
-    (this.#added ??= new Set()).add(other);
-    this.#removed?.delete(other);
-    this._mutableLoaded().add(other);
-    return this;
-  }
-
-  remove(other: U, _opts: { requireLoaded: boolean }): O2MState<T, U> {
-    return this.removeIfLoaded(other);
-  }
-
-  removeIfLoaded(other: U): O2MState<T, U> {
-    this.#added?.delete(other);
-    (this.#removed ??= new Set()).add(other);
-    this._mutableLoaded().delete(other);
-    return this;
-  }
-
-  set(values: readonly U[]): O2MState<T, U> {
-    this.#hasBeenSet = true;
-    let valuesSet = new Set(values);
-
-    const o2m = this.#o2m;
-    const otherCannotChange = o2m.otherMeta.allFields[o2m.otherFieldName].immutable;
-    const isCascade = isCascadeDelete(o2m, o2m.fieldName);
-    if (isCascade && otherCannotChange) {
-      const implicitlyDeleted = [...this.#loaded].filter((e) => !valuesSet.has(e));
-      implicitlyDeleted.forEach((e) => o2m.entity.em.delete(e));
-      // ...we restore the implicitlyDeleted for getWithDeleted
-      values = [...values, ...implicitlyDeleted];
-      valuesSet = new Set(values);
-    }
-
-    const loaded = new Set(this.#loaded);
-    for (const other of loaded) {
-      if (!valuesSet.has(other)) o2m.remove(other);
-    }
-    for (const other of values) {
-      if (!loaded.has(other)) o2m.add(other);
-    }
-    return this;
-  }
-
-  doGet(): readonly U[] | Set<U> {
-    return this.#loaded;
-  }
-
-  find(otherId: DbId): U | undefined {
-    for (const other of this.#loaded) {
-      if (getDbId(other) === otherId) return other;
-    }
-    return undefined;
-  }
-
-  applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U> {
-    // On forceReload, use the latest rows, but keep unflushed adds and removes. I.e. if the user removed `b1` but hasn't
-    // flushed, the database still returns `b1`.
-    this.#loaded = dbEntities;
-    this.#added?.forEach((e) => this._mutableLoaded().add(e));
-    this.#removed?.forEach((e) => this._mutableLoaded().delete(e));
-    return this;
-  }
-
-  current(): readonly U[] | Set<U> {
-    return this.#loaded;
-  }
-
-  import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
-    const isEmpty = this.#loaded instanceof Set ? this.#loaded.size === 0 : this.#loaded.length === 0;
-    return new O2MLoadedState<T, U>(
-      target,
-      isEmpty ? EMPTY_FROZEN : mapEntities([...this.#loaded], findEntity),
-      this.#hasBeenSet,
-      this.#added && mapEntities([...this.#added], findEntity),
-      this.#removed && mapEntities([...this.#removed], findEntity),
-    );
-  }
-
-  added(): U[] {
-    return this.#added ? [...this.#added] : [];
-  }
-
-  removed(): U[] {
-    return this.#removed ? [...this.#removed] : [];
-  }
-
-  resetAddedRemoved(): void {
-    this.#added = undefined;
-    this.#removed = undefined;
-  }
-}
-
 /** Builds the `orderBy` comparator once per sort so each comparison skips checking the field kind. */
 function makeComparator<U extends Entity>(
   field: string,
@@ -823,7 +659,7 @@ function makeComparator<U extends Entity>(
 /** Returns `list` sorted by `compare`. */
 function sortView<U>(list: readonly U[], isBackingArray: boolean, compare: (a: U, b: U) => number): readonly U[] {
   if (isBackingArray) {
-    // `list` aliases `O2MLoadedState.#loaded`, which may be frozen or shared across views.
+    // `list` aliases `#loaded`, which may be frozen or shared across views.
     // Return it as-is when already ordered, or copy before sorting so we never mutate `#loaded`.
     if (isSorted(list, compare)) return list;
     return [...list].sort(compare);
@@ -839,8 +675,24 @@ function isSorted<U>(list: readonly U[], compare: (a: U, b: U) => number): boole
   return true;
 }
 
-function mapEntities<U extends Entity>(entities: U[], findEntity: (e: U) => U): U[] {
+/** Maps an array or `Set` of entities into a new array using `findEntity`. */
+function mapEntities<U extends Entity>(entities: readonly U[] | Set<U>, findEntity: (e: U) => U): readonly U[] {
+  if (entities instanceof Set) {
+    if (entities.size === 0) return EMPTY_FROZEN;
+    const result = new Array<U>(entities.size);
+    let i = 0;
+    for (const e of entities) result[i++] = findEntity(e);
+    return result;
+  }
+  if (entities.length === 0) return EMPTY_FROZEN;
   const result = new Array<U>(entities.length);
   for (let i = 0; i < entities.length; i++) result[i] = findEntity(entities[i]);
+  return result;
+}
+
+/** Maps a `Set` of entities into a fresh `Set` using `findEntity`. */
+function mapEntitySet<U extends Entity>(entities: Set<U>, findEntity: (e: U) => U): Set<U> {
+  const result = new Set<U>();
+  for (const e of entities) result.add(findEntity(e));
   return result;
 }

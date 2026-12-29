@@ -1270,4 +1270,111 @@ describe("OneToManyCollection", () => {
     // Then the collection returns the locally-added new book from memory
     expect(foundBook).toMatchEntity(newB);
   });
+
+  it("clears a prior add when set replaces an unloaded collection", async () => {
+    // Given an author with two books in the database and a second author with a third book
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    await insertBook({ title: "b3", author_id: 2 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    const [b1, b3] = await em.loadAll(Book, ["b:1", "b:3"]);
+    // When we add b3 to a1's unloaded books, set them to b1, and load a1's books
+    a1.books.add(b3);
+    a1.books.set([b1]);
+    const books = await a1.books.load();
+    // Then b3 is absent from both the collection and its tracked changes
+    expect(books).toMatchEntity([b1]);
+    expect(a1.changes.books.added).toEqual([]);
+    expect(a1.changes.books.removed).toMatchEntity([{ title: "b2" }]);
+    expect(a1.changes.books.changed).toMatchEntity([{ title: "b2" }]);
+  });
+
+  it("keeps unflushed adds and removes across forceReload and flush", async () => {
+    // Given a publisher with two authors and an unattached third author
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    await insertAuthor({ first_name: "a2", publisher_id: 1 });
+    await insertAuthor({ first_name: "a3" });
+    const em = newEntityManager();
+    const p1 = await em.load(Publisher, "p:1", "authors");
+    const [a1, a2] = p1.authors.get;
+    const a3 = await em.load(Author, "a:3");
+    // And we add a3 and remove a1 without flushing
+    p1.authors.add(a3);
+    p1.authors.remove(a1);
+    // When we forceReload the collection
+    await p1.populate({ hint: "authors", forceReload: true });
+    // Then the collection keeps the unflushed add and remove
+    expect(p1.authors.get).toMatchEntity([a2, a3]);
+    expect(p1.changes.authors.added).toMatchEntity([a3]);
+    expect(p1.changes.authors.removed).toMatchEntity([a1]);
+    // When we flush those edits
+    await em.flush();
+    // Then the collection stays updated and the database reflects both changes
+    expect(p1.authors.get).toMatchEntity([a2, a3]);
+    expect(await select("authors")).toMatchObject([
+      { first_name: "a1", publisher_id: null },
+      { first_name: "a2", publisher_id: 1 },
+      { first_name: "a3", publisher_id: 1 },
+    ]);
+  });
+
+  it("allows remove without loading after set on an unloaded collection", async () => {
+    // Given an author with two books while the author's books collection is still unloaded
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1");
+    const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"]);
+    // When we set the author's books and remove b2 without loading
+    a1.books.set([b1, b2]);
+    a1.books.remove(b2);
+    // Then remove succeeds without loading and loading yields only the remaining book
+    expect(a1.books.isLoaded).toBe(false);
+    expect(await a1.books.load()).toMatchEntity([b1]);
+  });
+
+  it("replaces a cached collection view when importEntity copies from an EM at the same cache version", async () => {
+    // Given two authors where the first author owns one book
+    await insertAuthor({ first_name: "a1" });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ title: "b1", author_id: 1 });
+    // And the target EM caches the first author's books at version 0
+    const targetEm = newEntityManager();
+    const targetAuthor = await targetEm.load(Author, "a:1", "books");
+    expect(targetAuthor.books.get).toMatchEntity([{ title: "b1" }]);
+    // And another transaction inserts a second book for the first author
+    await insertBook({ title: "b2", author_id: 1 });
+    // And the source EM loads both books and advances its Book version to 1 via an unrelated write
+    const sourceEm = newEntityManager();
+    const [sourceAuthor, otherAuthor] = await sourceEm.loadAll(Author, ["a:1", "a:2"], "books");
+    newBook(sourceEm, { title: "b3", author: otherAuthor });
+    expect(sourceAuthor.books.get).toMatchEntity([{ title: "b1" }, { title: "b2" }]);
+    // When the target EM imports the source author's books, advancing its own Book version to 1
+    const imported = targetEm.importEntity(sourceAuthor, "books");
+    // Then get returns both imported books instead of the stale single-book cache
+    expect(imported.books.get).toMatchEntity([{ title: "b1" }, { title: "b2" }]);
+  });
+
+  it("leaves the target collection unloaded when importEntity fails on a dirty child", async () => {
+    // Given an author with two books where the second book is dirty in the source EM
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    const sourceEm = newEntityManager();
+    const sourceAuthor = await sourceEm.load(Author, "a:1", "books");
+    sourceAuthor.books.get[1].title = "dirty";
+    // And the target EM already has the author with books unloaded
+    const targetEm = newEntityManager();
+    const targetAuthor = await targetEm.load(Author, "a:1");
+    // When the target EM tries to import the source author's books
+    expect(() => targetEm.importEntity(sourceAuthor, "books")).toThrow("cannot import dirty entities");
+    // Then the target author's books remain unloaded and can still load from the database
+    expect(targetAuthor.books.isLoaded).toBe(false);
+    expect(await targetAuthor.books.load()).toMatchEntity([{ title: "b1" }, { title: "b2" }]);
+  });
 });

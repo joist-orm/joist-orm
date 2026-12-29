@@ -395,7 +395,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   readonly #pendingPercolate = new PendingPercolateMap();
   // The outer key is a field name and the inner key is the owning entity, i.e. `books` -> `a1` -> `[b1, b2]`.
   // An EntityManager may load thousands of authors but only a few relations, so this order creates fewer inner maps.
-  #preloadedRelations: Map<string, Map<EntityW, unknown[]>> = new Map();
+  #preloadedRelations: Map<string, Map<EntityW, readonly unknown[]>> = new Map();
   /**
    * Tracks cascade deletes.
    *
@@ -3720,18 +3720,18 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if not cached. */
-    getPreloadedRelation<U>(entity: EntityW, fieldName: string): U[] | undefined {
-      return this.#em.#preloadedRelations.get(fieldName)?.get(entity) as U[] | undefined;
+    getPreloadedRelation<U>(entity: EntityW, fieldName: string): readonly U[] | undefined {
+      return this.#em.#preloadedRelations.get(fieldName)?.get(entity) as readonly U[] | undefined;
     }
 
     /**
      * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
      * Removes the cache entry after reading unless `em.refresh` is active.
      */
-    takePreloadedRelation<U>(entity: EntityW, fieldName: string): U[] | undefined {
+    takePreloadedRelation<U>(entity: EntityW, fieldName: string): readonly U[] | undefined {
       const map = this.#em.#preloadedRelations.get(fieldName);
       if (!map) return undefined;
-      const children = map.get(entity) as U[] | undefined;
+      const children = map.get(entity) as readonly U[] | undefined;
       // Keep entries during `em.refresh` so built-in relations can reuse them when custom relations force-reload.
       // Leave empty inner maps in place because recursive loaders set and take one entity per step.
       // Deleting empty maps would make `setPreloadedRelation` allocate a new `Map` per entity.
@@ -3742,13 +3742,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     /** Stores the preloaded children for `entity[fieldName]` in the preload cache. */
-    setPreloadedRelation<U>(entity: EntityW, fieldName: string, children: U[]): void {
+    setPreloadedRelation<U>(entity: EntityW, fieldName: string, children: readonly U[]): void {
       let map = this.#em.#preloadedRelations.get(fieldName);
       if (!map) {
         map = new Map();
         this.#em.#preloadedRelations.set(fieldName, map);
       }
-      map.set(entity, children as any);
+      map.set(entity, children);
     }
 
     get isValidating() {
@@ -3961,14 +3961,14 @@ export interface EntityManagerInternalApi {
   pendingLazyFields: Set<LazyFieldImpl<any, any>>;
 
   /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if the relation is not preloaded. */
-  getPreloadedRelation<U>(entity: Entity, fieldName: string): U[] | undefined;
+  getPreloadedRelation<U>(entity: Entity, fieldName: string): readonly U[] | undefined;
   /**
    * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
    * Removes the cache entry after reading unless `em.refresh` is active.
    */
-  takePreloadedRelation<U>(entity: Entity, fieldName: string): U[] | undefined;
+  takePreloadedRelation<U>(entity: Entity, fieldName: string): readonly U[] | undefined;
   /** Preloads `entity[fieldName]`. The collection keeps the `children` array, so don't change it afterwards. */
-  setPreloadedRelation<U>(entity: Entity, fieldName: string, children: U[]): void;
+  setPreloadedRelation<U>(entity: Entity, fieldName: string, children: readonly U[]): void;
 
   hooks: Hooks;
   rm: ReactionsManager;

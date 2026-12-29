@@ -19,7 +19,7 @@ import {
 import { AliasAssigner } from "src/queries/sql/AliasAssigner.ts";
 import { kq, kqDot } from "src/queries/sql/keywords.ts";
 import { type RowData } from "src/RowData.ts";
-import { fail } from "src/utils.ts";
+import { EMPTY_FROZEN, fail } from "src/utils.ts";
 
 /**
  * A PreloadPlugin implementation that uses `CROSS LATERAL JOIN` and `json_aggregate`
@@ -60,7 +60,7 @@ export class JsonAggregatePreloader implements PreloadPlugin {
       for (let i = 0; i < entities.length; i++) {
         const parent = entities[i];
         for (const { relationAlias, hydrator } of joins) {
-          hydrator(parent, parent, readRowValue(rows, i, relationAlias) ?? []);
+          hydrator(parent, parent, readRowValue(rows, i, relationAlias) ?? EMPTY_FROZEN);
         }
       }
     };
@@ -82,7 +82,7 @@ export class JsonAggregatePreloader implements PreloadPlugin {
         hydrator: (rows, entities) => {
           for (let i = 0; i < entities.length; i++) {
             const parent = entities[i];
-            join.hydrator(parent, parent, readRowValue(rows, i, join.relationAlias) ?? []);
+            join.hydrator(parent, parent, readRowValue(rows, i, join.relationAlias) ?? EMPTY_FROZEN);
           }
         },
       };
@@ -91,7 +91,7 @@ export class JsonAggregatePreloader implements PreloadPlugin {
 }
 
 /** Decodes an array-of-arrays of children entries, and stores them the `parent`'s relation. */
-type AggregateJsonHydrator = (root: Entity, parent: Entity, arrays: unknown[][]) => void;
+type AggregateJsonHydrator = (root: Entity, parent: Entity, arrays: readonly unknown[][]) => void;
 
 /**
  * For a given hint tree `hint`, finds all SQL-able relations and preloads them.
@@ -265,7 +265,7 @@ function calcLateralJoins<I extends EntityOrId>(
 
         // We get back an array of [[1, title], [2, title], [3, title]]
         const api = getEmInternalApi(em);
-        const children = cacheChildren ? new Array<Entity>(arrays.length) : undefined;
+        const children = cacheChildren && arrays.length > 0 ? new Array<Entity>(arrays.length) : undefined;
         for (let idx = 0; idx < arrays.length; idx++) {
           const array = arrays[idx];
           // `columns[0]` is always the `id` column. We map it first to skip building `row` for loaded entities.
@@ -293,13 +293,13 @@ function calcLateralJoins<I extends EntityOrId>(
             // array[i] could be null if there are no grandchildren, but still call `sub` to
             // process it so that we store the empty array into the em.joinLoadedRelations, to
             // avoid the relation.load method later doing a SQL for rows we know are not there.
-            sub.hydrator(root, entity, (array[m2mOffset + columns.length + i] as any) ?? []);
+            sub.hydrator(root, entity, (array[m2mOffset + columns.length + i] as any) ?? EMPTY_FROZEN);
           });
           if (children) children[idx] = entity;
         }
         // Cache the entities so `.load`s will see them.
-        if (children) {
-          api.setPreloadedRelation(parent, key, children);
+        if (cacheChildren) {
+          api.setPreloadedRelation(parent, key, children ?? EMPTY_FROZEN);
         }
       };
 
@@ -379,13 +379,12 @@ function calcEnumLateralJoin<I extends EntityOrId>(
     };
     const api = getEmInternalApi(em);
     const joinRows = api.joinRows(like);
-    const codes: any[] = [];
     for (const array of arrays) {
       const enumId = array[0] as number;
       joinRows.addPreloadedRow(like, field.hasJoinTableId ? (array[1] as number) : undefined, parent, enumId);
-      codes.push(field.enumDetailType.findById(enumId)!.code);
     }
-    api.setPreloadedRelation(parent, key, codes);
+    // Pass `EMPTY_FROZEN` only to mark the collection loaded; see `enumCollectionBatchLoader`.
+    api.setPreloadedRelation(parent, key, EMPTY_FROZEN);
   };
 
   return { alias: jtAlias, relationAlias, join, hydrator };

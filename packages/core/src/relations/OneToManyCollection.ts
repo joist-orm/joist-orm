@@ -26,7 +26,7 @@ import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { compareValues, fail } from "src/utils.ts";
+import { EMPTY_FROZEN, compareValues, fail } from "src/utils.ts";
 
 /** An alias for creating `OneToManyCollection`s. */
 export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -57,7 +57,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     super(entity);
     this.#field = field;
     if (getInstanceData(entity).isOrWasNew) {
-      this.#state = new O2MLoadedState<T, U>(this, [], false);
+      this.#state = new O2MLoadedState<T, U>(this, EMPTY_FROZEN, false);
     } else {
       const pending = getEmInternalApi(entity.em).pendingPercolate.take(entity, this.fieldName);
       if (pending) {
@@ -116,7 +116,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     return this.#state.isLoaded;
   }
 
-  private _resetCache(): void {
+  protected resetCache(): void {
     this.#getSorted = undefined;
     this.#allSorted = undefined;
   }
@@ -153,7 +153,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     const cached = withDeleted ? this.#allSorted : this.#getSorted;
     if (cached !== undefined) return cached;
 
-    const sorted = Object.freeze(this._filterDeleted(this.#state.doGet(), { withDeleted })) as U[];
+    const sorted = this._buildView(this.#state.doGet(), withDeleted);
     if (withDeleted) this.#allSorted = sorted;
     else this.#getSorted = sorted;
     return sorted;
@@ -164,7 +164,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
-      this._resetCache();
+      this.resetCache();
       this.#cacheVersion = version;
     }
   }
@@ -211,12 +211,12 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   /** @internal */
   registerAsMutated(): void {
-    this._resetCache();
+    this.resetCache();
     getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
   setFromOpts(others: U[]): void {
-    this.#state = new O2MLoadedState<T, U>(this, [], false);
+    this.#state = new O2MLoadedState<T, U>(this, EMPTY_FROZEN, false);
     others.forEach((o) => this.add(o));
   }
 
@@ -243,8 +243,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
         m2o.set(undefined);
       }
     });
-    this.#state = new O2MLoadedState<T, U>(this, [], false);
-    this._resetCache();
+    this.#state = new O2MLoadedState<T, U>(this, EMPTY_FROZEN, false);
+    this.resetCache();
   }
 
   // These are public to our internal implementation but not exposed in the Collection API
@@ -261,7 +261,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   current(opts?: { withDeleted?: boolean }): U[] {
-    return this._filterDeleted(this.#state.current(), opts);
+    return this._buildView(this.#state.current(), opts?.withDeleted === true);
   }
 
   public get meta(): EntityMetadata {
@@ -285,31 +285,49 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this.#state.resetAddedRemoved();
   }
 
-  /** Removes pending-hard-delete or soft-deleted entities, unless explicitly asked for. */
-  private _filterDeleted(entities: readonly U[], opts?: { withDeleted?: boolean }): U[] {
-    // Relations configured with `softDeletes: "include"` keep soft-deleted entities in `.get`/`.load`.
+  /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted` and sorting if configured. */
+  private _buildView(src: readonly U[] | Set<U>, withDeleted: boolean): U[] {
+    // Relations configured with `softDeletes: "include"` keep soft-deleted members in `.get` and `.load`.
     const includeSoftDeleted = this.#field.softDeletes === "include";
-    // Always copy, because we sort `list` and callers freeze it, and `entities` may be the collection's own state
-    const list =
-      opts?.withDeleted === true
-        ? [...entities]
-        : entities.filter((e) => !e.isDeletedEntity && (includeSoftDeleted || !isSoftDeleted(e)));
-    if (this.#field.orderBy) {
-      const { field, direction } = this.#field.orderBy;
-      const sortField = this.otherMeta.allFields[field];
-      if (
-        (sortField?.kind === "primitive" && !sortField.derived && !sortField.lazy) ||
-        (sortField?.kind === "enum" && !sortField.derived)
-      ) {
-        list.sort((a, b) => compareValues(getStoredField(a, field), getStoredField(b, field), direction));
-      } else if (hasVisibilityHook(this.entity)) {
-        // Reactive and reference sort keys use business getters, not just their stored column values.
-        runInTrustedContext(() => list.sort((a, b) => compareValues((a as any)[field], (b as any)[field], direction)));
+    let list: U[];
+    // True when `list` aliases `O2MLoadedState.#loaded` directly, so `sortView` copies before reordering.
+    let isBackingArray = false;
+
+    if (src instanceof Set) {
+      if (src.size === 0) return EMPTY_FROZEN as unknown as U[];
+      list = withDeleted ? [...src] : filterDeletedSet(src, includeSoftDeleted);
+    } else {
+      if (src.length === 0) return EMPTY_FROZEN as unknown as U[];
+      if (withDeleted) {
+        list = src as U[];
+        isBackingArray = true;
       } else {
-        list.sort((a, b) => compareValues((a as any)[field], (b as any)[field], direction));
+        const filtered = filterDeletedArray(src, includeSoftDeleted);
+        if (filtered === undefined) {
+          list = src as U[];
+          isBackingArray = true;
+        } else {
+          list = filtered;
+        }
       }
     }
-    return list;
+
+    const orderBy = this.#field.orderBy;
+    if (orderBy && list.length > 1) {
+      const { field, direction } = orderBy;
+      const sortField = this.otherMeta.allFields[field];
+      const isDirectSortField =
+        (sortField?.kind === "primitive" && !sortField.derived && !sortField.lazy) ||
+        (sortField?.kind === "enum" && !sortField.derived);
+      const compare = makeComparator<U>(field, direction, isDirectSortField);
+      // Reactive and reference sort keys use business getters, not just their stored column values.
+      list =
+        !isDirectSortField && hasVisibilityHook(this.entity)
+          ? runInTrustedContext(() => sortView(list, isBackingArray, compare))
+          : sortView(list, isBackingArray, compare);
+    }
+
+    return (Object.isFrozen(list) ? list : Object.freeze(list)) as U[];
   }
 
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
@@ -364,15 +382,16 @@ class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneT
   readonly #visible = new VisibleMembersCache<U>(this);
 
   override get get(): U[] {
-    return this.#visible.read(super.get, false);
+    return this.#visible.read(super.get);
   }
 
   override get getWithDeleted(): U[] {
     return this.#visible.read(super.getWithDeleted, true);
   }
 
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<readonly U[]> {
-    return this.#visible.read(await super.load(opts), opts.withDeleted);
+  protected override resetCache(): void {
+    super.resetCache();
+    this.#visible.reset();
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
@@ -399,11 +418,11 @@ interface O2MState<T extends Entity, U extends Entity> {
   remove(other: U, opts: { requireLoaded: boolean }): O2MState<T, U>;
   removeIfLoaded(other: U): O2MState<T, U>;
   set(values: readonly U[]): O2MState<T, U>;
-  /** Returns the current members. Callers must copy the array before changing it, because it may be our own state. */
-  doGet(): readonly U[];
+  /** Returns this state's shared backing array or `Set` (which may be frozen); callers must not mutate it. */
+  doGet(): readonly U[] | Set<U>;
   find(otherId: DbId): U | undefined;
   applyLoad(dbEntities: readonly U[]): O2MLoadedState<T, U>;
-  current(): readonly U[];
+  current(): readonly U[] | Set<U>;
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U>;
   readonly isLoaded: boolean;
   readonly hasBeenSet: boolean;
@@ -453,8 +472,8 @@ class O2MUnloadedPristineState<T extends Entity, U extends Entity> implements O2
     return new O2MLoadedState<T, U>(this.#o2m, dbEntities, false);
   }
 
-  current(): U[] {
-    return [];
+  current(): readonly U[] {
+    return EMPTY_FROZEN;
   }
 
   import(target: OneToManyCollection<T, U>, _findEntity: (e: U) => U): O2MState<T, U> {
@@ -529,11 +548,17 @@ class O2MUnloadedAddedRemovedState<T extends Entity, U extends Entity> implement
     const loaded = new Set(dbEntities);
     for (const e of this.#added) loaded.add(e);
     for (const e of this.#removed) loaded.delete(e);
-    return new O2MLoadedState<T, U>(this.#o2m, [...loaded], false, [...this.#added], [...this.#removed]);
+    return new O2MLoadedState<T, U>(
+      this.#o2m,
+      loaded.size === 0 ? EMPTY_FROZEN : [...loaded],
+      false,
+      [...this.#added],
+      [...this.#removed],
+    );
   }
 
-  current(): U[] {
-    return [...this.#added];
+  current(): Set<U> {
+    return this.#added;
   }
 
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
@@ -598,8 +623,8 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
     return this;
   }
 
-  doGet(): U[] {
-    return [...this.#pendingValues];
+  doGet(): Set<U> {
+    return this.#pendingValues;
   }
 
   find(otherId: DbId): U | undefined {
@@ -633,11 +658,17 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
         }
       }
     }
-    return new O2MLoadedState<T, U>(o2m, [...this.#pendingValues], true, added, removed);
+    return new O2MLoadedState<T, U>(
+      o2m,
+      this.#pendingValues.size === 0 ? EMPTY_FROZEN : [...this.#pendingValues],
+      true,
+      added,
+      removed,
+    );
   }
 
-  current(): U[] {
-    return [...this.#pendingValues];
+  current(): Set<U> {
+    return this.#pendingValues;
   }
 
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
@@ -678,8 +709,9 @@ class O2MPendingSetState<T extends Entity, U extends Entity> implements O2MState
 class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, U> {
   readonly isLoaded = true;
   #o2m: OneToManyCollection<T, U>;
-  // The loader's array until the first change, when `_mutableLoaded` copies it into a `Set`. Most collections are only
-  // read, and never need the `Set`. We can't change the array in place, because the preload cache may also hold it.
+  // Holds the loader's array until the first mutation, when `_mutableLoaded` copies it into a `Set`.
+  // Most collections are read-only and never need a `Set`.
+  // `_buildView` freezes clean, ordered arrays in place, so `_mutableLoaded` copies `#loaded` before mutating it.
   #loaded: readonly U[] | Set<U>;
   // Undefined until there are unflushed adds or removes
   #added: Set<U> | undefined;
@@ -747,9 +779,8 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     return this;
   }
 
-  doGet(): readonly U[] {
-    const loaded = this.#loaded;
-    return loaded instanceof Set ? [...loaded] : loaded;
+  doGet(): readonly U[] | Set<U> {
+    return this.#loaded;
   }
 
   find(otherId: DbId): U | undefined {
@@ -768,14 +799,15 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     return this;
   }
 
-  current(): readonly U[] {
-    return this.doGet();
+  current(): readonly U[] | Set<U> {
+    return this.#loaded;
   }
 
   import(target: OneToManyCollection<T, U>, findEntity: (e: U) => U): O2MState<T, U> {
+    const isEmpty = this.#loaded instanceof Set ? this.#loaded.size === 0 : this.#loaded.length === 0;
     return new O2MLoadedState<T, U>(
       target,
-      mapEntities([...this.#loaded], findEntity),
+      isEmpty ? EMPTY_FROZEN : mapEntities([...this.#loaded], findEntity),
       this.#hasBeenSet,
       this.#added && mapEntities([...this.#added], findEntity),
       this.#removed && mapEntities([...this.#removed], findEntity),
@@ -794,6 +826,85 @@ class O2MLoadedState<T extends Entity, U extends Entity> implements O2MState<T, 
     this.#added = undefined;
     this.#removed = undefined;
   }
+}
+
+/**
+ * Copies non-deleted members from `src` into an exact-sized array, or returns `undefined` when every member stays.
+ *
+ * Returning `undefined` lets `_buildView` freeze and return `src` directly without allocating a copy.
+ */
+function filterDeletedArray<U extends Entity>(src: readonly U[], includeSoftDeleted: boolean): U[] | undefined {
+  const len = src.length;
+  for (let i = 0; i < len; i++) {
+    if (isHidden(src[i], includeSoftDeleted)) {
+      // Every member before `i` stays. I.e. for `[b1, b2, deletedB3, b4]`, `i = 2` so `kept` starts at 2.
+      // Count remaining kept members first so we allocate an exact-sized array instead of a V8 `.push()` buffer.
+      let kept = i;
+      for (let j = i + 1; j < len; j++) {
+        if (!isHidden(src[j], includeSoftDeleted)) kept++;
+      }
+      if (kept === 0) return EMPTY_FROZEN as unknown as U[];
+      const result = new Array<U>(kept);
+      for (let j = 0; j < i; j++) result[j] = src[j];
+      let out = i;
+      for (let j = i + 1; j < len; j++) {
+        if (!isHidden(src[j], includeSoftDeleted)) result[out++] = src[j];
+      }
+      return result;
+    }
+  }
+  return undefined;
+}
+
+/** Copies non-deleted members from `src` into an exact-sized array, or returns `EMPTY_FROZEN` when none remain. */
+function filterDeletedSet<U extends Entity>(src: ReadonlySet<U>, includeSoftDeleted: boolean): U[] {
+  let kept = 0;
+  for (const e of src) {
+    if (!isHidden(e, includeSoftDeleted)) kept++;
+  }
+  if (kept === 0) return EMPTY_FROZEN as unknown as U[];
+  if (kept === src.size) return [...src];
+  const result = new Array<U>(kept);
+  let i = 0;
+  for (const e of src) {
+    if (!isHidden(e, includeSoftDeleted)) result[i++] = e;
+  }
+  return result;
+}
+
+/** Returns whether a non-`withDeleted` view omits `entity`. */
+function isHidden(entity: Entity, includeSoftDeleted: boolean): boolean {
+  return entity.isDeletedEntity || (!includeSoftDeleted && isSoftDeleted(entity));
+}
+
+/** Builds the `orderBy` comparator once per sort so each comparison skips checking the field kind. */
+function makeComparator<U extends Entity>(
+  field: string,
+  direction: "ASC" | "DESC",
+  isDirect: boolean,
+): (a: U, b: U) => number {
+  return isDirect
+    ? (a, b) => compareValues(getStoredField(a, field), getStoredField(b, field), direction)
+    : (a, b) => compareValues((a as any)[field], (b as any)[field], direction);
+}
+
+/** Returns `list` sorted by `compare`. */
+function sortView<U>(list: U[], isBackingArray: boolean, compare: (a: U, b: U) => number): U[] {
+  if (isBackingArray) {
+    // `list` aliases `O2MLoadedState.#loaded`, which may be frozen or shared across views.
+    // Return it as-is when already ordered, or copy before sorting so we never mutate `#loaded`.
+    if (isSorted(list, compare)) return list;
+    list = [...list];
+  }
+  return list.sort(compare);
+}
+
+/** Returns whether `list` is already ordered according to `compare`. */
+function isSorted<U>(list: readonly U[], compare: (a: U, b: U) => number): boolean {
+  for (let i = 1; i < list.length; i++) {
+    if (compare(list[i - 1], list[i]) > 0) return false;
+  }
+  return true;
 }
 
 function mapEntities<U extends Entity>(entities: U[], findEntity: (e: U) => U): U[] {

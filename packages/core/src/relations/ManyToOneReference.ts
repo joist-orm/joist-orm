@@ -4,12 +4,9 @@ import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook } from "s
 import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts";
 import { getFieldByMetadata, setField } from "src/fields.ts";
 import {
-  BaseEntity,
   type DbId,
-  NoIdError,
   OneToManyLargeCollection,
   OneToOneReferenceImpl,
-  type Reference,
   dbIdToIdOf,
   ensureNotDeleted,
   fail,
@@ -19,12 +16,12 @@ import {
   sameEntityOrDbId,
   toDbId,
 } from "src/index.ts";
-import { isDeleted } from "src/InstanceData.ts";
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
-import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import { type Reference, failIfNewEntity, failNoId, filterDeleted } from "src/relations/Reference.ts";
+import { type ReferenceN, unloaded } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
 
@@ -62,13 +59,6 @@ export interface ManyToOneReference<T extends Entity, U extends Entity, N extend
   /** Returns `true` if this relation is currently set (i.e. regardless of whether it's loaded, or if it is set but the assigned entity doesn't have an id saved. */
   readonly isSet: boolean;
 }
-
-// `unloaded` marks an unresolved reference in `#value`. Sharing one symbol lets us track
-// load state without allocating a separate state object for each reference.
-//
-// I.e. for `author.publisher`, `unloaded` means Joist still needs to resolve the reference.
-// Once resolved, `#value` holds the `Publisher` instance or `undefined` if the author has no publisher.
-const unloaded = Symbol("unloaded");
 
 /**
  * Manages a foreign key from one entity to another, i.e. `Book.author --> Author`.
@@ -114,7 +104,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
         }
       }
     }
-    return this._filterDeleted(this._loadedValue(), opts?.withDeleted ?? false);
+    return filterDeleted(this._loadedValue(), opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
@@ -171,11 +161,11 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   get idUntagged(): string {
-    return this._idUntaggedMaybe || failNoId(this.entity, this.fieldName, this._current(false));
+    return this._idUntaggedMaybe ?? failNoId(this.entity, this.fieldName, this._current(false));
   }
 
   get idUntaggedIfSet(): string | undefined {
-    return this._idUntaggedMaybe || failIfNewEntity(this.entity, this.fieldName, this._current(false));
+    return this._idUntaggedMaybe ?? failIfNewEntity(this.entity, this.fieldName, this._current(false));
   }
 
   /** Returns the tagged id of the current value, or undefined if unset or a new entity. */
@@ -200,9 +190,11 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return !instanceData.isNewEntity || this.fieldName in instanceData.data;
   }
 
-  public toString(): string {
+  toString(): string {
     return `ManyToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName}, id: ${this.idMaybe})`;
   }
+
+  // Internal API
 
   get isPreloaded(): boolean {
     return !!this.maybeFindEntity();
@@ -226,18 +218,15 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   current(opts?: { withDeleted?: boolean }): U | DbId | N {
-    return this._current(opts?.withDeleted ?? false);
+    return this._current(opts?.withDeleted === true);
   }
 
-  /** Returns the target's `DbId`, or `undefined` if the reference is unset or points to a new entity. */
+  /** Returns the target's `DbId`, or `undefined` if the reference is unset or the target has no ID yet. */
   get idDbMaybe(): DbId | undefined {
     return maybeResolveToDbId(this._current(false));
   }
 
-  /**
-   * Looks for an entity in `EntityManager`, b/c we may have it in memory even if
-   * our reference is not specifically loaded.
-   */
+  /** Finds the target in memory even when the reference hasn't loaded it yet. */
   maybeFindEntity(): U | undefined {
     return this._lookup(this._current(false));
   }
@@ -293,33 +282,17 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return this.#field.otherMetadata();
   }
 
-  // private impl
-  // We use `private _...` instead of `#` for helper methods to keep instances small; see `AbstractPropertyImpl`.
-
   /** Reads the reference synchronously with the caller's deletion policy. */
   private _doGet(withDeleted: boolean): U | N {
     // Callers often read `.get` in tight loops. A boolean avoids allocating an options object on each read.
     ensureNotDeleted(this.entity, "pending");
-    return this._filterDeleted(this._loadedValue(), withDeleted);
+    return filterDeleted(this._loadedValue(), withDeleted);
   }
 
   /** Returns the target if it can be resolved in memory, or throws if the caller needs to load it. */
   private _loadedValue(): U | N {
     if (!this.isLoaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
     return this.#value as U | N;
-  }
-
-  /**
-   * Hides a target that is pending a hard delete unless `withDeleted` is true.
-   *
-   * Soft-deleted targets stay visible because callers of `book.author.get` do not expect a
-   * soft-deleted author to turn a non-nullable reference into `undefined`.
-   */
-  private _filterDeleted(entity: U | N, withDeleted: boolean): U | N {
-    if (!withDeleted && entity !== undefined && isDeleted(entity)) {
-      return undefined as N;
-    }
-    return entity;
   }
 
   /**
@@ -330,7 +303,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     // We keep a new target `U` in `data[fieldName]` until `em.flush` assigns its database ID.
     const current = getFieldByMetadata(this.entity, this.#field);
     if (current !== undefined && isEntity(current)) {
-      return this._filterDeleted(current as U, withDeleted);
+      return filterDeleted(current as U, withDeleted);
     }
     return current;
   }
@@ -404,7 +377,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     }
   }
 
-  // Called on `book.author.set(...)` with our previous value, to percolate a `author.books.remove`. */
+  /** Removes the book from its previous author's collection when `book.author` changes. */
   private _percolateRemove(prevId: DbId | undefined, prevEntity: U | undefined) {
     if (prevEntity) {
       const prevRelation = this._getOtherRelation(prevEntity);
@@ -416,7 +389,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
         prevRelation.set(undefined as any, { percolating: true });
       }
     } else if (prevId !== undefined) {
-      // prevEntity is not loaded in memory, but cache it in case our other side is later loaded
+      // Record the removal so the previous owner's collection excludes this entity when it loads.
       getEmInternalApi(this.entity.em).pendingPercolate.remove(
         this.otherMeta,
         prevId,
@@ -436,40 +409,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
   }
-}
-
-/**
- * Fails when we can't return an `.id` for a reference, i.e. it's unset or a new entity.
- *
- * We strictly type `book.author.id` as `AuthorId`, even if `book.author` is nullable, to
- * avoid users calling `.id` and getting back `undefined`, but not because "there is no
- * author", but only because "the assigned author doesn't have an id assigned yet".
- *
- * To handle nullable references, set `.idIfSet`.
- *
- * Assumes being called like `return idMaybe ?? failNoId()`, i.e. if we're called we
- * know the id is not available.
- */
-export function failNoId(entity: Entity, fieldName: string, current: DbId | Entity | undefined): never {
-  if (current === undefined) fail(`Reference ${entity}.${fieldName} is unset`);
-  // Throw NoIdError, which lets ReactionsManager will handle reactive fields gracefully
-  if (current instanceof BaseEntity)
-    throw new NoIdError(`Reference ${entity}.${fieldName} is assigned to a new entity`);
-  fail(`Unreachable`);
-}
-
-/**
- * Fails when we can't return an `.idIfSet` for a reference, i.e. it's a new entity.
- *
- * Assumes being called like `return idMaybe ?? failIfNewEntity()`, i.e. if we're called we
- * know the id is not available.
- */
-export function failIfNewEntity(entity: Entity, fieldName: string, current: DbId | Entity | undefined): undefined {
-  if (current instanceof BaseEntity) {
-    throw new NoIdError(`Reference ${entity}.${fieldName} is assigned to a new entity`);
-  }
-  // Since this is a `.idIfSet`, having no `current` is fine, return undefined.
-  return undefined;
 }
 
 /** Adds public reference policy without changing canonical loading or FK read tracking. */

@@ -1,6 +1,8 @@
 import { type Entity } from "src/Entity.ts";
 import { type IdOf, type TaggedId } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { BaseEntity, NoIdError, fail } from "src/index.ts";
+import { isDeleted } from "src/InstanceData.ts";
 import { type DbId } from "src/keys.ts";
 import {
   CustomReference,
@@ -13,6 +15,30 @@ import {
 import { ReferenceN } from "src/relations/ReferenceSymbols.ts";
 
 export { ReferenceN };
+
+/**
+ * Hides a hard-deleted target unless the caller requests deleted entities.
+ * Soft-deleted targets stay visible so a required reference like `book.author` still returns an author.
+ */
+export function filterDeleted<V extends Entity | undefined>(value: V, withDeleted: boolean): V {
+  return !withDeleted && value !== undefined && isDeleted(value) ? (undefined as V) : value;
+}
+
+/** Explains why `.id` failed when `.idMaybe` returned `undefined`. */
+export function failNoId(entity: Entity, fieldName: string, current: DbId | Entity | undefined): never {
+  if (current === undefined) fail(`Reference ${entity}.${fieldName} is unset`);
+  failIfNewEntity(entity, fieldName, current);
+  fail(`Unreachable`);
+}
+
+/** `.idIfSet` accepts an unset reference but throws if the assigned entity still needs an ID. */
+export function failIfNewEntity(entity: Entity, fieldName: string, current: DbId | Entity | undefined): undefined {
+  // ReactionsManager retries the calculation after Joist assigns IDs to new entities.
+  if (current instanceof BaseEntity) {
+    throw new NoIdError(`Reference ${entity}.${fieldName} is assigned to a new entity`);
+  }
+  return undefined;
+}
 
 /**
  * A many-to-one / foreign key from `T` to `U`, i.e. book to author.

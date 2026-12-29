@@ -85,7 +85,8 @@ export function getProperties(meta: EntityMetadata): Record<string, any> {
       }),
   ];
 
-  // CacheTargets assigns target ids to these factories before newEntity installs them as prototype getters.
+  // Keep the `LazyRelation`s, because `CacheTargets.install` stores target ids on them, like it does on each cached
+  // `Field`. Later, `newEntity` installs them as prototype getters.
   lazyFields[key] = relationFields;
   transientFields[key] = transientFieldsValue;
 
@@ -117,7 +118,7 @@ const afterGetPropertiesInstancePrototypeProxy = new Proxy(
   { get: () => fail("Cannot use 'this' in a property callback") },
 );
 
-/** Returns the `LazyRelation` factories for this entity type. */
+/** Returns the `LazyRelation` for each `has...` call in this entity type. */
 export function getLazyFields(meta: EntityMetadata): [string, LazyRelation<any>][] {
   getProperties(meta); // We populate the lazyFields during getProperties
   return lazyFields[propertiesKey(meta)];
@@ -127,6 +128,15 @@ export function getLazyFields(meta: EntityMetadata): [string, LazyRelation<any>]
 export function getTransientFields(meta: EntityMetadata): Record<string, any> | undefined {
   getProperties(meta);
   return transientFields[propertiesKey(meta)];
+}
+
+/** Clears the cached properties of every entity type, so the next boot reads them from the current classes. */
+export function resetProperties(): void {
+  // These caches use table names as keys. After a hot reload, the new `Author` class would otherwise get the old
+  // class's relations, and their old `Field`s hold the previous boot's cache target ids.
+  for (const cache of [propertiesCache, lazyFields, transientFields]) {
+    for (const key of Object.keys(cache)) delete cache[key];
+  }
 }
 
 export class UnknownProperty {}

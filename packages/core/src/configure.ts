@@ -15,7 +15,7 @@ import {
   getBaseSelfAndSubMetas,
   getMetadata,
 } from "src/EntityMetadata.ts";
-import { getProperties } from "src/getProperties.ts";
+import { getProperties, resetProperties } from "src/getProperties.ts";
 import { maybeResolveReferenceToId, setTaggedIdDelimiter, tagFromId } from "src/keys.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { reverseReactiveHint } from "src/reactivity/reactiveHints.ts";
@@ -200,10 +200,12 @@ function fireAfterMetadatas(metas: EntityMetadata[]): void {
   }
 }
 
+/** Clears the state from the last boot, so a project that hot-reloads its entities can boot again. */
 export function resetConstructorMap(): void {
   tagToConstructorMap.clear();
   tagToMetaMap.clear();
   nextRootTypeIndex = 0;
+  resetProperties();
   setTaggedIdDelimiter(":");
 }
 
@@ -466,7 +468,7 @@ function reverseIndexReactivity(metas: EntityMetadata[]): void {
     for (const field of reactiveRelations) {
       const ap = (getProperties(meta) as any)[field.fieldName] as
         | ReactiveFieldImpl<any, any, any>
-        | AsyncReactiveFieldImpl<any, any, any, any>
+        | AsyncReactiveFieldImpl<any, any, any>
         | ReactiveReferenceImpl<any, any, any, any>
         | ReactiveManyToManyImpl<any, any, any>
         | undefined;

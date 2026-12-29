@@ -25,7 +25,13 @@ import {
   m2oNotPeekable,
   peekUncreatedM2o,
 } from "src/loading/loadHints.ts";
-import { type NormalizeHint, type SuffixSeperator, normalizeHint, suffixRe } from "src/normalizeHints.ts";
+import {
+  type NormalizeHint,
+  type SuffixSeperator,
+  deepNormalizeHint,
+  normalizeHint,
+  suffixRe,
+} from "src/normalizeHints.ts";
 import { type AsyncMethod, AsyncMethodImpl, type LoadedMethod } from "src/relations/hasAsyncMethod.ts";
 import { ReactiveAsyncMethodImpl } from "src/relations/hasReactiveAsyncMethod.ts";
 import {
@@ -700,6 +706,20 @@ export function convertToLoadHint<T extends Entity>(
     }
   }
   return loadHint as any;
+}
+
+/**
+ * Merges the `loadHint` and `reactiveHint` of an async derived field or reference.
+ *
+ * Joist reruns `fn` when a field in either hint changes, but only loads the data in `loadHint`.
+ */
+export function mergeReactiveHints<T extends Entity>(
+  loadHint: ReactiveHint<T>,
+  reactiveHint: ReactiveHint<T>,
+): ReactiveHint<T> {
+  const hint = deepNormalizeHint(loadHint);
+  mergeNormalizedHints(hint, deepNormalizeHint(reactiveHint));
+  return hint as ReactiveHint<T>;
 }
 
 /** Connects `fields` on `entity` to the rule, reaction, or field at `path`; `kind` says when Joist reacts. */

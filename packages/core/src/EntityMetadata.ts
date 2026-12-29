@@ -145,18 +145,12 @@ export interface EntityMetadata<T extends Entity = any> {
   nonDeferredFkOrder?: number;
 }
 
-export type Field = (
-  | PrimaryKeyField
-  | PrimitiveField
-  | EnumField
-  | OneToManyField
-  | LargeOneToManyField
-  | ManyToOneField
-  | ManyToManyField
-  | ManyToManyEnumField
-  | OneToOneField
-  | PolymorphicField
-) & {
+/**
+ * Properties that any kind of `Field` can have.
+ *
+ * Codegen sets `assertUnchanged`, and `configureMetadata` sets the rest on `meta.allFields` at boot.
+ */
+type BaseField = {
   /**
    * The index in `fieldReadIndexes`. Relations can reuse it instead of looking up the name.
    * `configureMetadata` sets it only on stored fields in `allFields`. The originals in `fields` lack it.
@@ -168,14 +162,35 @@ export type Field = (
   downstreamCacheTargetIds?: readonly number[];
   /** Type-level trigger list: cache target ids to reset when this relation is force-reloaded or imported (includes the other side). */
   relationCacheTargetIds?: readonly number[];
+  /**
+   * The target id in `CacheManager` for this field's cache.
+   *
+   * `CacheTargets.install` sets it for `o2m`, `m2m`, and `m2mEnum` collections, and for reactive fields and
+   * references. It stays `undefined` for fields without a cache to invalidate, i.e. `Author.firstName`.
+   *
+   * Subtypes share their base type's id. An `o2m` uses `ANY_WRITE_TARGET_ID` when Joist can't track its `orderBy`.
+   */
+  cacheTargetId?: number;
   /** When true, application reads mark this entity for read locking at flush. */
   assertUnchanged?: boolean;
 };
 
+export type Field =
+  | PrimaryKeyField
+  | PrimitiveField
+  | EnumField
+  | OneToManyField
+  | LargeOneToManyField
+  | ManyToOneField
+  | ManyToManyField
+  | ManyToManyEnumField
+  | OneToOneField
+  | PolymorphicField;
+
 // Only the fields that have defined `serde` keys; should be a mapped type of Field
 export type SerdeField = PrimaryKeyField | PrimitiveField | EnumField | ManyToOneField | PolymorphicField;
 
-export type PrimaryKeyField = {
+export type PrimaryKeyField = BaseField & {
   kind: "primaryKey";
   fieldName: string;
   fieldIdName: undefined;
@@ -184,7 +199,7 @@ export type PrimaryKeyField = {
   immutable: true;
 };
 
-export type PrimitiveField = {
+export type PrimitiveField = BaseField & {
   kind: "primitive";
   fieldName: string;
   fieldIdName: undefined;
@@ -201,7 +216,7 @@ export type PrimitiveField = {
   lazy?: boolean;
 };
 
-export type EnumField = {
+export type EnumField = BaseField & {
   kind: "enum";
   fieldName: string;
   fieldIdName: undefined;
@@ -215,7 +230,7 @@ export type EnumField = {
   default?: "schema" | "config";
 };
 
-export type OneToManyField = {
+export type OneToManyField = BaseField & {
   kind: "o2m";
   fieldName: string;
   fieldIdName: string;
@@ -231,7 +246,7 @@ export type OneToManyField = {
   softDeletes?: "include" | "exclude";
 };
 
-export type LargeOneToManyField = {
+export type LargeOneToManyField = BaseField & {
   kind: "lo2m";
   fieldName: string;
   fieldIdName: string;
@@ -244,7 +259,7 @@ export type LargeOneToManyField = {
   immutable: false;
 };
 
-export type ManyToOneField = {
+export type ManyToOneField = BaseField & {
   kind: "m2o";
   fieldName: string;
   fieldIdName: string;
@@ -257,7 +272,7 @@ export type ManyToOneField = {
   default?: "schema" | "config";
 };
 
-export type ManyToManyField = {
+export type ManyToManyField = BaseField & {
   kind: "m2m";
   fieldName: string;
   fieldIdName: string;
@@ -282,7 +297,7 @@ export type ManyToManyField = {
  * To the user this looks like an array of enum codes (`Color[]`), but unlike an enum-array column it
  * is lazy (needs a load hint) because it lives in its own join table.
  */
-export type ManyToManyEnumField = {
+export type ManyToManyEnumField = BaseField & {
   kind: "m2mEnum";
   fieldName: string;
   fieldIdName: undefined;
@@ -312,7 +327,7 @@ export interface ReactablesByPhase {
   readonly reactiveQueries: readonly Reactable[];
 }
 
-export type OneToOneField = {
+export type OneToOneField = BaseField & {
   kind: "o2o";
   fieldName: string;
   fieldIdName: string;
@@ -325,7 +340,7 @@ export type OneToOneField = {
   immutable: false;
 };
 
-export type PolymorphicField = {
+export type PolymorphicField = BaseField & {
   kind: "poly";
   fieldName: string; // eg `parent`
   fieldIdName: string; // `parentId`

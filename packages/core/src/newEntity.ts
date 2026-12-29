@@ -89,12 +89,22 @@ function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
  * But at runtime we actually want this to be a `LazyRelation` that can be rewritten
  * into a getter, and only invoked when the relation is actually accessed.
  *
- * The callback also receives the `field` for `fieldName` from `allFields`. Callers narrow `F` to
- * their own field kind, i.e. `hasOne` declares `field: ManyToOneField`. We do not check `F`, and
- * custom relations like `hasOneThrough` are not in `allFields`, so they receive `undefined`.
+ * The callback also receives the `field` for `fieldName` from `allFields` and the `LazyRelation`
+ * itself. Callers narrow `F` to their own field kind, i.e. `hasOne` declares `field: ManyToOneField`.
+ * We do not check `F`. Relations and properties that aren't in `allFields`, i.e. `hasOneThrough` or
+ * `hasProperty`, receive `undefined` for `field`.
+ *
+ * Joist runs each `has...` call once per entity type, and again for each subtype that inherits the field
+ * (see `getProperties`). `fn` can therefore build one opts object and share it across that type's instances.
+ * Sharing saves memory because each relation stores one pointer instead of its own copy of every setting.
+ *
+ * Keep entity and EntityManager state out of that opts object, because every instance shares it. I.e. choose the
+ * plugin subclass on each call. `getProperties` makes the first call with a fake instance that has no
+ * EntityManager, so that call always picks the class without plugin checks. If `fn` stored that first choice,
+ * later reads would skip the plugins' permission checks.
  */
 export function lazyField<T extends Entity, R, F = Field | undefined>(
-  fn: (entity: T, fieldName: string, field: F) => R,
+  fn: (entity: T, fieldName: string, field: F, lazy: LazyRelation<T>) => R,
 ): R {
   return new LazyRelation(fn) as R;
 }
@@ -120,10 +130,19 @@ export function resolveOtherMeta(entity: Entity, fieldName: string): EntityMetad
 
 /** Wraps `has...` relation constructors in an easily-identifiable container. */
 export class LazyRelation<T extends Entity> {
-  #fn: (entity: T, fieldName: string, field: any) => any;
-  /** This cache target's id in `CacheManager`; set by `CacheTargets` at boot and copied onto each created relation. */
+  #fn: (entity: T, fieldName: string, field: any, lazy: LazyRelation<T>) => any;
+  /**
+   * This target's id in `CacheManager`, set by `CacheTargets.install` at boot.
+   *
+   * Only reactive properties and methods read this id, because `allFields` has no `Field` for them. Reactive fields
+   * and collections read `Field.cacheTargetId` instead. The id stays `undefined` for relations and properties
+   * without their own target id, i.e. `hasOneThrough` or `hasProperty`.
+   *
+   * Reactive properties and methods keep this `LazyRelation` in their opts instead of copying the id.
+   * `getProperties` builds those opts objects before `install` sets the id, so a copy would be `undefined`.
+   */
   cacheTargetId?: number;
-  constructor(fn: (entity: T, fieldName: string, field: any) => any) {
+  constructor(fn: (entity: T, fieldName: string, field: any, lazy: LazyRelation<T>) => any) {
     this.#fn = fn;
   }
 
@@ -133,8 +152,6 @@ export class LazyRelation<T extends Entity> {
    * `field` is the entry for `fieldName` in `allFields`; see `lazyField`.
    */
   create(entity: T, fieldName: string, field: Field | undefined) {
-    const relation = this.#fn(entity, fieldName, field);
-    if (this.cacheTargetId !== undefined) relation.cacheTargetId = this.cacheTargetId;
-    return relation;
+    return this.#fn(entity, fieldName, field, this);
   }
 }

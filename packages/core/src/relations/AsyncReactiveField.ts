@@ -1,17 +1,36 @@
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
-import { getMetadata } from "src/EntityMetadata.ts";
-import { checkBeforeGetField, getField, isFieldSet, setField } from "src/fields.ts";
-import { type ReactiveField, deepNormalizeHint } from "src/index.ts";
+import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
+import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
+import { type ReactiveField } from "src/index.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
-import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
+import {
+  type Reacted,
+  type ReactiveHint,
+  convertToLoadHint,
+  mergeReactiveHints,
+} from "src/reactivity/reactiveHints.ts";
 import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { mergeNormalizedHints } from "src/utils.ts";
 
 import { hasReactiveReadHook } from "./relationVisibility.ts";
+
+/**
+ * The opts for one async reactive field on one entity type, i.e. `LargePublisher.numberOfBookReviews`.
+ *
+ * That type's entities share one opts object; see `lazyField`.
+ */
+interface AsyncReactiveFieldOpts<T extends Entity, H1 extends ReactiveHint<T>, V> {
+  readonly field: PrimitiveField;
+  /** Names the data to load into memory before calling `fn`. */
+  readonly loadHint: H1;
+  /** Includes both hints; see `mergeReactiveHints`. */
+  readonly reactiveHint: ReactiveHint<T>;
+  readonly fn: (entity: Reacted<T, H1>) => Promise<V>;
+  readonly evaluation: EvaluationSlot;
+}
 
 /**
  * An `AsyncReactiveField` is a value that is derived from a SQL query, similar to
@@ -30,48 +49,40 @@ export function hasAsyncReactiveField<
   const H2 extends ReactiveHint<T>,
   V,
 >(loadHint: H1, reactiveHint: H2, fn: (entity: Reacted<T, H1>) => Promise<V>): ReactiveField<T, V> {
-  let evaluation: EvaluationSlot | undefined;
-  return lazyField((entity: T, fieldName) => {
-    evaluation ??= new EvaluationSlot(`${getMetadata(entity).type}.${fieldName}`);
+  let opts: AsyncReactiveFieldOpts<T, H1, V> | undefined;
+  return lazyField((entity: T, fieldName, field: PrimitiveField) => {
+    opts ??= {
+      field,
+      loadHint,
+      reactiveHint: mergeReactiveHints(loadHint, reactiveHint),
+      fn,
+      evaluation: new EvaluationSlot(`${getMetadata(entity).type}.${fieldName}`),
+    };
     const Relation = hasReactiveReadHook(entity) ? PluginAsyncReactiveField : AsyncReactiveFieldImpl;
-    return new Relation(entity, fieldName as keyof T & string, loadHint, reactiveHint, fn, evaluation);
+    return new Relation(entity, opts);
   });
 }
 
-export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>, H2 extends ReactiveHint<T>, V>
+export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>, V>
   extends AbstractPropertyImpl<T>
   implements ReactiveField<T, V>, Recalcable
 {
-  readonly #loadHint: H1;
-  readonly #reactiveHint: H2;
+  readonly #opts: AsyncReactiveFieldOpts<T, H1, V>;
   #loadPromise: any;
   #useFactoryValue = false;
 
-  constructor(
-    entity: T,
-    public fieldName: keyof T & string,
-    loadHint: H1,
-    reactiveHint: H2,
-    private fn: (entity: Reacted<T, H1>) => Promise<V>,
-    private readonly evaluation: EvaluationSlot,
-  ) {
+  constructor(entity: T, opts: AsyncReactiveFieldOpts<T, H1, V>) {
     super(entity);
-    this.#loadHint = loadHint;
-    this.#reactiveHint = reactiveHint;
+    this.#opts = opts;
   }
 
-  /**
-   * Our combined load + reactive-only hint, so that we react to changes within both.
-   *
-   * The `loadHint` half is populated into memory (and passed to `fn`); the `reactiveHint`
-   * half only triggers recalculation, so its data stays in the database.
-   */
-  get reactiveHint(): ReactiveHint<any> {
-    // We do this in a getter (instead of the constructor) b/c it might be a little expensive,
-    // and I'm pretty sure this is only called on boot, when hooking up the reactivity.
-    const hint = deepNormalizeHint(this.#loadHint);
-    mergeNormalizedHints(hint, deepNormalizeHint(this.#reactiveHint));
-    return hint;
+  get fieldName(): keyof T & string {
+    return this.#opts.field.fieldName as keyof T & string;
+  }
+
+  /** Returns the merged hint; see `mergeReactiveHints`. */
+  get reactiveHint(): ReactiveHint<T> {
+    return this.#opts.reactiveHint;
   }
 
   /**
@@ -98,14 +109,15 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
       .then(() => {
         // Even if the factory used a `with...`, we'll still go through the RFQ logic, but just ignore the new value
         if (this.#useFactoryValue) return this.fieldValue;
+        const { fn, evaluation } = this.#opts;
         const metrics = getEmInternalApi(this.entity.em).metrics;
-        if (!metrics) return this.fn(this.entity as Reacted<T, H1>);
+        if (!metrics) return fn(this.entity as Reacted<T, H1>);
 
-        const totals = metrics.start(this.evaluation);
+        const totals = metrics.start(evaluation);
         const started = performance.now();
         let value: Promise<V>;
         try {
-          value = this.fn(this.entity as Reacted<T, H1>);
+          value = fn(this.entity as Reacted<T, H1>);
         } catch (error) {
           metrics.finish(totals, started);
           throw error;
@@ -118,7 +130,7 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
         return newValue;
       })
       .catch((e) => {
-        // If we blow up calling `this.fn` i.e. due to a NoIdError, we want to make
+        // If we blow up calling `fn` i.e. due to a NoIdError, we want to make
         // sure that the next `.load` call tries again.
         this.#loadPromise = undefined;
         throw e;
@@ -138,7 +150,7 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   }
 
   get fieldValue(): V {
-    return getField(this.entity, this.fieldName);
+    return getFieldByMetadata(this.entity, this.#opts.field);
   }
 
   get isSet() {
@@ -153,7 +165,10 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   get loadHint(): any {
     // Only convert the loadHint, so we don't pull the reactiveHint-referenced data into memory
     const meta = getMetadata(this.entity);
-    return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.#loadHint));
+    return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(
+      meta,
+      this.#opts.loadHint,
+    ));
   }
 
   setFactoryValue(newValue: any): void {
@@ -164,12 +179,11 @@ export class AsyncReactiveFieldImpl<T extends Entity, H1 extends ReactiveHint<T>
   declare [PropertyT]: T;
 }
 
-class PluginAsyncReactiveField<
-  T extends Entity,
-  H1 extends ReactiveHint<T>,
-  H2 extends ReactiveHint<T>,
-  V,
-> extends AsyncReactiveFieldImpl<T, H1, H2, V> {
+class PluginAsyncReactiveField<T extends Entity, H1 extends ReactiveHint<T>, V> extends AsyncReactiveFieldImpl<
+  T,
+  H1,
+  V
+> {
   override get isLoaded(): boolean {
     return runInTrustedContext(() => super.isLoaded);
   }

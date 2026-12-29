@@ -1,4 +1,5 @@
 import { enumCollectionBatchLoader } from "src/batchloaders/enumCollectionBatchLoader.ts";
+import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { type EnumMetadata } from "src/EnumMetadata.ts";
 import {
   type Entity,
@@ -16,7 +17,7 @@ import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { fail, remove } from "src/utils.ts";
+import { remove } from "src/utils.ts";
 
 /** A nominal brand so `EnumCollection` is not structurally confused with a regular `Collection`. */
 declare const enumCollectionTag: unique symbol;
@@ -70,7 +71,6 @@ export class EnumCollectionImpl<T extends Entity, E>
   extends AbstractRelationImpl<T, E[]>
   implements EnumCollection<T, E>, LoadedEnumCollection<T, E>, ManyToManyLike
 {
-  cacheTargetId?: number;
   readonly #field: ManyToManyEnumField;
   #loaded: boolean;
   #get: E[] | undefined;
@@ -171,7 +171,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   /** Clears the cached codes array when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): void {
-    const targetId = this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
+    const targetId = requireCacheTargetId(this.#field, this.fieldName);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
     if (this.#cacheVersion !== version) {
       this.#get = undefined;

@@ -1,4 +1,5 @@
 import type { CacheManager } from "src/CacheManager.ts";
+import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
 import { type PrimitiveField, getMetadata } from "src/EntityMetadata.ts";
@@ -10,7 +11,6 @@ import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivi
 import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { fail } from "src/utils.ts";
 
 import { hasReactiveReadHook } from "./relationVisibility.ts";
 
@@ -66,6 +66,19 @@ export interface ReactiveField<T extends Entity, V> {
 }
 
 /**
+ * The opts for one reactive field on one entity type, i.e. `Author.numberOfBooks`.
+ *
+ * That type's entities share one opts object; see `lazyField`.
+ */
+interface ReactiveFieldOpts<T extends Entity, H extends ReactiveHint<T>, V> {
+  readonly field: PrimitiveField;
+  readonly reactiveHint: H;
+  readonly fn: (entity: Reacted<T, H>) => V;
+  readonly evaluation: EvaluationSlot;
+  readonly onInvalidate: ((entity: T) => void) | undefined;
+}
+
+/**
  * Creates a calculated derived value from a load hint + lambda.
  *
  * The property can be accessed by default as a promise, with `someProperty.load()`.
@@ -78,12 +91,19 @@ export function hasReactiveField<T extends Entity, const H extends ReactiveHint<
   fn: (entity: Reacted<T, H>) => V,
   opts?: { onInvalidate?: (entity: T) => void },
 ): ReactiveField<T, V> {
-  // Lazy field definitions are built per concrete type; all its instances share this named slot.
-  let evaluation: EvaluationSlot | undefined;
+  // Each subtype gets its own `fieldOpts`, so its metrics use its own name,
+  // i.e. `SmallPublisher.titlesOfFavoriteBooks`.
+  let fieldOpts: ReactiveFieldOpts<T, H, V> | undefined;
   return lazyField((entity: T, fieldName, field: PrimitiveField) => {
-    evaluation ??= new EvaluationSlot(`${getMetadata(entity).type}.${fieldName}`);
+    fieldOpts ??= {
+      field,
+      reactiveHint: hint,
+      fn,
+      evaluation: new EvaluationSlot(`${getMetadata(entity).type}.${fieldName}`),
+      onInvalidate: opts?.onInvalidate,
+    };
     const Relation = hasReactiveReadHook(entity) ? PluginReactiveField : ReactiveFieldImpl;
-    return new Relation(entity, field, hint, fn, evaluation, opts?.onInvalidate);
+    return new Relation(entity, fieldOpts);
   });
 }
 
@@ -91,9 +111,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   extends AbstractPropertyImpl<T>
   implements ReactiveField<T, V>, Recalcable
 {
-  cacheTargetId?: number;
-  readonly #field: PrimitiveField;
-  readonly #reactiveHint: H;
+  readonly #opts: ReactiveFieldOpts<T, H, V>;
   #loadPromise: any;
   // Stores `true` when `loadHint` has fresh values, `cacheManager.epoch` when not, or `undefined` before checking.
   #hintLoaded: true | number | undefined;
@@ -107,17 +125,9 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   // (-1 before the first sync).
   #cacheVersion = -1;
 
-  constructor(
-    entity: T,
-    field: PrimitiveField,
-    reactiveHint: H,
-    private fn: (entity: Reacted<T, H>) => V,
-    private readonly evaluation: EvaluationSlot,
-    private onInvalidate?: (entity: T) => void,
-  ) {
+  constructor(entity: T, opts: ReactiveFieldOpts<T, H, V>) {
     super(entity);
-    this.#field = field;
-    this.#reactiveHint = reactiveHint;
+    this.#opts = opts;
   }
 
   /**
@@ -220,7 +230,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
     //
     // We can't trust a new entity's value, even if it's set, because `em.create` sets each field's default.
     // I.e. `config.setDefault("isFunny", false)` sets `isFunny` to `false` before anything has calculated it.
-    const shouldRecalc = this.entity.isNewEntity || !this.isSet || cacheManager.isPendingRecalc(this._targetId);
+    const shouldRecalc = this.entity.isNewEntity || !this.isSet || cacheManager.isPendingRecalc(this.cacheTargetId);
     if (shouldRecalc && this.isHintLoaded()) {
       return this.calculate();
     } else if (this.isSet) {
@@ -230,7 +240,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
         this.#cacheState = "stored";
         // Record a stale read so `onAnyLoad()` resets this cache (and downstream caches) once missing data loads;
         // see `CacheManager.recordStaleRead`.
-        cacheManager.recordStaleRead(this._targetId, this.#field);
+        cacheManager.recordStaleRead(this.cacheTargetId, this.#opts.field);
       }
       return this.fieldValue;
     } else {
@@ -239,15 +249,19 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   }
 
   get fieldName(): keyof T & string {
-    return this.#field.fieldName as keyof T & string;
+    return this.#opts.field.fieldName as keyof T & string;
   }
 
   get reactiveHint(): H {
-    return this.#reactiveHint;
+    return this.#opts.reactiveHint;
+  }
+
+  get cacheTargetId(): number {
+    return requireCacheTargetId(this.#opts.field, this.fieldName);
   }
 
   get fieldValue(): V {
-    return getFieldByMetadata(this.entity, this.#field);
+    return getFieldByMetadata(this.entity, this.#opts.field);
   }
 
   get isSet() {
@@ -265,7 +279,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   get isLoadedForRecalc(): boolean {
     if (
       this._isUncalculatedNewEntity ||
-      getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this._targetId)
+      getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this.cacheTargetId)
     ) {
       return this.isHintLoaded();
     }
@@ -301,12 +315,12 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
 
   /** Invokes `fn` against our loaded subgraph, and stores the latest value in the entity. */
   protected calculate(): V {
+    const { fn, evaluation } = this.#opts;
     this.#cacheState = false;
-    const { fn } = this;
     const { cacheManager, isValidating, metrics } = getEmInternalApi(this.entity.em);
     let newValue: V;
     if (metrics) {
-      const totals = metrics.start(this.evaluation);
+      const totals = metrics.start(evaluation);
       const started = performance.now();
       try {
         newValue = fn(this.entity as Reacted<T, H>);
@@ -324,20 +338,16 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
       setField(this.entity, this.fieldName, newValue);
       // Sync `#cacheVersion` after `setField` because an upstream reactive field recalculated inside `fn`
       // (or a self-referential write) can bump our version while computing this fresh value.
-      this.#cacheVersion = cacheManager.versionOf(this._targetId);
+      this.#cacheVersion = cacheManager.versionOf(this.cacheTargetId);
       this.#cacheState = "calculated";
     }
     return newValue;
   }
 
-  private get _targetId(): number {
-    return this.cacheTargetId ?? fail(`Missing cache target id for ${this.fieldName}`);
-  }
-
   /** Clears `#hintLoaded` and `#cacheState`, and calls `onInvalidate` lazily, when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(force = false): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(this._targetId);
+    const version = cacheManager.versionOf(this.cacheTargetId);
     if (force || this.#cacheVersion !== version) {
       const wasCached = this.#cacheVersion !== -1;
       // Clearing `#hintLoaded` forces the next check to re-walk `loadHint`.
@@ -348,7 +358,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
       // Update `#cacheVersion` before calling `onInvalidate` so a re-entrant read inside the callback
       // cannot trigger `onInvalidate` again in infinite recursion.
       this.#cacheVersion = version;
-      if (wasCached) this.onInvalidate?.(this.entity);
+      if (wasCached) this.#opts.onInvalidate?.(this.entity);
     }
     return cacheManager;
   }

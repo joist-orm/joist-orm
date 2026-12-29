@@ -96,15 +96,18 @@ export function checkBeforeGetField(entity: Entity, field: string): void {
   runFieldReadHooks(entity, instanceData, field, index, plugins);
 }
 
-/** Reads stored state for ORM bookkeeping without authorizing or warming a public read. */
+/** Reads stored state for ORM bookkeeping without authorizing, warming a public read, or mutating `__values`. */
 export function getStoredField<T = unknown>(entity: Entity, fieldName: string): T {
   const instanceData = getInstanceData(entity);
   const { data, metadata, rowData, rowIndex } = instanceData;
-  if (!(fieldName in data) && !instanceData.isNewEntity) {
-    const serde = metadata.allFields[fieldName]?.serde ?? fail(`Missing serde for ${fieldName}`);
-    data[fieldName] = serde.fromRow(rowData, rowIndex);
-  }
-  return data[fieldName] as T;
+  if (fieldName in data) return data[fieldName] as T;
+  if (instanceData.isNewEntity) return undefined as T;
+  // Read straight from `rowData` instead of caching in `data` (`__values`). Callers like
+  // `isSoftDeleted` and O2M `orderBy` only run when building a cached collection snapshot, and
+  // `deleted_at` is usually null (zero allocation), so re-decoding on cache misses is cheaper than
+  // adding a key to every scanned entity's `__values` object.
+  const serde = metadata.allFields[fieldName]?.serde ?? fail(`Missing serde for ${fieldName}`);
+  return serde.fromRow(rowData, rowIndex) as T;
 }
 
 /** Checks stored deletion state without authorizing or warming a public timestamp read. */

@@ -234,4 +234,21 @@ describe("EntityManager.softDeletes", () => {
     expect(await em.findIds(Author, { firstName: "a1" })).toEqual([]);
     expect(await em.findIds(Author, { firstName: "a1" }, { softDeletes: "include" })).toEqual(["a:1"]);
   });
+
+  it("updates o2m.get when a caller sets or clears deletedAt in memory", async () => {
+    // Given an author with one active book and one soft-deleted book
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1, deleted_at: jan1 });
+    const em = newEntityManager();
+    const a1 = await em.load(Author, "a:1", "books");
+    const [b1, b2] = a1.books.getWithDeleted;
+    // Then author.books.get returns only the active book initially
+    expect(a1.books.get).toMatchEntity([b1]);
+    // When we clear deletedAt on the soft-deleted book and set it on the active book
+    b2.deletedAt = undefined;
+    b1.deletedAt = jan1;
+    // Then author.books.get returns only the newly active book
+    expect(a1.books.get).toMatchEntity([b2]);
+  });
 });

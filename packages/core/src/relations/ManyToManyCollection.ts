@@ -71,6 +71,9 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   extends AbstractRelationImpl<T, U[]>
   implements Collection<T, U>
 {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+
   readonly #field: ManyToManyField;
   // Stores the `IS_LOADED` and `HAS_BEEN_SET` bits defined above.
   #flags: number;
@@ -128,6 +131,18 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return opts.withDeleted ? this.getWithDeleted : this.get;
   }
 
+  get isLoaded(): boolean {
+    return (this.#flags & IS_LOADED) !== 0;
+  }
+
+  get get(): U[] {
+    return this._doGet(false);
+  }
+
+  get getWithDeleted(): U[] {
+    return this._doGet(true);
+  }
+
   async find(id: IdOf<U>): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
     const otherId = toDbId(this.otherMeta, id);
@@ -167,6 +182,36 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
       });
   }
 
+  set(values: readonly U[]): void {
+    ensureNotDeleted(this.entity);
+    if (this.isLoaded) {
+      this.#flags |= HAS_BEEN_SET;
+      const loaded = new Set(this.#loaded!);
+      const valuesSet = new Set(values);
+      // Call `_removeMember` and `_addMember` directly because `PluginManyToManyCollection.set` already
+      // ran visibility hooks for this `set` call, so calling `this.remove` or `this.add` would run them
+      // again for each member.
+      for (const other of loaded) {
+        if (!valuesSet.has(other)) {
+          this._removeMember(other, false);
+        }
+      }
+      for (const other of values) {
+        if (!loaded.has(other)) {
+          this._addMember(other, false);
+        }
+      }
+    } else {
+      // Switch to pending-set and clear prior unloaded edits; see `preload()` for how pending join rows
+      // from prior adds are reconciled on load.
+      this.#loaded = new Set(values);
+      this.#flags = HAS_BEEN_SET;
+      this._clearEdits();
+      getEmInternalApi(this.entity.em).pendingLoads.add(this);
+    }
+    this.resetCache();
+  }
+
   add(other: U, percolated = false): void {
     ensureNotDeleted(this.entity);
     this._addMember(other, percolated);
@@ -179,18 +224,23 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     this.resetCache();
   }
 
-  get isLoaded(): boolean {
-    return (this.#flags & IS_LOADED) !== 0;
+  removeAll(): void {
+    ensureNotDeleted(this.entity);
+    if (!this.isLoaded) {
+      throw new Error("removeAll was called when not loaded");
+    }
+    this.set([]);
   }
 
-  /** Clears the cached `#get` and `#extra.getWithDeleted` views without unloading the collection. */
-  protected resetCache(): void {
-    this.#get = undefined;
-    if (this.#extra?.getWithDeleted !== undefined) {
-      this.#extra.getWithDeleted = undefined;
-      this._maybeClearExtra();
-    }
+  get hasBeenSet(): boolean {
+    return (this.#flags & HAS_BEEN_SET) !== 0;
   }
+
+  toString(): string {
+    return `OneToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
+  }
+
+  // impl details
 
   get isPreloaded(): boolean {
     return isPreloaded(this);
@@ -240,87 +290,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     this.resetCache();
   }
 
-  get get(): U[] {
-    return this._doGet(false);
-  }
-
-  get getWithDeleted(): U[] {
-    return this._doGet(true);
-  }
-
-  /** Returns the cached frozen view, rebuilding it via `_buildView` after any version bump or mutation. */
-  private _doGet(withDeleted: boolean): U[] {
-    ensureNotDeleted(this.entity, "pending");
-    if (this.#loaded === undefined) {
-      throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
-    }
-    this._maybeResetCache();
-    const cached = withDeleted ? this.#extra?.getWithDeleted : this.#get;
-    if (cached !== undefined) return cached;
-
-    const view = this._buildView(this.#loaded, withDeleted);
-    if (withDeleted) this._getExtra().getWithDeleted = view;
-    else this.#get = view;
-    return view;
-  }
-
-  /** Clears both cached views when `CacheManager` advances past `#cacheVersion`. */
-  private _maybeResetCache(): void {
-    const targetId = requireCacheTargetId(this.#field, this.fieldName);
-    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
-    if (this.#cacheVersion !== version) {
-      this.resetCache();
-      this.#cacheVersion = version;
-    }
-  }
-
-  /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted`. */
-  private _buildView(src: readonly U[] | Set<U>, withDeleted: boolean): U[] {
-    // Relations configured with `softDeletes: "include"` keep soft-deleted members in `.get` and `.load`.
-    const list = selectCollectionView(src, withDeleted, this.#field.softDeletes === "include");
-    return (Object.isFrozen(list) ? list : Object.freeze(list)) as U[];
-  }
-
-  set(values: readonly U[]): void {
-    ensureNotDeleted(this.entity);
-    if (this.isLoaded) {
-      this.#flags |= HAS_BEEN_SET;
-      const loaded = new Set(this.#loaded!);
-      const valuesSet = new Set(values);
-      // Call `_removeMember` and `_addMember` directly because `PluginManyToManyCollection.set` already
-      // ran visibility hooks for this `set` call, so calling `this.remove` or `this.add` would run them
-      // again for each member.
-      for (const other of loaded) {
-        if (!valuesSet.has(other)) {
-          this._removeMember(other, false);
-        }
-      }
-      for (const other of values) {
-        if (!loaded.has(other)) {
-          this._addMember(other, false);
-        }
-      }
-    } else {
-      // Switch to pending-set and clear prior unloaded edits; see `preload()` for how pending join rows
-      // from prior adds are reconciled on load.
-      this.#loaded = new Set(values);
-      this.#flags = HAS_BEEN_SET;
-      this._clearEdits();
-      getEmInternalApi(this.entity.em).pendingLoads.add(this);
-    }
-    this.resetCache();
-  }
-
-  removeAll(): void {
-    ensureNotDeleted(this.entity);
-    if (!this.isLoaded) {
-      throw new Error("removeAll was called when not loaded");
-    }
-    this.set([]);
-  }
-
-  // impl details
-
   setFromOpts(others: U[]): void {
     this.#flags = IS_LOADED;
     this.#loaded = EMPTY_FROZEN;
@@ -353,18 +322,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     this.resetCache();
   }
 
-  get meta(): EntityMetadata {
-    return getMetadataForField(getMetadata(this.entity), this.fieldName);
-  }
-
-  get otherMeta(): EntityMetadata {
-    return this.#field.otherMetadata();
-  }
-
-  get joinTableName(): string {
-    return this.#field.joinTableName;
-  }
-
   get field(): ManyToManyField {
     return this.#field;
   }
@@ -375,6 +332,18 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   get otherFieldName(): string & keyof U {
     return this.#field.otherFieldName as string & keyof U;
+  }
+
+  get meta(): EntityMetadata {
+    return getMetadataForField(getMetadata(this.entity), this.fieldName);
+  }
+
+  get otherMeta(): EntityMetadata {
+    return this.#field.otherMetadata();
+  }
+
+  get joinTableName(): string {
+    return this.#field.joinTableName;
   }
 
   get columnName(): string {
@@ -389,16 +358,104 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     return this.#field.hasJoinTableId;
   }
 
-  private get _isCascadeDelete(): boolean {
-    return isCascadeDelete(this, this.fieldName);
+  /** Clears the cached `#get` and `#extra.getWithDeleted` views without unloading the collection. */
+  protected resetCache(): void {
+    this.#get = undefined;
+    if (this.#extra?.getWithDeleted !== undefined) {
+      this.#extra.getWithDeleted = undefined;
+      this._maybeClearExtra();
+    }
   }
 
-  get hasBeenSet(): boolean {
-    return (this.#flags & HAS_BEEN_SET) !== 0;
+  /** Returns the cached frozen view, rebuilding it via `_buildView` after any version bump or mutation. */
+  private _doGet(withDeleted: boolean): U[] {
+    ensureNotDeleted(this.entity, "pending");
+    if (this.#loaded === undefined) {
+      throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
+    }
+    this._maybeResetCache();
+    const cached = withDeleted ? this.#extra?.getWithDeleted : this.#get;
+    if (cached !== undefined) return cached;
+
+    const view = this._buildView(this.#loaded, withDeleted);
+    if (withDeleted) this._getExtra().getWithDeleted = view;
+    else this.#get = view;
+    return view;
   }
 
-  toString(): string {
-    return `OneToManyCollection(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
+  /** Returns a frozen view of `src`, hiding deleted members when `!withDeleted`. */
+  private _buildView(src: readonly U[] | Set<U>, withDeleted: boolean): U[] {
+    // Relations configured with `softDeletes: "include"` keep soft-deleted members in `.get` and `.load`.
+    const list = selectCollectionView(src, withDeleted, this.#field.softDeletes === "include");
+    return (Object.isFrozen(list) ? list : Object.freeze(list)) as U[];
+  }
+
+  /** Clears both cached views when `CacheManager` advances past `#cacheVersion`. */
+  private _maybeResetCache(): void {
+    const targetId = requireCacheTargetId(this.#field, this.fieldName);
+    const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(targetId);
+    if (this.#cacheVersion !== version) {
+      this.resetCache();
+      this.#cacheVersion = version;
+    }
+  }
+
+  /** Merges database rows into this collection's state for initial loads, unloaded sets, and `forceReload`. */
+  private _applyLoad(dbEntities: readonly U[]): void {
+    if (this._isUnloadedSet) {
+      this._applyLoadToUnloadedSet(dbEntities);
+      return;
+    }
+
+    const added = this.#extra?.added;
+    const removed = this.#extra?.removed;
+    if (added || removed) {
+      const loaded = [...dbEntities];
+      if (added) {
+        for (const e of added) {
+          if (!loaded.includes(e)) {
+            loaded.unshift(e);
+            this._registerJoinRowAdd(e);
+          }
+        }
+      }
+      if (removed) {
+        for (const e of removed) {
+          remove(loaded, e);
+          this._registerJoinRowRemove(e);
+        }
+      }
+      // Copy `loaded` via spread to trim growth slack before `_buildView` freezes it; see `preload`.
+      this.#flags |= IS_LOADED;
+      this.#loaded = loaded.length === 0 ? EMPTY_FROZEN : [...loaded];
+      this._clearEdits();
+    } else {
+      this.#flags |= IS_LOADED;
+      this.#loaded = dbEntities;
+    }
+  }
+
+  /** Diffs an unloaded `set()`'s desired members against `dbEntities` and queues join-row changes. */
+  private _applyLoadToUnloadedSet(dbEntities: readonly U[]): void {
+    // Keep matching entities from `dbEntities` in database order, then append new ones in pending order.
+    const loaded = new Set(dbEntities);
+    const pending = this.#loaded as Set<U>;
+    for (const other of dbEntities) {
+      if (!pending.has(other)) {
+        loaded.delete(other);
+        this._registerJoinRowRemove(other);
+        this._percolateRemove(other);
+      }
+    }
+    for (const other of pending) {
+      if (!loaded.has(other)) {
+        loaded.add(other);
+        this._registerJoinRowAdd(other);
+        this._percolateAdd(other);
+      }
+    }
+    this.#flags = IS_LOADED | HAS_BEEN_SET;
+    this.#loaded = loaded.size === 0 ? EMPTY_FROZEN : [...loaded];
   }
 
   /** Returns whether `set()` populated this collection and it has not yet loaded from the database. */
@@ -498,64 +555,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     }
   }
 
-  /** Merges database rows into this collection's state for initial loads, unloaded sets, and `forceReload`. */
-  private _applyLoad(dbEntities: readonly U[]): void {
-    if (this._isUnloadedSet) {
-      this._applyLoadToUnloadedSet(dbEntities);
-      return;
-    }
-
-    const added = this.#extra?.added;
-    const removed = this.#extra?.removed;
-    if (added || removed) {
-      const loaded = [...dbEntities];
-      if (added) {
-        for (const e of added) {
-          if (!loaded.includes(e)) {
-            loaded.unshift(e);
-            this._registerJoinRowAdd(e);
-          }
-        }
-      }
-      if (removed) {
-        for (const e of removed) {
-          remove(loaded, e);
-          this._registerJoinRowRemove(e);
-        }
-      }
-      // Copy `loaded` via spread to trim growth slack before `_buildView` freezes it; see `preload`.
-      this.#flags |= IS_LOADED;
-      this.#loaded = loaded.length === 0 ? EMPTY_FROZEN : [...loaded];
-      this._clearEdits();
-    } else {
-      this.#flags |= IS_LOADED;
-      this.#loaded = dbEntities;
-    }
-  }
-
-  /** Diffs an unloaded `set()`'s desired members against `dbEntities` and queues join-row changes. */
-  private _applyLoadToUnloadedSet(dbEntities: readonly U[]): void {
-    // Keep matching entities from `dbEntities` in database order, then append new ones in pending order.
-    const loaded = new Set(dbEntities);
-    const pending = this.#loaded as Set<U>;
-    for (const other of dbEntities) {
-      if (!pending.has(other)) {
-        loaded.delete(other);
-        this._registerJoinRowRemove(other);
-        this._percolateRemove(other);
-      }
-    }
-    for (const other of pending) {
-      if (!loaded.has(other)) {
-        loaded.add(other);
-        this._registerJoinRowAdd(other);
-        this._percolateAdd(other);
-      }
-    }
-    this.#flags = IS_LOADED | HAS_BEEN_SET;
-    this.#loaded = loaded.size === 0 ? EMPTY_FROZEN : [...loaded];
-  }
-
   private _percolateAdd(other: U): void {
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
   }
@@ -572,8 +571,9 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     getEmInternalApi(this.entity.em).joinRows(this).addRemove(this, this.entity, other);
   }
 
-  declare [RelationT]: T;
-  declare [RelationU]: U;
+  private get _isCascadeDelete(): boolean {
+    return isCascadeDelete(this, this.fieldName);
+  }
 }
 
 /** Intercepts public access while inverse percolation continues to use complete membership. */
@@ -586,13 +586,6 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
 
   override get getWithDeleted(): U[] {
     return this.#visible.read(super.getWithDeleted, true);
-  }
-
-  protected override resetCache(): void {
-    super.resetCache();
-    // `_buildView` can return the same frozen backing array for `getWithDeleted` after a soft delete,
-    // so reset `#visible` to force `VisibleMembersCache` to re-run `canViewEntity`.
-    this.#visible.reset();
   }
 
   override async find(id: IdOf<U>): Promise<U | undefined> {
@@ -616,6 +609,13 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
   override remove(other: U, percolated = false): void {
     if (!percolated) checkVisibleMutation(this.entity, this.fieldName, other);
     super.remove(other, percolated);
+  }
+
+  protected override resetCache(): void {
+    super.resetCache();
+    // `_buildView` can return the same frozen backing array for `getWithDeleted` after a soft delete,
+    // so reset `#visible` to force `VisibleMembersCache` to re-run `canViewEntity`.
+    this.#visible.reset();
   }
 
   /** Projects public results without changing stored membership. */

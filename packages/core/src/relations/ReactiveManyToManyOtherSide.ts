@@ -45,7 +45,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
   declare [RelationT]: T;
   declare [RelationU]: U;
 
-  #field: ManyToManyField;
+  readonly #field: ManyToManyField;
   // Loading state
   #isLoaded: boolean = false;
   #loadPromise: Promise<void> | undefined;
@@ -88,9 +88,11 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     return false;
   }
 
-  public toString(): string {
+  toString(): string {
     return `ReactiveManyToManyOtherSide(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
   }
+
+  // Internal API
 
   get isPreloaded(): boolean {
     // Only the controlling side derives membership; this inverse just reads its materialized rows.
@@ -107,7 +109,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 
   import(other: ReactiveManyToManyOtherSideImpl<T, U>, mapEntity: (entity: Entity) => Entity): void {
     if (!other.#isLoaded) return;
-    // Copy the complete membership, including authors the current caller can't see.
+    // Import the join rows directly because the caller's visibility rules can hide members from `.get`.
     getEmInternalApi(this.entity.em).joinRows(this).importRows(this, other, mapEntity);
     this.#isLoaded = true;
   }

@@ -84,6 +84,10 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   extends AbstractRelationImpl<T, U>
   implements ManyToOneReference<T, U, N>
 {
+  declare [RelationT]: T;
+  declare [RelationU]: U;
+  declare [ReferenceN]: N;
+
   readonly #field: ManyToOneField;
   #value: U | undefined | typeof unloaded;
 
@@ -113,14 +117,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return this._filterDeleted(this._loadedValue(), opts?.withDeleted ?? false);
   }
 
-  set(other: U | N): void {
-    this._setImpl(other);
-  }
-
-  get isSet(): boolean {
-    return this._current(false) !== undefined;
-  }
-
   get isLoaded(): boolean {
     // We read the foreign key through `_current(true)` so Joist still runs field read hooks
     // and keeps a deleted new target intact in `#value`.
@@ -128,59 +124,16 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return this.#value !== unloaded;
   }
 
-  /** Resolves an empty foreign key to `undefined` and keeps a missing target unloaded. */
-  private _resolve(current: U | DbId | undefined): U | undefined | typeof unloaded {
-    if (current === undefined) return undefined;
-    // Another query may add the target to the identity map before the next read.
-    return this._lookup(current) ?? unloaded;
-  }
-
-  /** Returns the target if it is already in memory, or `undefined` otherwise. */
-  private _lookup(current: U | DbId | undefined): U | undefined {
-    if (current === undefined) return undefined;
-    return isEntity(current) ? current : getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, current);
-  }
-
-  get isPreloaded(): boolean {
-    return !!this.maybeFindEntity();
-  }
-
-  preload(): void {
-    this.#value = this.maybeFindEntity();
-  }
-
-  /** RunPlugin clears the old target before copying the foreign key from another EntityManager. */
-  unload(): void {
-    this.#value = unloaded;
-  }
-
-  /** Copies the loaded state using the destination EntityManager's instance of the target. */
-  import(source: ManyToOneReferenceImpl<T, U, N>, findEntity: (e: U) => U): void {
-    // Check `source.isLoaded` before reading `source.#value`.
-    // `source.#value` starts as `unloaded` until `source.isLoaded` resolves it from the identity map.
-    const value = source.isLoaded ? source.#value : unloaded;
-    this.#value = value === unloaded || value === undefined ? value : findEntity(value);
-  }
-
-  /** Returns the target if it can be resolved in memory, or throws if the caller needs to load it. */
-  private _loadedValue(): U | N {
-    if (!this.isLoaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
-    return this.#value as U | N;
-  }
-
-  /** Reads the reference synchronously with the caller's deletion policy. */
-  private _doGet(withDeleted: boolean): U | N {
-    // Callers often read `.get` in tight loops. A boolean avoids allocating an options object on each read.
-    ensureNotDeleted(this.entity, "pending");
-    return this._filterDeleted(this._loadedValue(), withDeleted);
+  get get(): U | N {
+    return this._doGet(false);
   }
 
   get getWithDeleted(): U | N {
     return this._doGet(true);
   }
 
-  get get(): U | N {
-    return this._doGet(false);
+  get isSet(): boolean {
+    return this._current(false) !== undefined;
   }
 
   /** Returns the id of the current value. */
@@ -212,22 +165,17 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return this.idMaybe ?? failIfNewEntity(this.entity, this.fieldName, this._current(false));
   }
 
+  get idMaybe(): IdOf<U> | N | undefined {
+    ensureNotDeleted(this.entity, "pending");
+    return dbIdToIdOf(this.otherMeta, maybeResolveToDbId(this._current(false))) as IdOf<U> | N | undefined;
+  }
+
   get idUntagged(): string {
     return this._idUntaggedMaybe || failNoId(this.entity, this.fieldName, this._current(false));
   }
 
   get idUntaggedIfSet(): string | undefined {
     return this._idUntaggedMaybe || failIfNewEntity(this.entity, this.fieldName, this._current(false));
-  }
-
-  get idMaybe(): IdOf<U> | N | undefined {
-    ensureNotDeleted(this.entity, "pending");
-    return dbIdToIdOf(this.otherMeta, maybeResolveToDbId(this._current(false))) as IdOf<U> | N | undefined;
-  }
-
-  /** Returns the target's `DbId`, or `undefined` if the reference is unset or points to a new entity. */
-  get idDbMaybe(): DbId | undefined {
-    return maybeResolveToDbId(this._current(false));
   }
 
   /** Returns the tagged id of the current value, or undefined if unset or a new entity. */
@@ -238,55 +186,70 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     return dbId === undefined ? undefined : keyToTaggedId(this.otherMeta, dbId);
   }
 
-  get fieldName(): string {
-    return this.#field.fieldName;
+  set(other: U | N): void {
+    this._setImpl(other);
   }
 
-  get otherFieldName(): keyof U & string {
-    return this.#field.otherFieldName as keyof U & string;
+  /**
+   * Returns whether a caller assigned this reference on a new entity, including an explicit
+   * `undefined`, so defaults skip it. Always returns `true` on persisted entities.
+   */
+  get hasBeenSet(): boolean {
+    const instanceData = getInstanceData(this.entity);
+    // `readField` leaves unset keys out of `data` on new entities, so membership tells us if a caller set it.
+    return !instanceData.isNewEntity || this.fieldName in instanceData.data;
   }
 
-  private get _idUntaggedMaybe(): string | undefined {
-    ensureNotDeleted(this.entity, "pending");
-    const dbId = maybeResolveToDbId(this._current(false));
-    return dbId === undefined ? undefined : String(dbId);
+  public toString(): string {
+    return `ManyToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName}, id: ${this.idMaybe})`;
   }
 
-  private _setImpl(_other: U | IdOf<U> | N): void {
-    ensureNotDeleted(this.entity, "pending");
+  get isPreloaded(): boolean {
+    return !!this.maybeFindEntity();
+  }
 
-    const otherIsEntity = isEntity(_other);
-    const other = otherIsEntity ? _other : toDbId(this.otherMeta, _other);
-    if (otherIsEntity && _other.em !== this.entity.em) {
-      fail(`Cannot set ${this.entity}.${this.fieldName} to an entity from another EntityManager`);
-    }
-    this._setResolved(other, otherIsEntity);
+  preload(): void {
+    this.#value = this.maybeFindEntity();
+  }
+
+  /** RunPlugin clears the old target before copying the foreign key from another EntityManager. */
+  unload(): void {
+    this.#value = unloaded;
+  }
+
+  /** Copies the loaded state using the destination EntityManager's instance of the target. */
+  import(source: ManyToOneReferenceImpl<T, U, N>, findEntity: (e: U) => U): void {
+    // Check `source.isLoaded` before reading `source.#value`.
+    // `source.#value` starts as `unloaded` until `source.isLoaded` resolves it from the identity map.
+    const value = source.isLoaded ? source.#value : unloaded;
+    this.#value = value === unloaded || value === undefined ? value : findEntity(value);
+  }
+
+  current(opts?: { withDeleted?: boolean }): U | DbId | N {
+    return this._current(opts?.withDeleted ?? false);
+  }
+
+  /** Returns the target's `DbId`, or `undefined` if the reference is unset or points to a new entity. */
+  get idDbMaybe(): DbId | undefined {
+    return maybeResolveToDbId(this._current(false));
+  }
+
+  /**
+   * Looks for an entity in `EntityManager`, b/c we may have it in memory even if
+   * our reference is not specifically loaded.
+   */
+  maybeFindEntity(): U | undefined {
+    return this._lookup(this._current(false));
+  }
+
+  setFromOpts(other: U | IdOf<U> | N): void {
+    this._setImpl(other);
   }
 
   /** Assigns an unloaded `DbId` directly (i.e. in `em.clone`) without parsing it as a public ID. */
   setFromDbId(dbId: DbId): void {
     ensureNotDeleted(this.entity, "pending");
     this._setResolved(dbId, false);
-  }
-
-  private _setResolved(other: U | DbId | undefined, otherIsEntity: boolean): void {
-    const current = this._current(false);
-    // Store the target's `DbId` in `data`, or the entity itself if it is new and has no ID yet.
-    const changed = setField(this.entity, this.fieldName, otherIsEntity ? (getDbId(other as U) ?? other) : other);
-    if (!changed) return;
-
-    const previousId = maybeResolveToDbId(current);
-    const previous = this._lookup(current);
-    // An entity or undefined resolves immediately. For an ID, `_resolve` checks the identity map.
-    this.#value = this._resolve(other);
-    this._percolateRemove(previousId, previous);
-    this._percolateAdd();
-  }
-
-  // private impl
-
-  setFromOpts(other: U | IdOf<U> | N): void {
-    this._setImpl(other);
   }
 
   maybeCascadeDelete(): void {
@@ -318,26 +281,102 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     this.#value = undefined;
   }
 
-  // Called on `book.author.set(...)` with our previous value, to percolate a `author.books.remove`. */
-  private _percolateRemove(prevId: DbId | undefined, prevEntity: U | undefined) {
-    if (prevEntity) {
-      const prevRelation = this._getOtherRelation(prevEntity);
-      if (prevRelation instanceof OneToManyCollection) {
-        prevRelation.removeIfLoaded(this.entity);
-      } else if (prevRelation instanceof OneToManyLargeCollection) {
-        prevRelation.remove(this.entity);
-      } else {
-        prevRelation.set(undefined as any, { percolating: true });
-      }
-    } else if (prevId !== undefined) {
-      // prevEntity is not loaded in memory, but cache it in case our other side is later loaded
-      getEmInternalApi(this.entity.em).pendingPercolate.remove(
-        this.otherMeta,
-        prevId,
-        this.otherFieldName,
-        this.entity,
-      );
+  get fieldName(): string {
+    return this.#field.fieldName;
+  }
+
+  get otherFieldName(): keyof U & string {
+    return this.#field.otherFieldName as keyof U & string;
+  }
+
+  get otherMeta(): EntityMetadata<U> {
+    return this.#field.otherMetadata();
+  }
+
+  // private impl
+  // We use `private _...` instead of `#` for helper methods to keep instances small; see `AbstractPropertyImpl`.
+
+  /** Reads the reference synchronously with the caller's deletion policy. */
+  private _doGet(withDeleted: boolean): U | N {
+    // Callers often read `.get` in tight loops. A boolean avoids allocating an options object on each read.
+    ensureNotDeleted(this.entity, "pending");
+    return this._filterDeleted(this._loadedValue(), withDeleted);
+  }
+
+  /** Returns the target if it can be resolved in memory, or throws if the caller needs to load it. */
+  private _loadedValue(): U | N {
+    if (!this.isLoaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this.#value as U | N;
+  }
+
+  /**
+   * Hides a target that is pending a hard delete unless `withDeleted` is true.
+   *
+   * Soft-deleted targets stay visible because callers of `book.author.get` do not expect a
+   * soft-deleted author to turn a non-nullable reference into `undefined`.
+   */
+  private _filterDeleted(entity: U | N, withDeleted: boolean): U | N {
+    if (!withDeleted && entity !== undefined && isDeleted(entity)) {
+      return undefined as N;
     }
+    return entity;
+  }
+
+  /**
+   * Returns the raw foreign key value (a `DbId`, a new target entity, or `undefined`).
+   * Hides a new target that is pending a hard delete unless `withDeleted` is true.
+   */
+  private _current(withDeleted: boolean): U | DbId | N {
+    // We keep a new target `U` in `data[fieldName]` until `em.flush` assigns its database ID.
+    const current = getFieldByMetadata(this.entity, this.#field);
+    if (current !== undefined && isEntity(current)) {
+      return this._filterDeleted(current as U, withDeleted);
+    }
+    return current;
+  }
+
+  private get _idUntaggedMaybe(): string | undefined {
+    ensureNotDeleted(this.entity, "pending");
+    const dbId = maybeResolveToDbId(this._current(false));
+    return dbId === undefined ? undefined : String(dbId);
+  }
+
+  /** Resolves an empty foreign key to `undefined` and keeps a missing target unloaded. */
+  private _resolve(current: U | DbId | undefined): U | undefined | typeof unloaded {
+    if (current === undefined) return undefined;
+    // Another query may add the target to the identity map before the next read.
+    return this._lookup(current) ?? unloaded;
+  }
+
+  /** Returns the target if it is already in memory, or `undefined` otherwise. */
+  private _lookup(current: U | DbId | undefined): U | undefined {
+    if (current === undefined) return undefined;
+    return isEntity(current) ? current : getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, current);
+  }
+
+  private _setImpl(_other: U | IdOf<U> | N): void {
+    ensureNotDeleted(this.entity, "pending");
+
+    const otherIsEntity = isEntity(_other);
+    const other = otherIsEntity ? _other : toDbId(this.otherMeta, _other);
+    if (otherIsEntity && _other.em !== this.entity.em) {
+      fail(`Cannot set ${this.entity}.${this.fieldName} to an entity from another EntityManager`);
+    }
+    this._setResolved(other, otherIsEntity);
+  }
+
+  private _setResolved(other: U | DbId | undefined, otherIsEntity: boolean): void {
+    const current = this._current(false);
+    // Store the target's `DbId` in `data`, or the entity itself if it is new and has no ID yet.
+    const changed = setField(this.entity, this.fieldName, otherIsEntity ? (getDbId(other as U) ?? other) : other);
+    if (!changed) return;
+
+    const previousId = maybeResolveToDbId(current);
+    const previous = this._lookup(current);
+    // An entity or undefined resolves immediately. For an ID, `_resolve` checks the identity map.
+    this.#value = this._resolve(other);
+    this._percolateRemove(previousId, previous);
+    this._percolateAdd();
   }
 
   private _percolateAdd() {
@@ -365,54 +404,26 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     }
   }
 
-  // We use `private _...` instead of `#` for helper methods to keep instances small; see `AbstractPropertyImpl`.
-
-  /**
-   * Returns the raw foreign key value (a `DbId`, a new target entity, or `undefined`).
-   * Hides a new target that is pending a hard delete unless `withDeleted` is true.
-   */
-  private _current(withDeleted: boolean): U | DbId | N {
-    // We keep a new target `U` in `data[fieldName]` until `em.flush` assigns its database ID.
-    const current = getFieldByMetadata(this.entity, this.#field);
-    if (current !== undefined && isEntity(current)) {
-      return this._filterDeleted(current as U, withDeleted);
+  // Called on `book.author.set(...)` with our previous value, to percolate a `author.books.remove`. */
+  private _percolateRemove(prevId: DbId | undefined, prevEntity: U | undefined) {
+    if (prevEntity) {
+      const prevRelation = this._getOtherRelation(prevEntity);
+      if (prevRelation instanceof OneToManyCollection) {
+        prevRelation.removeIfLoaded(this.entity);
+      } else if (prevRelation instanceof OneToManyLargeCollection) {
+        prevRelation.remove(this.entity);
+      } else {
+        prevRelation.set(undefined as any, { percolating: true });
+      }
+    } else if (prevId !== undefined) {
+      // prevEntity is not loaded in memory, but cache it in case our other side is later loaded
+      getEmInternalApi(this.entity.em).pendingPercolate.remove(
+        this.otherMeta,
+        prevId,
+        this.otherFieldName,
+        this.entity,
+      );
     }
-    return current;
-  }
-
-  current(opts?: { withDeleted?: boolean }): U | DbId | N {
-    return this._current(opts?.withDeleted ?? false);
-  }
-
-  get otherMeta(): EntityMetadata<U> {
-    return this.#field.otherMetadata();
-  }
-
-  /**
-   * Returns whether a caller assigned this reference on a new entity, including an explicit
-   * `undefined`, so defaults skip it. Always returns `true` on persisted entities.
-   */
-  get hasBeenSet(): boolean {
-    const instanceData = getInstanceData(this.entity);
-    // `readField` leaves unset keys out of `data` on new entities, so membership tells us if a caller set it.
-    return !instanceData.isNewEntity || this.fieldName in instanceData.data;
-  }
-
-  public toString(): string {
-    return `ManyToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName}, id: ${this.idMaybe})`;
-  }
-
-  /**
-   * Hides a target that is pending a hard delete unless `withDeleted` is true.
-   *
-   * Soft-deleted targets stay visible because callers of `book.author.get` do not expect a
-   * soft-deleted author to turn a non-nullable reference into `undefined`.
-   */
-  private _filterDeleted(entity: U | N, withDeleted: boolean): U | N {
-    if (!withDeleted && entity !== undefined && isDeleted(entity)) {
-      return undefined as N;
-    }
-    return entity;
   }
 
   /** Returns the other relation that points back at us, i.e. we're `book.author_id` and this is `Author.books`. */
@@ -425,18 +436,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   private get _isCascadeDelete(): boolean {
     return isCascadeDelete(this, this.fieldName);
   }
-
-  /**
-   * Looks for an entity in `EntityManager`, b/c we may have it in memory even if
-   * our reference is not specifically loaded.
-   */
-  maybeFindEntity(): U | undefined {
-    return this._lookup(this._current(false));
-  }
-
-  declare [RelationT]: T;
-  declare [RelationU]: U;
-  declare [ReferenceN]: N;
 }
 
 /**
@@ -479,16 +478,16 @@ class PluginManyToOneReference<
   U extends Entity,
   N extends never | undefined,
 > extends ManyToOneReferenceImpl<T, U, N> {
+  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<U | N> {
+    return this._check(await super.load(opts));
+  }
+
   override get get(): U | N {
     return this._check(super.get);
   }
 
   override get getWithDeleted(): U | N {
     return this._check(super.getWithDeleted);
-  }
-
-  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<U | N> {
-    return this._check(await super.load(opts));
   }
 
   /** Checks the target rather than a derived id, so new entities are checked as well. */

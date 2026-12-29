@@ -3261,9 +3261,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           // the same entity that's already set in data and early exit, so delete ourselves from data first
           delete getInstanceData(newEntity).data[field];
           (newEntity as any)[field].setFromOpts(newValue);
-        } else {
-          const isLoaded = "_isLoaded" in relation ? relation._isLoaded : relation.isLoaded;
-          if (isLoaded) (newEntity as any)[field].import(relation, mapEntity, mapEntities);
+        } else if (relation.isLoaded) {
+          (newEntity as any)[field].import(relation, mapEntity, mapEntities);
         }
       }
     }

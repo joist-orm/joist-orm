@@ -37,6 +37,35 @@ import {
 } from "../entities";
 
 describe("PolymorphicReference", () => {
+  it("keeps a new parent assigned while the original parent loads", async () => {
+    // Given a comment on an author
+    await insertAuthor({ first_name: "Ann" });
+    await insertComment({ text: "Great read", parent_author_id: 1 });
+    const em = newEntityManager();
+    const comment = await em.load(Comment, "comment:1");
+    // And the author's record is still loading
+    const loading = comment.parent.load();
+    // When the reader moves the comment to a book
+    const book = newBook(em);
+    comment.parent.set(book);
+    // Then both the pending load and subsequent reads return the book
+    expect(await loading).toBe(book);
+    expect(await comment.parent.load()).toBe(book);
+  });
+
+  it("keeps a deleted new parent available through getWithDeleted after a reload", async () => {
+    // Given a comment on a new book
+    const em = newEntityManager();
+    const book = newBook(em);
+    const comment = newComment(em, { parent: book });
+    // And the author deletes the book before flushing
+    em.delete(book);
+    // When the reader reloads the comment's parent
+    expect(await comment.parent.load({ forceReload: true })).toBeUndefined();
+    // Then the reader can still request the deleted book
+    expect(comment.parent.getWithDeleted).toBe(book);
+  });
+
   it.each([null, 0, 1])("selects the first truthy component with author ID %p", async (authorId) => {
     // Given an Author whose ID can deliberately be zero to exercise the legacy truthiness check
     await insertAuthor({ id: authorId ?? 1, first_name: "a" });

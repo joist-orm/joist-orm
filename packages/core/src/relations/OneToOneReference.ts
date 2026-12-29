@@ -20,8 +20,8 @@ import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import type { ManyToOneReference } from "src/relations/ManyToOneReference.ts";
 import { isReactiveReference } from "src/relations/ReactiveReference.ts";
-import { type Reference, failIfNewEntity, failNoId } from "src/relations/Reference.ts";
-import type { ReferenceN } from "src/relations/ReferenceSymbols.ts";
+import { type Reference, failIfNewEntity, failNoId, filterDeleted } from "src/relations/Reference.ts";
+import { type ReferenceN, unloaded } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleReference } from "src/relations/relationVisibility.ts";
 
@@ -101,129 +101,98 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   declare [ReferenceN]: never;
   declare [OneToOne]: never;
 
-  #field: OneToOneField;
-  private loaded: U | undefined;
-  private _isLoaded: boolean = false;
+  readonly #field: OneToOneField;
+  #value: U | undefined | typeof unloaded;
   #hasBeenSet = false;
 
   constructor(entity: T, field: OneToOneField) {
     super(entity);
     this.#field = field;
-    if (getInstanceData(entity).isOrWasNew) {
-      this._isLoaded = true;
-    }
+    this.#value = getInstanceData(entity).isOrWasNew ? undefined : unloaded;
   }
 
-  // opts is an internal parameter
-  async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | undefined> {
+  async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this._isLoaded || opts.forceReload) {
-      if (!this.entity.isNewEntity) {
-        if (!this.isPreloaded) {
-          try {
-            await oneToOneBatchLoader(this.entity.em, this).load(this.entity);
-          } catch (err) {
-            throw appendStack(err as Error, new Error());
-          }
+    if ((!this.isLoaded || opts?.forceReload) && !this.entity.isNewEntity) {
+      if (!this.isPreloaded) {
+        try {
+          await oneToOneBatchLoader(this.entity.em, this).load(this.entity);
+        } catch (err) {
+          throw appendStack(err as Error, new Error());
         }
-        this.preload();
       }
-      this._isLoaded = true;
+      this.preload();
     }
-    return this._filterDeleted(this.loaded, opts);
+    return filterDeleted(this._loadedValue(), opts?.withDeleted === true);
   }
 
   get isLoaded(): boolean {
-    return this._isLoaded;
+    return this.#value !== unloaded;
   }
 
   get get(): U | undefined {
-    return this._filterDeleted(this._doGet(), { withDeleted: false });
+    return this._doGet(false);
   }
 
   get getWithDeleted(): U | undefined {
-    return this._filterDeleted(this._doGet(), { withDeleted: true });
+    return this._doGet(true);
   }
 
   get isSet(): boolean {
-    if (this._isLoaded) {
-      return this.loaded !== undefined;
-    }
-    throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this._loadedValue() !== undefined;
   }
 
   get id(): IdOf<U> {
-    return this.idMaybe || failNoId(this.entity, this.fieldName, this.loaded);
+    return this.idMaybe ?? failNoId(this.entity, this.fieldName, this._loadedValue());
   }
 
   get idIfSet(): IdOf<U> | undefined {
-    if (this._isLoaded) {
-      return this.idMaybe || failIfNewEntity(this.entity, this.fieldName, this.loaded);
-    }
-    throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this.idMaybe ?? failIfNewEntity(this.entity, this.fieldName, this._loadedValue());
   }
 
   get idUntagged(): string {
-    return this.idUntaggedMaybe || failNoId(this.entity, this.fieldName, this.loaded);
+    return this.idUntaggedMaybe ?? failNoId(this.entity, this.fieldName, this._loadedValue());
   }
 
   get idUntaggedMaybe(): string | undefined {
     ensureNotDeleted(this.entity, "pending");
-    if (this._isLoaded) {
-      const dbId = this.loaded ? getDbId(this.loaded) : undefined;
-      return dbId === undefined ? undefined : String(dbId);
-    }
-    throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    const value = this._loadedValue();
+    const dbId = value === undefined ? undefined : getDbId(value);
+    return dbId === undefined ? undefined : String(dbId);
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
     ensureNotDeleted(this.entity, "pending");
-    if (this._isLoaded) {
-      return this.loaded?.idTaggedMaybe;
-    }
-    throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this._loadedValue()?.idTaggedMaybe;
   }
 
-  set(other: U, opts: { percolating?: boolean } = {}): void {
+  set(other: U | undefined, opts?: { percolating?: boolean }): void {
     ensureNotDeleted(this.entity, "pending");
     this.#hasBeenSet = true;
-    const wasLoaded = this._isLoaded;
-    if (other === this.loaded) {
-      this._isLoaded = true;
-      if (!wasLoaded) {
-        // Setting an unloaded reference to `undefined` does not mutate a field, so notify `CacheManager` directly.
-        getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-      }
-      return;
+    if (other === this.#value) return;
+    const previous = this.#value;
+    if (previous !== unloaded && previous && !opts?.percolating) this._getOtherRelation(previous).set(undefined);
+    if (previous !== unloaded || other !== undefined) {
+      getEmInternalApi(this.entity.em).fieldLogger.logSet(this.entity, this.fieldName, other);
     }
-    if (this._isLoaded) {
-      if (this.loaded && !opts.percolating) {
-        this._getOtherRelation(this.loaded).set(undefined);
-      }
-    }
-    const { fieldLogger } = getEmInternalApi(this.entity.em);
-    fieldLogger.logSet(this.entity, this.fieldName, other);
-    this.loaded = other;
-    this._isLoaded = true;
-    // This will no-op and mark other dirty if necessary
-    if (other && !opts.percolating) {
-      this._getOtherRelation(other).set(this.entity);
-    }
-    if (!wasLoaded) {
-      // Setting an unloaded reference to its existing target no-ops on the inverse FK, so notify `CacheManager` directly.
+    this.#value = other;
+    if (other && !opts?.percolating) this._getOtherRelation(other).set(this.entity);
+    if (previous === unloaded) {
+      // Clearing an unloaded reference or assigning its existing target can leave the inverse foreign key unchanged.
+      // Notify `CacheManager` anyway so dependent fields recheck whether this reference is loaded.
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
 
-  get hasBeenSet() {
+  get hasBeenSet(): boolean {
     return this.#hasBeenSet;
   }
 
-  public toString(): string {
+  toString(): string {
     return `OneToOneReference(entity: ${this.entity}, fieldName: ${this.fieldName}, otherType: ${this.otherMeta.type}, otherFieldName: ${this.otherFieldName})`;
   }
 
-  // internal impl
+  // Internal API
 
   get isPreloaded(): boolean {
     return isPreloaded(this);
@@ -232,21 +201,20 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   preload(): void {
     const preloaded = getPreloadedForLoad<U>(this);
     // Concurrent loads share one batch, so the first call consumes the entry and later calls get `undefined`.
-    // Skip applying `undefined` so a later call does not overwrite `this.loaded`.
+    // Skip applying `undefined` so a later call does not overwrite `#value`.
     if (preloaded !== undefined) {
-      this.loaded = preloaded[0];
-      this._isLoaded = true;
+      this.#value = preloaded[0];
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }
 
-  import(other: OneToOneReferenceImpl<T, U>, findEntity: (e: U) => U): void {
-    this.loaded = other.loaded ? findEntity(other.loaded) : undefined;
-    this._isLoaded = true;
+  import(source: OneToOneReferenceImpl<T, U>, findEntity: (e: U) => U): void {
+    const value = source.#value;
+    this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 
   get idUntaggedIfSet(): string | undefined {
-    return this.idUntaggedMaybe || failIfNewEntity(this.entity, this.fieldName, this.loaded);
+    return this.idUntaggedMaybe ?? failIfNewEntity(this.entity, this.fieldName, this._loadedValue());
   }
 
   setFromOpts(other: U): void {
@@ -254,8 +222,8 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   }
 
   maybeCascadeDelete(): void {
-    if (this._isCascadeDelete && this.loaded) {
-      this.entity.em.delete(this.loaded);
+    if (this._isCascadeDelete && this.#value !== unloaded && this.#value) {
+      this.entity.em.delete(this.#value);
     }
   }
 
@@ -271,11 +239,9 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
       }
       setField(current, this.otherFieldName, undefined);
     }
-    this.loaded = undefined as any;
-    this._isLoaded = true;
+    this.#value = undefined;
   }
 
-  // These are public to our internal implementation but not exposed in the Collection API
   get fieldName(): keyof T & string {
     return this.#field.fieldName as keyof T & string;
   }
@@ -290,23 +256,19 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
 
   protected get idMaybe(): IdOf<U> | undefined {
     ensureNotDeleted(this.entity, "pending");
-    if (this._isLoaded) {
-      return this.loaded?.idMaybe as IdOf<U> | undefined;
-    }
-    throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this._loadedValue()?.idMaybe as IdOf<U> | undefined;
   }
 
-  private _doGet(): U | undefined {
+  private _doGet(withDeleted: boolean): U | undefined {
     ensureNotDeleted(this.entity, "pending");
-    if (!this._isLoaded) {
-      // This should only be callable in the type system if we've already resolved this to an instance
-      throw new Error("get was called when not loaded");
-    }
-    return this.loaded;
+    if (this.#value === unloaded) throw new Error(`${this.entity}.${this.fieldName}.get was called when not loaded`);
+    return filterDeleted(this.#value, withDeleted);
   }
 
-  private _filterDeleted(entity: U | undefined, opts?: { withDeleted?: boolean }): U | undefined {
-    return opts?.withDeleted === true || entity === undefined || !entity.isDeletedEntity ? entity : undefined;
+  /** Returns the target, or throws if Joist hasn't checked the inverse foreign key yet. */
+  private _loadedValue(): U | undefined {
+    if (this.#value === unloaded) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
+    return this.#value;
   }
 
   /** Returns the other relation that points back at us, i.e. we're `Author.image` and this is `Image.author_id`. */
@@ -321,7 +283,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
 
 /** Applies policy to public reads of inverse references, including loaded ids. */
 class PluginOneToOneReference<T extends Entity, U extends Entity> extends OneToOneReferenceImpl<T, U> {
-  override async load(opts: { withDeleted?: boolean; forceReload?: boolean } = {}): Promise<U | undefined> {
+  override async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<U | undefined> {
     return this._check(await super.load(opts));
   }
 

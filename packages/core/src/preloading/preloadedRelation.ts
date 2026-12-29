@@ -22,7 +22,7 @@ export function isPreloaded(relation: Preloadable): boolean {
  * Returns preloaded data via `takePreloadedRelation`, or `undefined` for new or unpreloaded relations.
  * Invalidates caches that depend on the relation's previous value.
  */
-export function getPreloadedForLoad<U>(relation: Preloadable): U[] | undefined {
+export function getPreloadedForLoad<U>(relation: Preloadable): readonly U[] | undefined {
   const { entity, fieldName } = relation;
   // New entities have no database rows to preload.
   if (entity.isNewEntity) return undefined;

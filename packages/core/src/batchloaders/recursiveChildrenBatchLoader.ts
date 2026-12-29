@@ -14,7 +14,7 @@ import {
   kq,
 } from "src/index.ts";
 import { type RecursiveChildrenCollectionImpl } from "src/relations/RecursiveCollection.ts";
-import { abbreviation, groupBy } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation, groupBy } from "src/utils.ts";
 
 export const recursiveChildrenOperation = "o2m-recursive";
 
@@ -83,7 +83,9 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
     for (const [parentId, children] of entitiesById) {
       if (parentId !== undefined) {
         const parent = api.getEntityByDbId(meta, parentId)!;
-        api.setPreloadedRelation(parent, o2m.fieldName, children);
+        // `groupBy` grows arrays via `.push()`, so spread into an exact-sized `PACKED_ELEMENTS` array
+        // before `OneToManyCollection.#buildView` freezes it in place.
+        api.setPreloadedRelation(parent, o2m.fieldName, [...children]);
         // I thought we could delay calling this, but currently `em.populate` calls `preload()` explicitly
         (parent as any)[o2m.fieldName].preload();
       }
@@ -92,7 +94,7 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
     // Any entity[o2m] still not loaded must be a leaf which didn't have any children; go ahead and mark it as loaded
     for (const entity of [...parents, ...entities]) {
       if (!isLoadedCollection(entity[o2m.fieldName]) && !isLoadedOneToOneReference(entity[o2m.fieldName])) {
-        api.setPreloadedRelation(entity, o2m.fieldName, []);
+        api.setPreloadedRelation(entity, o2m.fieldName, EMPTY_FROZEN);
         entity[o2m.fieldName].preload();
       }
     }

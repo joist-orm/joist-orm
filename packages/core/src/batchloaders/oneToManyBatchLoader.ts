@@ -9,7 +9,7 @@ import {
   type ParsedFindQuery,
   addTablePerClassJoinsAndClassTag,
 } from "src/index.ts";
-import { abbreviation } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
 
 export const oneToManyLoadOperation = "o2m-load";
 
@@ -23,12 +23,8 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
     const { otherMeta: meta } = collection;
 
     const keys = new Array<DbId>(parents.length);
-    // Start each owner with an empty list, so that `a1.books` loads as empty if the query finds no books for `a1`.
-    const childrenByOwnerId = new Map<DbId, U[]>();
     for (let i = 0; i < parents.length; i++) {
-      const dbId = getDbId(parents[i])!;
-      keys[i] = dbId;
-      childrenByOwnerId.set(dbId, []);
+      keys[i] = getDbId(parents[i])!;
     }
 
     const alias = abbreviation(meta.tableName);
@@ -59,18 +55,46 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
     const rowData = await api.executeFindRowData(meta, oneToManyLoadOperation, query, {});
     const children = api.hydrateAndFinalize(meta.cstr, rowData);
 
-    const isPoly = other.kind === "poly";
-    // Use indexes, because `for...of` allocates an object per child until V8 optimizes this function
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      // An already-loaded child's owner may have changed in memory (e.g. `b1.author.set(a2)`),
-      // so skip children whose current owner isn't in this batch.
-      const ownerDbId = getForeignKeyDbId(child, oneMeta, otherFieldName, o2m.otherColumnName, isPoly);
-      if (ownerDbId !== undefined) childrenByOwnerId.get(ownerDbId)?.push(child);
+    // When the batch finds no children, share `EMPTY_FROZEN` with every owner and skip grouping.
+    if (children.length === 0) {
+      for (let i = 0; i < parents.length; i++) {
+        api.setPreloadedRelation(parents[i], fieldName, EMPTY_FROZEN);
+      }
+      return;
     }
 
+    // Group children by owner. Starting each owner with `[child]` allocates an exact capacity-1 array
+    // (avoiding `[]` + `.push()`'s default capacity of 4 in V8) for single-child owners.
+    const isPoly = other.kind === "poly";
+    const childrenByOwnerId = new Map<DbId, U[]>();
+    // Use indexes, because `for...of` allocates an object per child until V8 optimizes this function.
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i] as U;
+      // An already-loaded child's owner may have changed in memory (e.g. `b1.author.set(a2)` or `undefined`),
+      // so skip unset owners here; owners outside this batch are ignored when installing preloaded relations below.
+      const ownerDbId = getForeignKeyDbId(child, oneMeta, otherFieldName, o2m.otherColumnName, isPoly);
+      if (ownerDbId !== undefined) {
+        const list = childrenByOwnerId.get(ownerDbId);
+        if (list !== undefined) {
+          list.push(child);
+        } else {
+          childrenByOwnerId.set(ownerDbId, [child]);
+        }
+      }
+    }
+
+    // V8 over-allocates arrays that grow via `.push()`, and `OneToManyCollection._buildView` freezes them
+    // in place, which retains the extra slots. Spread each multi-child list into an exact-sized array
+    // once per owner so duplicate `parents` share the same trimmed array.
+    for (const [ownerId, list] of childrenByOwnerId) {
+      if (list.length > 1) {
+        childrenByOwnerId.set(ownerId, [...list]);
+      }
+    }
+
+    // Owners with no children share `EMPTY_FROZEN` so `a1.books` marks itself loaded without allocating `[]`.
     for (let i = 0; i < parents.length; i++) {
-      api.setPreloadedRelation(parents[i], fieldName, childrenByOwnerId.get(keys[i])!);
+      api.setPreloadedRelation(parents[i], fieldName, childrenByOwnerId.get(keys[i]) ?? EMPTY_FROZEN);
     }
   });
 }

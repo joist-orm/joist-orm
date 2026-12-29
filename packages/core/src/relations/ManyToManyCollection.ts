@@ -169,13 +169,15 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   preload(): void {
     const preloaded = getPreloadedForLoad<U>(this);
     if (preloaded) {
+      // `LoadedState` mutates its array in place, so allocate a fresh array instead of reusing `EMPTY_FROZEN`.
+      const mutable = preloaded.length === 0 ? [] : (preloaded as U[]);
       // UnloadedAddedRemovedState merges its own edits. A reload or a pending set needs
       // the join rows too, e.g. tags.add(t) followed by tags.set([]) must cancel the insert.
       if (this.isLoaded || this.hasBeenSet) {
         const rows = getEmInternalApi(this.entity.em).joinRows(this);
-        for (const added of rows.addedFor(this, this.entity)) maybeAdd(preloaded, added as U);
+        for (const added of rows.addedFor(this, this.entity)) maybeAdd(mutable, added as U);
       }
-      this.#state = this.#state.applyLoad(preloaded);
+      this.#state = this.#state.applyLoad(mutable);
       getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
   }

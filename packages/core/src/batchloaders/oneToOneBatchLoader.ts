@@ -5,7 +5,7 @@ import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type OneToOneField, getMetadata } from "src/EntityMetadata.ts";
 import { type DbId, type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/index.ts";
 import { type OneToOneReferenceImpl } from "src/relations/OneToOneReference.ts";
-import { abbreviation } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
 
 export const oneToOneLoadOperation = "o2o-load";
 
@@ -58,7 +58,7 @@ export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
 
     for (let i = 0; i < parents.length; i++) {
       const found = childByOwnerId.get(keys[i]);
-      api.setPreloadedRelation(parents[i], reference.fieldName as string, found ? [found] : []);
+      api.setPreloadedRelation(parents[i], reference.fieldName as string, found ? [found] : EMPTY_FROZEN);
     }
   });
 }

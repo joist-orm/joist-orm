@@ -6,6 +6,9 @@ import { isDbIdReference } from "src/relations/Reference.ts";
 
 export type MaybePromise<T> = T | Promise<T>;
 
+/** Shared empty frozen array for read-only views and empty preload results. Never mutate it. */
+export const EMPTY_FROZEN: readonly never[] = Object.freeze([]);
+
 /**
  * Given a `MaybePromise` of T, invoke `callback` against `T` either immediately or via `then`.
  *

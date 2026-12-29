@@ -1094,6 +1094,152 @@ describe("OneToManyCollection", () => {
       // Then get hides the soft-deleted book
       expect(author.books.get).toMatchEntity([b2]);
     });
+
+    it("hides a soft-deleted book on the first read before any mutation", async () => {
+      // Given an author with an active book and a soft-deleted book
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      await insertBook({ title: "b2", author_id: 1, order: 2, deleted_at: jan1 });
+      const em = newEntityManager();
+      // When we load the author's books and read get first
+      const author = await em.load(Author, "a:1", "books");
+      const books = author.books.get;
+      // Then get returns only the active book in a frozen array
+      expect(books).toMatchEntity([{ title: "b1" }]);
+      expect(Object.isFrozen(books)).toBe(true);
+    });
+
+    it("hides a soft-deleted book after reading getWithDeleted first", async () => {
+      // Given an author with an active book and a soft-deleted book
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      await insertBook({ title: "b2", author_id: 1, order: 2, deleted_at: jan1 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      // When we read getWithDeleted before reading get
+      const allBooks = author.books.getWithDeleted;
+      // Then getWithDeleted returns both books in a frozen array
+      expect(allBooks).toMatchEntity([{ title: "b1" }, { title: "b2" }]);
+      expect(Object.isFrozen(allBooks)).toBe(true);
+      // When we then read get
+      const activeBooks = author.books.get;
+      // Then get still hides the soft-deleted book
+      expect(activeBooks).toMatchEntity([{ title: "b1" }]);
+      expect(Object.isFrozen(activeBooks)).toBe(true);
+    });
+
+    it("keeps an earlier get snapshot frozen and unchanged after add, remove, and set", async () => {
+      // Given an author with two loaded books and a third book from another author
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      await insertBook({ title: "b2", author_id: 1, order: 2 });
+      await insertBook({ title: "b3", author_id: 2, order: 3 });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1", "books");
+      const b3 = await em.load(Book, "b:3");
+      // And we already read the author's books
+      const snapshot = a1.books.get;
+      const [b1, b2] = snapshot;
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      // When we add a book to the collection
+      a1.books.add(b3);
+      // Then the earlier snapshot still contains only the original two books
+      expect(snapshot).toMatchEntity([b1, b2]);
+      // When we remove a book from the collection
+      a1.books.remove(b1);
+      // Then the earlier snapshot still contains the original two books
+      expect(snapshot).toMatchEntity([b1, b2]);
+      // When we replace the collection via set
+      a1.books.set([b3]);
+      // Then the earlier snapshot still contains the original two books
+      expect(snapshot).toMatchEntity([b1, b2]);
+    });
+
+    it("keeps an earlier get snapshot unchanged after moving a book from the m2o side", async () => {
+      // Given two authors where the first author owns two loaded books
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      await insertBook({ title: "b2", author_id: 1, order: 2 });
+      const em = newEntityManager();
+      const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"], "books");
+      // And we already read the first author's books
+      const snapshot = a1.books.get;
+      const [b1, b2] = snapshot;
+      // When we reassign b1 to the second author from the m2o side
+      b1.author.set(a2);
+      // Then the first author's earlier snapshot still contains both books
+      expect(snapshot).toMatchEntity([b1, b2]);
+      expect(a1.books.get).toMatchEntity([b2]);
+    });
+
+    it("keeps an earlier get snapshot unchanged after deleting the owner", async () => {
+      // Given an author with a loaded book
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1", "books");
+      // And we already read the author's books
+      const snapshot = a1.books.get;
+      // When we delete the author
+      em.delete(a1);
+      // Then the earlier snapshot still contains the book in a frozen array
+      expect(snapshot).toMatchEntity([{ title: "b1" }]);
+      expect(Object.isFrozen(snapshot)).toBe(true);
+    });
+
+    it("keeps another author's empty books isolated when we add a book to the first author", async () => {
+      // Given two authors with no books
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2" });
+      const em = newEntityManager();
+      const [a1, a2] = await em.loadAll(Author, ["a:1", "a:2"], "books");
+      // And we already read the second author's books
+      const emptyBefore = a2.books.get;
+      // When we add a new book to the first author
+      const b1 = newBook(em, { author: a1 });
+      // Then the second author's books stay empty and unchanged
+      expect(a1.books.get).toMatchEntity([b1]);
+      expect(a2.books.get).toEqual([]);
+      expect(emptyBefore).toEqual([]);
+    });
+
+    it("re-sorts already-ordered books without mutating an earlier snapshot when order changes", async () => {
+      // Given an author whose books already arrive in orderBy order
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 1 });
+      await insertBook({ title: "b2", author_id: 1, order: 2 });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1", "books");
+      // And we already read the author's books
+      const before = a1.books.get;
+      const [b1, b2] = before;
+      // When we move b2 ahead of b1
+      b2.order = 0;
+      // Then get returns the new order without modifying the earlier snapshot
+      expect(a1.books.get).toMatchEntity([b2, b1]);
+      expect(before).toMatchEntity([b1, b2]);
+    });
+
+    it("sorts out-of-order books without mutating an earlier snapshot when order changes", async () => {
+      // Given an author whose books arrive out of orderBy order
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1, order: 2 });
+      await insertBook({ title: "b2", author_id: 1, order: 1 });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1", "books");
+      // And we already read the author's books
+      const first = a1.books.get;
+      const [b2, b1] = first;
+      expect(first).toMatchEntity([b2, b1]);
+      // When we move b1 ahead of b2
+      b1.order = 0;
+      // Then get returns the updated order and keeps the earlier snapshot frozen
+      expect(a1.books.get).toMatchEntity([b1, b2]);
+      expect(first).toMatchEntity([b2, b1]);
+      expect(Object.isFrozen(first)).toBe(true);
+    });
   });
 
   it("updates unloaded o2m collections when an m2o id changes before its owners load", async () => {

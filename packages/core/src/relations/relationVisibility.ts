@@ -43,16 +43,18 @@ export class VisibleMembersCache<U extends Entity> {
   constructor(private readonly relation: { entity: Entity; fieldName: string }) {}
 
   /** Returns the caller-visible subset of `members`, the collection's complete `get` or `getWithDeleted` array. */
-  read(members: readonly U[], withDeleted: boolean | undefined): U[] {
+  read(members: readonly U[], withDeleted?: boolean): U[] {
     if (isInTrustedContext()) return members as U[];
     const { entity } = this.relation;
     const plugins = getEmInternalApi(entity.em).pluginManager;
 
-    // The collection replaces `members` when its contents or order change. Plugins must call
-    // `invalidatePermissions()` when their decisions change independently of that array.
+    // A collection either replaces `members` or calls `reset()` when its watched fields change.
+    // Plugins must call `invalidatePermissions()` when their decisions change independently of those fields.
     // Joist also bumps `visibilityVersion` when adding a visibility plugin, assigning ids, or saving new entities.
     const cached = withDeleted ? this.#getWithDeleted : this.#get;
-    if (cached?.members === members && cached.version === plugins.visibilityVersion) return cached.visible;
+    if (cached?.members === members && cached.version === plugins.visibilityVersion) {
+      return cached.visible;
+    }
 
     // Checking the bit first skips `CustomCollection.fieldName`, which searches the entity's keys.
     if (plugins.fieldReadHooks & hasBeforeGetField) {
@@ -62,15 +64,29 @@ export class VisibleMembersCache<U extends Entity> {
     // no `canViewEntity` hook to apply.
     if (!(plugins.fieldReadHooks & hasCanViewEntity)) return members as U[];
 
-    const snapshot = { members, version: plugins.visibilityVersion, visible: filterMembers(plugins, members) };
+    const snapshot = {
+      members,
+      version: plugins.visibilityVersion,
+      visible: filterMembers(plugins, members),
+    };
     if (withDeleted) this.#getWithDeleted = snapshot;
     else this.#get = snapshot;
     return snapshot.visible;
   }
+
+  /** Drops cached visible subsets so collections that reuse frozen `members` arrays re-run `canViewEntity`. */
+  reset(): void {
+    this.#get = undefined;
+    this.#getWithDeleted = undefined;
+  }
 }
 
-/** Holds one `members` array, its caller-visible subset, and the `visibilityVersion` when `filterMembers` ran. */
-type VisibleSnapshot<U> = { members: readonly U[]; version: number; visible: U[] };
+/** Holds one `members` array, its caller-visible subset, and the visibility version when `filterMembers` ran. */
+type VisibleSnapshot<U> = {
+  members: readonly U[];
+  version: number;
+  visible: U[];
+};
 
 /** Checks field access and target visibility before returning a referenced entity. */
 export function checkVisibleReference<V extends Entity | undefined>(entity: Entity, field: string, value: V): V {

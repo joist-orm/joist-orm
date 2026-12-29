@@ -502,6 +502,60 @@ describe("relationAccess", () => {
       // Then membership is sorted and soft-deleted members are excluded
       expect(books.map((book) => book.id)).toEqual(["b:2", "b:1"]);
     });
+
+    it("re-evaluates canViewEntity on getWithDeleted when we soft-delete a book", async () => {
+      // Given an author with two active books
+      await insertAuthor({ first_name: "author" });
+      await insertBook({ title: "first", author_id: 1, order: 1 });
+      await insertBook({ title: "second", author_id: 1, order: 2 });
+      // And a visibility plugin that hides soft-deleted books
+      const em = newEntityManager();
+      class HideSoftDeletedBooksPlugin extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          return !(entity instanceof Book) || entity.deletedAt === undefined;
+        }
+      }
+      em.addPlugin(new HideSoftDeletedBooksPlugin());
+      const loaded = await em.load(Author, "a:1", "books");
+      // And we already read getWithDeleted while both books were active
+      const [first, second] = loaded.books.getWithDeleted;
+      expect(loaded.books.getWithDeleted).toMatchEntity([first, second]);
+      // When we soft-delete the first book
+      first.deletedAt = new Date();
+      // Then getWithDeleted re-runs canViewEntity and omits the soft-deleted book
+      expect(loaded.books.getWithDeleted).toMatchEntity([second]);
+    });
+
+    it("runs canViewEntity once on load with a hidden book and reuses the cache on get", async () => {
+      // Given an author with one visible book and one hidden book
+      await insertAuthor({ first_name: "author" });
+      await insertBook({ title: "visible", author_id: 1, order: 1 });
+      await insertBook({ title: "secret", author_id: 1, order: 2 });
+      const em = newEntityManager();
+      let checks = 0;
+      class HideSecretBooksPlugin extends Plugin {
+        canViewEntity(entity: Entity): boolean {
+          if (entity instanceof Book) {
+            checks++;
+            return entity.title !== "secret";
+          }
+          return true;
+        }
+      }
+      em.addPlugin(new HideSecretBooksPlugin());
+      const author = await em.load(Author, "a:1");
+      // When we load the author's books
+      const loaded = await author.books.load();
+      // Then load checks each book once and hides the secret book
+      expect(loaded).toMatchEntity([{ title: "visible" }]);
+      expect(checks).toEqual(2);
+      // When we read get immediately afterward
+      if (!isLoadedCollection(author.books)) throw new Error("Expected books to be loaded");
+      const cached = author.books.get;
+      // Then get hits the visibility cache without re-running canViewEntity
+      expect(cached).toBe(loaded);
+      expect(checks).toEqual(2);
+    });
   });
 
   describe("OneToManyLargeCollection", () => {

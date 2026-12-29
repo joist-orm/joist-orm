@@ -25,15 +25,16 @@ export function hasAsyncProperty<T extends Entity, V>(fn: (entity: T) => Promise
 }
 
 export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl<T> implements AsyncProperty<T, V> {
+  declare [PropertyT]: T;
+
+  readonly #fn: (entity: T) => Promise<V>;
   #loadPromise: Promise<V> | undefined;
   #loaded = false;
   #value: V | undefined;
 
-  constructor(
-    entity: T,
-    private fn: (entity: T) => Promise<V>,
-  ) {
+  constructor(entity: T, fn: (entity: T) => Promise<V>) {
     super(entity);
+    this.#fn = fn;
   }
 
   load(opts?: { forceReload?: boolean }): Promise<V> {
@@ -47,12 +48,22 @@ export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl
     if (this.#loaded) {
       return Promise.resolve(this.#value as V);
     }
-    return (this.#loadPromise ??= this.fn(this.entity).then((value) => {
-      this.#value = value;
-      this.#loaded = true;
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-      return value;
-    }));
+    const loadPromise = (this.#loadPromise ??= this.#fn(this.entity)
+      .then((value) => {
+        // Ignore a superseded load so an earlier query can't overwrite `#value` after `forceReload` or `resetAfterFlush`.
+        if (this.#loadPromise === loadPromise) {
+          this.#value = value;
+          this.#loaded = true;
+          getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
+        }
+        return value;
+      })
+      .finally(() => {
+        // Clear `#loadPromise` once it settles so a caller can retry after a failure and we don't retain the promise.
+        // Check identity so a stale load doesn't clear a newer load from `forceReload` or `resetAfterFlush`.
+        if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
+      }));
+    return loadPromise;
   }
 
   get get(): V {
@@ -68,14 +79,14 @@ export class AsyncPropertyImpl<T extends Entity, V> extends AbstractPropertyImpl
     return this.#loaded;
   }
 
+  // Internal API
+
   /** Called after em.flush to invalidate the cached value. */
   resetAfterFlush(): void {
     this.#loadPromise = undefined;
     this.#loaded = false;
     this.#value = undefined;
   }
-
-  declare [PropertyT]: T;
 }
 
 /** Type guard utility for determining if an entity field is an AsyncProperty. */

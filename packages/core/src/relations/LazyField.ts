@@ -43,7 +43,7 @@ export function hasLazyField<T extends Entity, V>(): LazyField<T, V> {
 }
 
 export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> implements LazyField<T, V> {
-  #fieldName: string;
+  readonly #fieldName: string;
   #loaded = false;
   #loadPromise: Promise<void> | undefined;
 
@@ -64,8 +64,15 @@ export class LazyFieldImpl<T extends Entity, V> extends AbstractPropertyImpl<T> 
     const loading = (this.#loadPromise ??= lazyColumnBatchLoader(entity.em, meta, this.#fieldName)
       .load(entity)
       .then(() => {
-        this.#loaded = true;
-        getEmInternalApi(entity.em).cacheManager.onAnyLoad();
+        // Ignore a superseded load so an earlier batch can't flip `#loaded` after `forceReload`.
+        if (this.#loadPromise === loading) {
+          this.#loaded = true;
+          getEmInternalApi(entity.em).cacheManager.onAnyLoad();
+        }
+      })
+      .finally(() => {
+        // Clear `#loadPromise` when it settles unless `forceReload` replaced it (see `AsyncPropertyImpl.load`).
+        if (this.#loadPromise === loading) this.#loadPromise = undefined;
       }));
     // Share hydration, but authorize the returned value in each caller's context.
     return loading.then(() => this._value);

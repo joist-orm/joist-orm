@@ -1,4 +1,4 @@
-import { isLoaded } from "joist-orm";
+import { assertLoaded, isLoaded } from "joist-orm";
 import { Author, Publisher, SmallPublisher, newAuthor, newBook } from "src/entities";
 import { insertAuthor, insertComment, insertPublisher } from "src/entities/inserts";
 import { AfterWritePlugin } from "src/relations/AfterWritePlugin";
@@ -177,5 +177,46 @@ describe("AsyncProperty", () => {
     await em.flush();
     const loaded = await em.populate(p, "numberOfAuthors");
     expect(loaded.numberOfAuthors.get).toBe(2);
+  });
+
+  it("loads the value when a caller retries after a failed load", async () => {
+    // Given a persisted publisher with one author
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    const em = newEntityManager();
+    const p = await em.load(Publisher, "p:1");
+    // And the first count query fails
+    jest.spyOn(em, "findCount").mockRejectedValueOnce(new Error("temporary error"));
+    await expect(p.numberOfAuthors.load()).rejects.toThrow("temporary error");
+    // When the caller retries loading the author count
+    const count = await p.numberOfAuthors.load();
+    // Then Joist runs the query again and caches the result
+    expect(count).toBe(1);
+    assertLoaded(p, "numberOfAuthors");
+    expect(p.numberOfAuthors.get).toBe(1);
+  });
+
+  it("ignores a superseded load when a flush resets the property in flight", async () => {
+    // Given a persisted publisher whose first count query stays pending
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1 });
+    const em = newEntityManager();
+    const p = await em.load(Publisher, "p:1");
+    let resolveStale!: (count: number) => void;
+    jest.spyOn(em, "findCount").mockReturnValueOnce(
+      new Promise<number>((resolve) => {
+        resolveStale = resolve;
+      }),
+    );
+    const staleLoad = p.numberOfAuthors.load();
+    // When a second author is flushed while the first load is still in flight
+    newAuthor(em, { publisher: p });
+    await em.flush();
+    // And the stale first query then resolves with the old count
+    resolveStale(1);
+    expect(await staleLoad).toBe(1);
+    // Then the stale result leaves the property unloaded so the next load fetches the fresh count
+    expect(p.numberOfAuthors.isLoaded).toBe(false);
+    expect(await p.numberOfAuthors.load()).toBe(2);
   });
 });

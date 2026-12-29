@@ -1,4 +1,4 @@
-import { ensureLoaded, isLoaded, withLoaded } from "joist-orm";
+import { Plugin, ensureLoaded, isLoaded, withLoaded } from "joist-orm";
 import { Author, Book, BookReview, Entity, EntityManager, newAuthor, newBook, newBookReview } from "src/entities";
 import {
   del,
@@ -13,6 +13,30 @@ import { newEntityManager, queries, resetQueryCount } from "src/testEm";
 
 describe("ReactiveManyToMany", () => {
   describe("loading behavior", () => {
+    it("returns freshly calculated best reviews during validation without saving them", async () => {
+      // Given an author whose stored best reviews omit a five-star review
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ title: "Draft", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "bestReviews");
+      // And a plugin that requests fresh reviews during validation
+      let reviews: readonly BookReview[] | undefined;
+      class CheckReviews extends Plugin {
+        async afterValidate(): Promise<void> {
+          reviews = await author.bestReviews.load({ forceReload: true });
+        }
+      }
+      em.addPlugin(new CheckReviews());
+      // When Joist validates a change to the author's name
+      author.firstName = "Anne";
+      await em.flush();
+      // Then the plugin sees the five-star review once and the stored membership stays empty
+      expect(reviews).toMatchEntity(["br:1"]);
+      expect(author.transientFields.bestReviewsCalcInvoked).toBe(1);
+      expect(await select("authors_to_best_reviews")).toEqual([]);
+    });
+
     it("can be accessed if implicitly loaded", async () => {
       const em = newEntityManager();
       // Given a new author with a book that has a 5-star review

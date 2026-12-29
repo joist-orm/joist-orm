@@ -14,7 +14,7 @@ import {
   getMetadata,
   getMetadataForField,
 } from "src/index.ts";
-import { isLoadedForRecalc } from "src/loading/loadHints.ts";
+import { type LoadHint, isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
   type MaybeReactedEntity,
@@ -63,7 +63,7 @@ export function hasReactiveManyToMany<T extends Entity, U extends Entity, const 
   });
 }
 
-/** Implements ReactiveManyToMany, initially a copy/paste of ReactiveReference but for m2m. */
+/** Tracks stored join rows separately from the dependencies needed to calculate membership. */
 export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extends ReactiveHint<T>>
   extends AbstractRelationImpl<T, U[]>
   implements ReactiveManyToMany<T, U>, Recalcable
@@ -78,14 +78,14 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   #isJoinTableLoaded: boolean;
   // Stores `true` when join rows are loaded and `loadHint` has fresh values, `cacheManager.loadVersion` when not,
   // or `undefined` before checking.
-  #hintLoaded: true | number | undefined = undefined;
+  #hintLoaded: true | number | undefined;
   // Tracks whether `#loaded` holds cached `"stored"` or `"calculated"` members; see `ReactiveFieldImpl.#cacheState`.
   #cacheState: false | "stored" | "calculated" = false;
   // Stores `CacheManager`'s version for `cacheTargetId` when we last synced `#hintLoaded` and `#cacheState`
   // (-1 before the first sync).
   #cacheVersion = -1;
   #loadStoredPromise: Promise<void> | undefined;
-  #recalcPromise: Promise<void> | undefined;
+  #recalcPromise: Promise<readonly U[]> | undefined;
   // Frozen `.get` and `.getWithDeleted` snapshots. Unlike `#cacheState`, these track `viewCacheTargetId`
   // so `.get` hides or restores a deleted member even when `reactiveHint` doesn't include `deletedAt`.
   // Keeping them separate avoids clearing `#cacheState` and recalculating membership when a caller deletes a member.
@@ -107,7 +107,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    * If nothing might have changed them, we only load our previously-calculated/materialized join rows,
    * instead of loading our full load hint.
    */
-  async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<ReadonlyArray<U>> {
+  async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     const { rm } = getEmInternalApi(this.entity.em);
     // Check this first, b/c an `em.populate` after the mutation might have loaded our join rows,
     // and then `loadStored` would see `isLoaded` and return them
@@ -135,32 +135,32 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return true;
   }
 
-  public toString(): string {
+  toString(): string {
     return `ReactiveManyToMany(entity: ${this.entity}, fieldName: ${this.fieldName}, otherMeta: ${this.otherMeta.type})`;
   }
 
+  // Internal API
+
   /**
-   * Returns our stored members without recalculating them, even if a mutation might have changed them.
-   *
-   * `em.populate` calls this. A new entity has no join rows to load, so we calculate its members instead.
+   * Lets `em.populate` load the stored members without loading the full hint.
+   * A new entity has no join rows to load, so we calculate its members first.
    */
-  async loadStored(opts?: { withDeleted?: boolean }): Promise<ReadonlyArray<U>> {
+  async loadStored(opts?: { withDeleted?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (this.entity.isNewEntity) return this.recalc(opts);
-    if (this.isLoaded) return this._doGet(opts?.withDeleted === true);
-    await (this.#loadStoredPromise ??= this._loadFromJoinTable()
-      .then((loaded) => {
-        this._markLoaded(loaded);
-      })
-      .finally(() => {
-        this.#loadStoredPromise = undefined;
-      }));
+    if (!this.isLoaded) {
+      await (this.#loadStoredPromise ??= this._loadFromJoinTable()
+        .then((loaded) => this._markLoaded(loaded))
+        .finally(() => {
+          this.#loadStoredPromise = undefined;
+        }));
+    }
     return this._doGet(opts?.withDeleted === true);
   }
 
   /** Whether `.get` will return fresh (non-stale) members, so a downstream derived field can recalculate from us. */
   get isLoadedForRecalc(): boolean {
-    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this._targetId)) {
+    if (getEmInternalApi(this.entity.em).cacheManager.isPendingRecalc(this._cacheTargetId)) {
       return this._isHintLoaded();
     }
     return this.#loaded !== undefined || this._isHintLoaded();
@@ -170,13 +170,11 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    * Recalculates and stores the latest members synchronously when join rows and `loadHint` are in memory,
    * or delegates to `recalc()` to populate them asynchronously.
    */
-  recalcSyncOrAsync(): Promise<ReadonlyArray<U>> | undefined {
+  recalcSyncOrAsync(): Promise<readonly U[]> | undefined {
     ensureNotDeleted(this.entity, "pending");
-    if (this._isHintLoaded()) {
-      if (this.#cacheState !== "calculated") this._calculate(true);
-      return undefined;
-    }
-    return this.recalc();
+    if (!this._isHintLoaded()) return this.recalc();
+    if (this.#cacheState !== "calculated") this._calculate();
+    return undefined;
   }
 
   /**
@@ -184,16 +182,15 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    *
    * `em.recalc` calls this with `forceReload`, and `load()` calls it when our members may be stale.
    */
-  async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<ReadonlyArray<U>> {
+  async recalc(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    // If join rows are loaded and `loadHint` already has fresh values, skip `populate`.
-    // Tell `_doGet` to recalculate unless `#cacheState` is `"calculated"`, so it doesn't reuse stored members.
     if (!opts?.forceReload && this._isHintLoaded()) {
-      return this._doGet(opts?.withDeleted === true, this.#cacheState !== "calculated");
+      if (this.#cacheState === "calculated") return this._doGet(opts?.withDeleted === true);
+      return this._readViews(this._calculate(), opts?.withDeleted === true);
     }
     const { em } = this.entity;
     // Separate from `#loadStoredPromise`, so a recalc doesn't reuse an in-flight load of our join rows
-    await (this.#recalcPromise ??= Promise.all([
+    const members = await (this.#recalcPromise ??= Promise.all([
       em.populate(this.entity, { hint: this.loadHint, forceReload: opts?.forceReload }),
       !this.#isJoinTableLoaded || opts?.forceReload ? this._loadFromJoinTable() : undefined,
     ])
@@ -204,14 +201,15 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
         this.#cacheState = false;
         this._resetViews();
         // Recalculate and sync `JoinRows` before `onAnyLoad()` so the inverse collection and stale-read resets see the new members.
-        this._calculate(true);
+        const result = this._calculate();
         cacheManager.onAnyLoad();
+        return result;
       })
       .finally(() => {
         this.#recalcPromise = undefined;
       }));
     // Concurrent callers share the recalculation, but each can request a different `withDeleted` value.
-    return this._doGet(opts?.withDeleted === true);
+    return this._readViews(members, opts?.withDeleted === true);
   }
 
   get isPreloaded(): boolean {
@@ -291,7 +289,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this.#opts.field.otherFieldName;
   }
 
-  // Properties needed for JoinRows/ManyToManyCollection compatibility
+  // `JoinRows` uses the same table and column metadata for ordinary and reactive collections.
   get meta(): EntityMetadata {
     return getMetadataForField(getMetadata(this.entity), this.fieldName);
   }
@@ -320,26 +318,29 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this.#opts.reactiveHint;
   }
 
-  get loadHint(): any {
+  get loadHint(): LoadHint<T> {
     const meta = getMetadata(this.entity);
     return (meta.config.__data.cachedReactiveLoadHints[this.fieldName] ??= convertToLoadHint(meta, this.reactiveHint));
   }
 
-  /**
-   * Returns our cached or recalculated members.
-   *
-   * This takes a `withDeleted` boolean instead of an opts object because V8 doesn't inline
-   * this method, so an opts object would be allocated on every `.get`.
-   */
-  private _doGet(withDeleted: boolean, forceRecalc = false): U[] {
+  /** Returns the cached members or recalculates them when their dependencies have changed and are loaded. */
+  private _doGet(withDeleted: boolean): U[] {
     ensureNotDeleted(this.entity, "pending");
-    this._maybeResetCache();
-    if (!this.#cacheState || forceRecalc) {
-      const unpersisted = this._calculate(forceRecalc);
-      // During validation, `_calculate` leaves `#loaded` and the cached views untouched, so return a fresh view directly.
-      if (unpersisted) return freezeMembersView(unpersisted, withDeleted);
+    const cacheManager = this._maybeResetCache();
+    if (this.#cacheState) return this._readViews(this.#loaded!, withDeleted);
+
+    const shouldRecalc = this.#loaded === undefined || cacheManager.isPendingRecalc(this._cacheTargetId);
+    if (shouldRecalc && this._isHintLoaded()) {
+      return this._readViews(this._calculate(), withDeleted);
     }
-    return this._readViews(this.#loaded ?? [], withDeleted);
+    if (this.#loaded === undefined) {
+      const noun = this.entity.isNewEntity ? "derived" : "loaded";
+      throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
+    }
+
+    this.#cacheState = "stored";
+    cacheManager.recordStaleRead(this._cacheTargetId, this.#opts.field);
+    return this._readViews(this.#loaded, withDeleted);
   }
 
   /** Records loaded join-table members and notifies `CacheManager` so dependent caches can recalculate. */
@@ -364,67 +365,48 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return false;
   }
 
-  /**
-   * Calculate membership when both the hint and previous join rows are loaded.
-   *
-   * Otherwise, keep the stored members until we can calculate the full result.
-   * Returns the unpersisted members during validation instead of mutating `#loaded`.
-   */
-  private _calculate(forceRecalc = false): U[] | undefined {
+  /** Calculates membership from the loaded hint and stores it outside validation. */
+  private _calculate(): readonly U[] {
     const { fn } = this.#opts;
     const { cacheManager, isValidating } = getEmInternalApi(this.entity.em);
-    // Merely having `loadHint` loaded in memory does not trigger a recalculation: only recalculate when
-    // `forceRecalc` is true, when `#loaded` is unset on a new entity, or when a mutation might have changed
-    // our members.
-    const shouldRecalc = forceRecalc || this.#loaded === undefined || cacheManager.isPendingRecalc(this._targetId);
-    if (shouldRecalc && this._isHintLoaded()) {
-      const members = fn(this.entity as any) as unknown as U[];
-      // Use one set to check membership here and compare it with the join rows below.
-      // Scanning the array for each deleted member would make a bulk deletion quadratic.
-      const newSet = new Set(members);
-      let newValue = members;
-      // Keep deleted members for `.getWithDeleted` because the callback may read `.get` on another
-      // collection that already hides them. I.e. after we delete a five-star review, `book.reviews.get`
-      // omits it, but `author.bestReviews.getWithDeleted` should still include it.
-      //
-      // Append only the missing deleted members, in their previous order.
-      // I.e. if we delete C and then A from [A, B, C], the callback returns [B] and getWithDeleted returns [B, A, C].
-      for (const entity of this.#loaded ?? []) {
-        if (entity.isDeletedEntity && !newSet.has(entity)) {
-          // The callback can return a frozen collection. Copy it only when we need to append a member.
-          if (newValue === members) newValue = [...members];
-          newValue.push(entity);
-          // Add the member to newSet so we skip later copies and _syncJoinTableRows doesn't queue its removal.
-          newSet.add(entity);
-        }
+    const members = fn(this.entity as Reacted<T, H>) as unknown as U[];
+    // Use one set to check membership here and compare it with the join rows below.
+    // Scanning the array for each deleted member would make a bulk deletion quadratic.
+    const newSet = new Set(members);
+    let newValue = members;
+    // Keep deleted members for `.getWithDeleted` because the callback may read `.get` on another
+    // collection that already hides them. I.e. after we delete a five-star review, `book.reviews.get`
+    // omits it, but `author.bestReviews.getWithDeleted` should still include it.
+    //
+    // Append only the missing deleted members, in their previous order.
+    // I.e. if we delete C and then A from [A, B, C], the callback returns [B] and getWithDeleted returns [B, A, C].
+    for (const entity of this.#loaded ?? []) {
+      if (entity.isDeletedEntity && !newSet.has(entity)) {
+        // The callback can return a frozen collection. Copy it only when we need to append a member.
+        if (newValue === members) newValue = [...members];
+        newValue.push(entity);
+        // Add the member to `newSet` so we append it only once and `_syncJoinTableRows` keeps its join row.
+        newSet.add(entity);
       }
-      // Validation rules can read this collection after Joist has decided which changes to flush.
-      // Skip join-row changes and caching during validation because Joist can't flush them in this pass.
-      if (isValidating) {
-        return newValue;
-      }
+    }
+    // Validation rules can read this collection after Joist has decided which changes to flush.
+    // Skip join-row changes and caching during validation because Joist can't flush them in this pass.
+    if (!isValidating) {
       this._syncJoinTableRows(newSet);
       this.#loaded = newValue;
       // Sync after `_syncJoinTableRows` because an upstream reactive field recalculated inside `fn`
       // (or a self-referential m2m) can bump our target version while computing these fresh members.
-      this.#cacheVersion = cacheManager.versionOf(this._targetId);
+      this.#cacheVersion = cacheManager.versionOf(this._cacheTargetId);
       this.#cacheState = "calculated";
       this._resetViews();
-    } else if (this.#loaded === undefined) {
-      const noun = this.entity.isNewEntity ? "derived" : "loaded";
-      throw new Error(`${this.entity}.${this.fieldName} has not been ${noun} yet`);
-    } else {
-      // Keep the stored members when dependencies haven't changed or when join rows or `loadHint` aren't in memory yet.
-      // Record a stale read so `cacheManager.onAnyLoad()` resets this cache if a pending mutation made these stored
-      // members stale.
-      this.#cacheState = "stored";
-      cacheManager.recordStaleRead(this._targetId, this.#opts.field);
     }
-    return undefined;
+    return newValue;
   }
 
   /** Returns a cached frozen view of `members`, clearing both views when `CacheManager` advances past `#viewsVersion`. */
   private _readViews(members: readonly U[], withDeleted: boolean): U[] {
+    // During validation `_calculate` returns temporary members. Keep them out of the stored views.
+    if (members !== this.#loaded) return freezeMembersView(members, withDeleted);
     const viewTargetId =
       this.#opts.field.viewCacheTargetId ?? fail(`Missing view cache target id for ${this.fieldName}`);
     const version = getEmInternalApi(this.entity.em).cacheManager.versionOf(viewTargetId);
@@ -439,14 +421,14 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return (this.#get = view);
   }
 
-  private get _targetId(): number {
+  private get _cacheTargetId(): number {
     return requireCacheTargetId(this.#opts.field, this.fieldName);
   }
 
   /** Clears `#hintLoaded`, `#cacheState`, and frozen views when `CacheManager` advances past `#cacheVersion`. */
   private _maybeResetCache(): CacheManager {
     const { cacheManager } = getEmInternalApi(this.entity.em);
-    const version = cacheManager.versionOf(this._targetId);
+    const version = cacheManager.versionOf(this._cacheTargetId);
     if (this.#cacheVersion !== version) {
       this._resetCache();
       this.#cacheVersion = version;

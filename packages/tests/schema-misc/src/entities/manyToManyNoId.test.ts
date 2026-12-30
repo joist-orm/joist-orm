@@ -1,4 +1,3 @@
-import { JsonAggregatePreloader } from "joist-orm";
 import { Book, DatabaseOwner, Tag, newTag } from "src/entities";
 import { newEntityManager, queries, resetQueryCount } from "src/setupDbTests";
 
@@ -126,22 +125,6 @@ describe("m2m without a join-table id", () => {
     expect(await b.tags.includes(await em.load(Tag, "t:2"))).toBe(false);
     const found = await b.tags.find("t:1");
     expect(found).toMatchEntity({ title: "t1" });
-  });
-
-  it("preloads id-less join rows in sorted order", async () => {
-    await insertAuthor({ firstName: "a1" });
-    await insertBook({ title: "b1", authorId: 1 });
-    await insertTag({ title: "t1" });
-    await insertTag({ title: "t2" });
-    await insertTag({ title: "t3" });
-    await insertBookToTag({ bookId: 1, tagId: 3 });
-    await insertBookToTag({ bookId: 1, tagId: 1 });
-    await insertBookToTag({ bookId: 1, tagId: 2 });
-    // When we load with the join-aggregate preloader enabled
-    const em = newEntityManager({ preloadPlugin: new JsonAggregatePreloader() });
-    const b = await em.load(Book, "b:1", "tags");
-    // Then the preloaded order matches the lazy-load order (sorted by tag id)
-    await expect(b.tags.get).toMatchEntity([{ title: "t1" }, { title: "t2" }, { title: "t3" }]);
   });
 
   it("supports an id-less table with a createdAt column", async () => {

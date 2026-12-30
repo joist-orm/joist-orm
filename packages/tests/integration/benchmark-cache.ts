@@ -4,7 +4,7 @@ import { newEntityManager, testDriver } from "./src/testEm";
 /**
  * Measures a setter and the next read in the same EM. All relations start loaded, so this excludes SQL.
  * After building, run from packages/tests/integration:
- * DATABASE_URL=postgres://joist:local@localhost/joist_stock PLUGINS= node --import tsx -r tsconfig-paths/register benchmark-cache.ts
+ * DATABASE_URL=postgres://joist:local@localhost/joist_stock node --import tsx -r tsconfig-paths/register benchmark-cache.ts
  */
 async function main(): Promise<void> {
   const em = newEntityManager();

@@ -1,4 +1,4 @@
-import { type Driver, JsonAggregatePreloader } from "joist-orm";
+import { type Driver } from "joist-orm";
 import { createKnex } from "joist-orm/knex";
 import { PostgresDriver } from "joist-orm/pg";
 import { newPgConnectionConfig } from "joist-utils";
@@ -34,13 +34,12 @@ export class PostgresTestDriver implements TestDriver {
   public pool: pg.Pool;
   public isInMemory = false;
 
-  constructor(isPreloadingEnabled: boolean) {
+  constructor() {
     this.pool = new pg.Pool(newPgConnectionConfig());
     this.knex = createKnex(this.pool).on("query", (e: any) => {
       recordQuery(e.sql);
     });
-    const preloadPlugin = isPreloadingEnabled ? new JsonAggregatePreloader() : undefined;
-    this.driver = new PostgresDriver(this.pool, { preloadPlugin });
+    this.driver = new PostgresDriver(this.pool);
   }
 
   async beforeEach() {

@@ -93,9 +93,6 @@ export class FieldColumn {
   mapFromDb(value: unknown): unknown {
     return this.column.mapFromDb(value);
   }
-  mapFromJsonAgg(value: any): any {
-    return this.column.mapFromJsonAgg(value);
-  }
 
   /** Defers FK writes whose new target must be inserted after this entity. */
   dbValue(data: any, entity: Entity, tableName: string, fixups: InsertFixup[] | undefined): any {

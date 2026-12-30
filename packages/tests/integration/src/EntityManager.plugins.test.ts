@@ -18,7 +18,7 @@ import {
   insertTag,
   select,
 } from "src/entities/inserts";
-import { isPreloadingEnabled, newEntityManager } from "src/testEm";
+import { newEntityManager } from "src/testEm";
 import { twoOf } from "src/utils";
 
 describe("EntityManager.plugins", () => {

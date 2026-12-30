@@ -88,10 +88,6 @@ export class BunPgDriver implements Driver<TransactionSQL> {
       ...ops.deletes.map((op) => batchDelete(sql, op)),
     ]);
   }
-
-  get defaultPlugins() {
-    return {};
-  }
 }
 
 function batchInsert(txn: TransactionSQL, op: InsertOp): Promise<unknown> {

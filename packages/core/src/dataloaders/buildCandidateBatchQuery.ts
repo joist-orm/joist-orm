@@ -244,13 +244,13 @@ export function buildCandidateBatchQuery(
 }
 
 /**
- * Whether the entity comes from one table, without extra CTI fields or preload JSON aggregates.
+ * Whether the entity comes from one table, without extra CTI or plugin projections.
  *
  * Candidates store that table's row in _entity and later expand it back into entity columns.
- * Fields selected from other CTI tables or added by plugins/preloading would be lost in that expansion.
+ * Fields selected from other CTI tables or added by plugins would be lost in that expansion.
  */
 function canSelectCandidateEntities(query: ParsedFindQuery, primaryAlias: string): boolean {
-  // Joined projections (CTI/plugins), row-multiplying joins, and preload JSON need their own row mapping.
+  // Joined projections (CTI/plugins) and row-multiplying joins need their own row mapping.
   return (
     query.selects.length === 1 &&
     query.selects[0] === `${kq(primaryAlias)}.*` &&

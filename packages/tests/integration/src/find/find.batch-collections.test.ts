@@ -8,7 +8,7 @@ import {
   insertPublisher,
   insertTag,
 } from "src/entities/inserts";
-import { isPreloadingEnabled, newEntityManager, queries, resetQueryCount, testDriver } from "src/testEm";
+import { newEntityManager, queries, resetQueryCount, testDriver } from "src/testEm";
 
 describe("find.batch-collections", () => {
   it("shares collection membership while preserving each entry's results and ordering", async () => {
@@ -169,7 +169,7 @@ describe("find.batch-collections", () => {
     await expect(result).rejects.toThrow("Query returned more than 2 entityLimit rows");
   });
 
-  it("merges populate hints when they do not add preload joins", async () => {
+  it("merges finds that include populate hints into one candidate batch query", async () => {
     // Given two authors whose books match different entries
     await insertAuthor({ first_name: "a1" });
     await insertAuthor({ first_name: "a2" });
@@ -183,8 +183,8 @@ describe("find.batch-collections", () => {
     );
     // Then each caller receives its own author with the requested books loaded
     expect(results.map((rows) => rows.flatMap((a) => a.books.get.map((b) => b.title)))).toEqual([["one"], ["two"]]);
-    // And merging depends on actual preload joins, not the presence of a hint
-    expect(queries[0].includes("_cand AS MATERIALIZED")).toBe(!isPreloadingEnabled);
+    // And the find query batches through a materialized candidate CTE
+    expect(queries[0].includes("_cand AS MATERIALIZED")).toBe(true);
   });
 
   it("keeps shared bound raw conditions in the candidate search only", async () => {
@@ -275,22 +275,6 @@ describe("find.batch-collections", () => {
     // Then the second entry cannot inherit the first entry's collection match
     expect(results.map((rows) => rows.map((a) => a.firstName))).toEqual([["child"], []]);
     expect(queries[0].includes("_cand AS MATERIALIZED")).toBe(false);
-  });
-
-  it("merges when a populate hint produces no preload joins", async () => {
-    // Given an author with a book matching only the first entry
-    await insertAuthor({ first_name: "a1" });
-    await insertBook({ title: "one", author_id: 1 });
-    const em = newEntityManager();
-    resetQueryCount();
-    // When an empty hint asks the preloader for no relations
-    const results = await Promise.all(
-      ["one", "two"].map((title) => em.find(Author, { books: { title } }, { populate: {} })),
-    );
-    // Then each entry still receives exactly its matching authors
-    expect(results.map((rows) => rows.map((a) => a.firstName))).toEqual([["a1"], []]);
-    // And even an installed preloader's empty join list allows merging
-    expect(queries[0].includes("_cand AS MATERIALIZED")).toBe(true);
   });
 
   it("preserves to-one joined ordering in each merged entry", async () => {

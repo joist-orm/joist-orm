@@ -124,7 +124,7 @@ describe("AsyncReactiveField", () => {
       id: 1,
       number_of_book_reviews: 1,
     });
-    // Isolate the RF's count query, b/c the surrounding populate queries differ by preloading plugin
+    // Isolate the reactive field's count query from the surrounding populate queries.
     expect(queries.filter((q) => q.startsWith("SELECT count"))).toMatchInlineSnapshot(`
      [
        "SELECT count(distinct br.id) as count FROM book_reviews AS br JOIN books AS b ON br.book_id = b.id JOIN authors AS a ON b.author_id = a.id WHERE a.publisher_id = $1 LIMIT $2",

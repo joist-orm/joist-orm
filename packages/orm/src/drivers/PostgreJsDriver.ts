@@ -5,7 +5,6 @@ import {
   type IdAssigner,
   type JoinRowTodo,
   type ParsedFindQuery,
-  type PreloadPlugin,
   type RowData,
   SequenceIdAssigner,
   type Todo,
@@ -34,8 +33,6 @@ import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgreJsDriverOpts {
   idAssigner?: IdAssigner;
-  /** Sets a default `PreloadPlugin` for any `EntityManager` that uses this driver. */
-  preloadPlugin?: PreloadPlugin;
   /** Observes SQL before submission to PostgreJS. */
   onQuery?: (sql: string) => void;
 }
@@ -43,7 +40,6 @@ export interface PostgreJsDriverOpts {
 /** PostgreSQL over native PostgreJS pools and transaction connections. */
 export class PostgreJsDriver implements Driver<Connection> {
   readonly #idAssigner: IdAssigner;
-  readonly #preloadPlugin: PreloadPlugin | undefined;
   private readonly onQuery: PostgreJsDriverOpts["onQuery"];
 
   constructor(
@@ -51,7 +47,6 @@ export class PostgreJsDriver implements Driver<Connection> {
     opts?: PostgreJsDriverOpts,
   ) {
     this.onQuery = opts?.onQuery;
-    this.#preloadPlugin = opts?.preloadPlugin;
 
     this.#idAssigner =
       opts?.idAssigner ??
@@ -110,10 +105,6 @@ export class PostgreJsDriver implements Driver<Connection> {
     } finally {
       if (!txn) await client.close();
     }
-  }
-
-  get defaultPlugins() {
-    return { preloadPlugin: this.#preloadPlugin };
   }
 
   /**

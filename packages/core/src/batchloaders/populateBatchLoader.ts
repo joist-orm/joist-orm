@@ -1,4 +1,4 @@
-import { getDbId, getForeignKeyDbId, getInstanceData } from "src/BaseEntity.ts";
+import { getForeignKeyDbId, getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
@@ -6,16 +6,7 @@ import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts";
-import {
-  AliasAssigner,
-  type DbId,
-  type EntityManager,
-  type ParsedFindQuery,
-  addTablePerClassJoinsAndClassTag,
-  getEmInternalApi,
-  indexBy,
-  kqDot,
-} from "src/index.ts";
+import { type EntityManager } from "src/index.ts";
 import { type HintNode, buildHintTree } from "src/loading/HintTree.ts";
 import { type LoadHint, isUnloadedM2o, m2oNotPeekable, peekUncreatedM2o } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
@@ -32,63 +23,13 @@ export function populateBatchLoader(
   em: EntityManager,
   meta: EntityMetadata,
   hint: LoadHint<any>,
-  mode: "preload" | "intermixed",
   opts: { forceReload?: boolean } = {},
 ): BatchLoader<{ entities: readonly Entity[]; hint: LoadHint<any> }> {
-  // For batching populates, we want different levels of course-ness:
-  // - preloading populates that are only SQL should be batched together as much as possible, but
-  // - intermixed populates (some with custom relations) should be batched as separately as possible
-  //   (while still batching identical populates together) to reduce the chance of promise deadlocks.
-  //
-  // I.e. if we know this is a sql-only hint, we can batch all loads for a given entity
-  // together do leverage join-based preloading.
-  //
-  // However, intermixed batches can be prone to promise deadlocking (one relation .load getting
-  // stuck in a batch that is asking for its own dependencies to load), so if this is an intermixed
-  // hint, then use a batch key that includes the hint itself, which will make it unlikely
-  // for non-sql relations to deadlock on each other/themselves.
-  const batchKey =
-    mode === "preload" ? `${meta.tagName}:${opts.forceReload}` : `${meta.tagName}:${hintKey(hint)}:${opts.forceReload}`;
+  // Include `hintKey(hint)` in the batch key so different hints don't batch together and deadlock
+  // when a derived relation's `.load()` calls `em.populate` for its own dependencies.
+  const batchKey = `${meta.tagName}:${hintKey(hint)}:${opts.forceReload}`;
   return em.getBatchLoader(populateOperation, batchKey, async (populates) => {
-    const api = getEmInternalApi(em);
     async function populateLayer(layerMeta: EntityMetadata | undefined, layerNode: HintNode<Entity>): Promise<void> {
-      // Skip join-based preloading if nothing in this layer needs loading. If any entity in the list
-      // needs loading, just load everything
-      const { preloader } = api;
-      // We may not have a layerMeta if we're going through non-field properties
-      if (preloader && layerMeta && needsLayerPreload(layerNode, opts.forceReload)) {
-        // Do an up-front SQL call of `select id, ...preloads... from table`,
-        const assigner = new AliasAssigner();
-        const meta = layerMeta;
-        const alias = assigner.getAlias(meta.tableName);
-        const entities = [...layerNode.entities].filter((e) => !e.isNewEntity);
-        const ids = entities.map((e) => getDbId(e)!);
-        // Create a ParsedFindQuery for `addPreloading` to inject joins into
-        const query: ParsedFindQuery = {
-          // We already have the entities loaded, so can do just `SELECT a.id` + the preload columns
-          selects: [kqDot(alias, "id")],
-          tables: [{ alias, join: "primary", table: meta.tableName }],
-          condition: {
-            kind: "exp",
-            op: "and",
-            conditions: [
-              { kind: "column", alias, column: "id", dbType: meta.idDbType, cond: { kind: "in", value: ids } },
-            ],
-          },
-          orderBys: [],
-        };
-        // If we're selecting from small_publishers, join in our base class in case
-        // the preloader wants to join on a column like `publishers.group_id`
-        addTablePerClassJoinsAndClassTag(query, meta, alias, false);
-        const hydrator = preloader.addPreloading(meta, layerNode, query);
-        if (hydrator) {
-          const rows = await api.executeFind(meta, populateOperation, query, {});
-          const entitiesById = indexBy(entities, (e) => getDbId(e)!);
-          const entitiesInOrder = rows.map((row) => entitiesById.get(row["id"] as DbId));
-          hydrator(rows, entitiesInOrder);
-        }
-      }
-
       // First, batch SQL relations and let each derived field or property load the data it needs.
       const batchPromises = new Set<Promise<void>>();
       const relationsToPreload: { preload(): void }[] = [];
@@ -269,30 +210,6 @@ function usesStoredValue(relation: unknown): relation is { loadStored(): Promise
     relation instanceof ReactiveReferenceImpl ||
     relation instanceof ReactiveManyToManyImpl
   );
-}
-
-/** Returns whether any relation in `layerNode` still needs SQL preloading. */
-function needsLayerPreload(layerNode: HintNode<Entity>, forceReload: boolean | undefined): boolean {
-  for (const [key, hint] of Object.entries(layerNode.hints)) {
-    for (const entity of hint.entities) {
-      // Check uncreated m2os in the identity map first so this pre-scan does not allocate `ManyToOneReference` instances.
-      if (!forceReload) {
-        const peeked = peekUncreatedM2o(entity, key);
-        if (peeked !== m2oNotPeekable) {
-          // The m2o's target row is not in memory yet, so this layer needs the preloader to fetch it.
-          if (isUnloadedM2o(peeked)) return true;
-          // The m2o is already resolved (unset FK or target already in memory); skip reading `entity[key]`.
-          continue;
-        }
-      }
-      const rel = (entity as any)[key];
-      // Check `=== false` so keys that aren't on this entity (i.e. poly keys like `books@Author` or
-      // subtype-only keys, where `rel?.isLoaded` is undefined) don't trigger a preload, and skip
-      // relations whose data is already in memory or the preloader cache (`isPreloaded`).
-      if (rel?.isLoaded === false && !rel.isPreloaded) return true;
-    }
-  }
-  return false;
 }
 
 /**

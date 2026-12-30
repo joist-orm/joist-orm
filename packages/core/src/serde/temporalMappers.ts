@@ -11,7 +11,7 @@ const temporalNotAvailable = {
 /**
  * Converts Postgres `DATE` to/from Temporal.PlainDate.
  *
- * `fromDb` accepts either pg's text form (classic/knex text queries, json_agg preloads) or an
+ * `fromDb` accepts either pg's text form (classic/knex text queries) or an
  * already-constructed `PlainDate` (lazy binary queries decode wire bytes -> Temporal directly).
  */
 export const plainDateMapper: CustomSerde<Temporal.PlainDate, string> = t

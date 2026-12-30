@@ -108,4 +108,4 @@ console.log(await a.toJSON({
 - A field that `canReadField(entity, field)` rejects is left out of the payload. An ID field like `authorId` is checked as its relationship field (`author`). A custom hint function is checked by its key.
 - An error thrown by `beforeGetField` propagates, so use `canReadField` for fields that `toJSON` should skip quietly.
 
-`toJSON` still loads the whole hint in one trusted `populate` (so the join preloader can batch it), and then applies these checks when it builds the payload.
+`toJSON` still loads the whole hint in one trusted `populate`, and then applies these checks when it builds the payload.

@@ -7,7 +7,7 @@ import { buildHintTree } from "src/loading/HintTree.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
 import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
-import { abbreviation } from "src/utils.ts";
+import { abbreviation, maybeDedupe } from "src/utils.ts";
 
 export const loadOperation = "load";
 
@@ -41,21 +41,25 @@ export function loadBatchLoader(
     let keys: DbId[];
     let hintedLoads: { entities: readonly DbId[]; hint: LoadHint<any> | undefined }[] | undefined;
     if (!hasHinted) {
-      keys = loads as DbId[];
+      // Deduplicate `loads` so the query sends each ID once when multiple callers load the same row (i.e. many books
+      // loading one author). Otherwise, Postgres returns fewer rows than `keys.length`, so the `sidecars` callback
+      // below runs the missing-row scan.
+      keys = maybeDedupe(loads as DbId[]);
     } else {
-      keys = [];
+      const unique = new Set<DbId>();
       hintedLoads = [];
       let hasUnhinted = false;
       for (let i = 0; i < loads.length; i++) {
         const load = loads[i];
         if (typeof load === "object") {
-          for (let j = 0; j < load.dbIds.length; j++) keys.push(load.dbIds[j]);
+          for (let j = 0; j < load.dbIds.length; j++) unique.add(load.dbIds[j]);
           hintedLoads.push({ entities: load.dbIds, hint: load.hint });
         } else {
           hasUnhinted = true;
-          keys.push(load);
+          unique.add(load);
         }
       }
+      keys = [...unique];
       // Include unhinted batch IDs in `root.entities` so `JsonAggregatePreloader` knows the hint only covers a subset.
       if (hasUnhinted) hintedLoads.push({ entities: keys, hint: undefined });
     }

@@ -1,7 +1,14 @@
 import { promiseHooks } from "node:v8";
 
 import { expectTypeOf } from "expect-type";
-import { type LoadHint, type Loaded, RecursiveCycleError, type ValidLoadHint, setDefaultEntityLimit } from "joist-orm";
+import {
+  type LoadHint,
+  type Loaded,
+  Plugin,
+  RecursiveCycleError,
+  type ValidLoadHint,
+  setDefaultEntityLimit,
+} from "joist-orm";
 import { Author, Book, Publisher, SmallPublisher, newAuthor, newBook, newPublisher } from "src/entities";
 import { insertAuthor, insertBook, insertComment, insertPublisher, update } from "src/entities/inserts";
 import { isPreloadingEnabled, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
@@ -14,6 +21,45 @@ describe("em.populate", () => {
     const booka = await em.load(Book, "1");
     const bookb = await em.populate(booka, "author");
     expect(bookb.author.get.firstName).toEqual("a1");
+  });
+
+  it("deduplicates shared many-to-one ids in the load query", async () => {
+    // Given three books that all belong to the same author
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    await insertBook({ title: "b3", author_id: 1 });
+    const em = newEntityManager();
+    const books = await em.loadAll(Book, ["b:1", "b:2", "b:3"]);
+    const queriedConditions: unknown[] = [];
+    em.addPlugin(
+      new (class extends Plugin {
+        beforeFind(_meta: any, _op: any, query: any) {
+          if (query.tables[0].table === "authors") {
+            queriedConditions.push(query.condition);
+          }
+        }
+      })(),
+    );
+    // When the caller loads every book's author in one batch
+    const authors = await Promise.all(books.map((b) => b.author.load()));
+    // Then each load returns Ann and the author query passes her id once
+    expect(authors.map((a) => a.firstName)).toEqual(["Ann", "Ann", "Ann"]);
+    expect(queriedConditions).toEqual([
+      {
+        kind: "exp",
+        op: "and",
+        conditions: [
+          {
+            kind: "column",
+            alias: "a",
+            column: "id",
+            dbType: "int",
+            cond: { kind: "in", value: [1] },
+          },
+        ],
+      },
+    ]);
   });
 
   it("can populate many-to-one with multiple keys", async () => {

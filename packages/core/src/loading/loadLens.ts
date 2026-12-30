@@ -16,6 +16,7 @@ import type { LoadHint } from "src/loading/loadHints.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isProperty } from "src/relations/index.ts";
 import { isInTrustedContext } from "src/trusted.ts";
+import { maybeDedupe } from "src/utils.ts";
 
 /** Generically matches on a Reference/Collection's load method. */
 type LoadLike<U> = { load(): Promise<U> };
@@ -176,7 +177,7 @@ export async function loadLensPathAsync<T extends Entity, V>(
       | undefined;
     if (Array.isArray(current)) {
       current = (await Promise.all(current.map((c) => maybeLoad(c, path, opts)))).flat();
-      current = [...new Set(current.filter((c: any) => c !== undefined && !c.isSoftDeletedEntity))];
+      current = maybeDedupe(current.filter((c: any) => c !== undefined && !c.isSoftDeletedEntity));
       // As soon as we hit `current=[]`, we can early return (...`current=undefined` cannot b/c the next path might flip to a list)
       if (current.length === 0) return current!;
     } else if (current) {

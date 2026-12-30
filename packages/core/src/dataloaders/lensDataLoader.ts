@@ -19,7 +19,7 @@ import {
   maybeAddOrderBy,
 } from "src/queries/find/QueryParser.ts";
 import type { ColumnCondition } from "src/queries/parsedConditions.ts";
-import { abbreviation, groupBy } from "src/utils.ts";
+import { abbreviation, groupBy, maybeDedupe } from "src/utils.ts";
 
 export const lensOperation = "lens";
 
@@ -203,7 +203,7 @@ export function lensDataLoader<T extends Entity>(
     // Re-order the output by the batched input
     return sourceIds.map((id) => {
       const result = entitiesBySourceId.get(id);
-      return resultIsArray ? [...new Set(result ?? [])] : result?.[0];
+      return resultIsArray ? (result ? maybeDedupe(result) : []) : result?.[0];
     });
   });
 }

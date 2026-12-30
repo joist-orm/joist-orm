@@ -12,7 +12,7 @@ import type { EnumMetadata } from "src/EnumMetadata.ts";
 import type { JoinRowTodo } from "src/flush/Todo.ts";
 import { type DbId } from "src/keys.ts";
 import type { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
-import { EMPTY_FROZEN, remove } from "src/utils.ts";
+import { EMPTY_FROZEN } from "src/utils.ts";
 
 /**
  * A simplified interface for ManyToManyCollection-like relations.
@@ -55,8 +55,11 @@ function isNewColumn(value: JoinColumnValue): boolean {
 
 /** A small holder around m2m join rows, which we treat as psuedo-entities. */
 export class JoinRows {
-  // The in-memory rows for our m2m table.
-  private readonly rows: JoinRow[] = [];
+  // This `Set` holds the in-memory rows for our m2m table.
+  // `addNew`, `addRemove`, and `addPreloadedRow` store each `JoinRow` instance in both `rows` and `index`.
+  // That shared identity lets `removeAllFor`, `importRows`, and `addRemove` look up a row in `index`
+  // and delete it from `rows` in O(1) instead of scanning an array.
+  private readonly rows = new Set<JoinRow>();
   private readonly index: ManyToManyIndex;
 
   constructor(
@@ -83,7 +86,7 @@ export class JoinRows {
         persisted: false,
         columns: { [m2m.columnName]: e1, [m2m.otherColumnName]: e2 },
       } satisfies JoinRow;
-      this.rows.push(row);
+      this.rows.add(row);
       this.index.add(m2m, e1, e2, row);
     }
     this.#reactToChange(m2m, e1, e2);
@@ -95,7 +98,7 @@ export class JoinRows {
     if (existing) {
       if (!existing.persisted) {
         // It was only added in-memory and never persisted, so just drop it
-        remove(this.rows, existing);
+        this.rows.delete(existing);
         this.index.remove(existing);
       } else {
         existing.deleted = true;
@@ -111,7 +114,7 @@ export class JoinRows {
         columns: { [m2m.columnName]: e1, [m2m.otherColumnName]: e2 },
         deleted: true,
       } satisfies JoinRow;
-      this.rows.push(row);
+      this.rows.add(row);
       this.index.add(m2m, e1, e2, row);
     }
     this.#reactToChange(m2m, e1, e2);
@@ -150,7 +153,7 @@ export class JoinRows {
         persisted: true,
         columns: { [m2m.columnName]: e1, [m2m.otherColumnName]: e2 },
       } satisfies JoinRow;
-      this.rows.push(row);
+      this.rows.add(row);
       this.index.add(m2m, e1, e2, row);
     }
   }
@@ -241,7 +244,7 @@ export class JoinRows {
           columns: { [column1]: e1, [column2]: e2 },
           created_at: dbRow.created_at,
         };
-        this.rows.push(row);
+        this.rows.add(row);
         this.index.add(this.m2m, e1, e2, row);
       } else {
         // If a placeholder row was created while a ManyToManyCollection was unloaded, and we find it during
@@ -297,25 +300,27 @@ export class JoinRows {
 
   /** Drops all in-memory rows where `entity` is on `columnName`, e.g. when it is being deleted. */
   removeAllFor(columnName: string, entity: Entity): void {
-    for (const row of this.index.getOthers(columnName, entity)) {
-      remove(this.rows, row);
-      this.index.remove(row);
-    }
+    this.index.removeAllFor(columnName, entity, this.rows);
   }
 
   /** Drops a single `(e1, e2)` row without queuing a flush, e.g. when mirroring another em's removal. */
   removePreloadedRow(m2m: ManyToManyLike, e1: Entity, e2: JoinColumnValue): void {
     const row = this.index.get(m2m, e1, e2);
     if (row) {
-      remove(this.rows, row);
+      this.rows.delete(row);
       this.index.remove(row);
     }
   }
 
   /** Scans our `rows` for newly-added/newly-deleted rows that need `INSERT`s/`UPDATE`s. */
   toTodo(): JoinRowTodo | undefined {
-    const newRows = this.rows.filter((r) => !r.persisted && r.deleted !== true && r.op === "pending");
-    const deletedRows = this.rows.filter((r) => r.persisted && r.deleted === true && r.op === "pending");
+    const newRows: JoinRow[] = [];
+    const deletedRows: JoinRow[] = [];
+    for (const r of this.rows) {
+      if (r.op !== JoinRowOperation.Pending) continue;
+      if (!r.persisted && r.deleted !== true) newRows.push(r);
+      else if (r.persisted && r.deleted === true) deletedRows.push(r);
+    }
     if (newRows.length === 0 && deletedRows.length === 0) {
       return undefined;
     }
@@ -336,8 +341,11 @@ export class JoinRows {
     };
   }
 
-  get hasChanges() {
-    return this.rows.some(({ op }) => op === JoinRowOperation.Pending || op === JoinRowOperation.Flushed);
+  get hasChanges(): boolean {
+    for (const { op } of this.rows) {
+      if (op === JoinRowOperation.Pending || op === JoinRowOperation.Flushed) return true;
+    }
+    return false;
   }
 
   /** Returns the `DbId` for `row`'s `columnName`: an entity's `DbId`, or the enum's numeric ID. */
@@ -450,6 +458,20 @@ class ManyToManyIndex {
     const [[column1, e1], [column2, e2]] = Object.entries(value.columns);
     this.#doRemove(this.indexes[column1], e1, e2);
     this.#doRemove(this.indexes[column2], e2, e1);
+  }
+
+  /** Removes every row indexed under `(columnName, entity)` without copying or sorting them. */
+  removeAllFor(columnName: string, entity: JoinColumnValue, rows: Set<JoinRow>): void {
+    const byColumn = this.indexes[columnName];
+    const map = byColumn.get(entity);
+    if (!map) return;
+    const otherColumn = columnName === this.m2m.columnName ? this.m2m.otherColumnName : this.m2m.columnName;
+    const byOtherColumn = this.indexes[otherColumn];
+    for (const [other, row] of map) {
+      rows.delete(row);
+      this.#doRemove(byOtherColumn, other, entity);
+    }
+    byColumn.delete(entity);
   }
 
   get(m2m: ManyToManyLike, e1: JoinColumnValue, e2: JoinColumnValue): JoinRow | undefined {

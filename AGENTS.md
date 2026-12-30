@@ -2,6 +2,7 @@
 
 - Do not add JS private `#` methods or getters to high-instantiation classes (relations, properties, `InstanceData`, entities), especially classes already using `private _...` helpers. Any `#` method or getter makes V8 add an 8-byte private-brand slot to every instance.
 - JS private `#` fields do not add a brand slot and are fine on high-instantiation classes.
+- In hot per-entity or per-row paths (batchloaders, flush, relations), avoid `for (const [k, v] of map)` and tuple-destructuring `for...of` loops when the loop doesn't need `await` or `break`. In V8, `for (const [k, v] of map)` allocates a `[k, v]` entry tuple even under TurboFan (64 B/entry) and allocates ~232 B/entry inside `async` functions; prefer `map.forEach(...)` or indexed `for (let i = 0; ...)` loops instead.
 
 # Testing
 

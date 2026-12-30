@@ -79,8 +79,9 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
     // Group the loaded entities by their parent's `DbId`, leaving root entities under `undefined`.
     const entitiesById = groupBy(entities, (entity) => getForeignKeyDbId(entity, meta, m2o.fieldName, columnName));
 
-    // For each found parent, use the preloading infra to inject the children into the relation
-    for (const [parentId, children] of entitiesById) {
+    // For each found parent, use the preloading infra to inject the children into the relation.
+    // Use `forEach` instead of `for (const [k, v] of map)` to avoid per-entry tuple allocations in this `async` loader.
+    entitiesById.forEach((children, parentId) => {
       if (parentId !== undefined) {
         const parent = api.getEntityByDbId(meta, parentId)!;
         // `groupBy` grows arrays via `.push()`, so spread into an exact-sized `PACKED_ELEMENTS` array
@@ -89,7 +90,7 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
         // I thought we could delay calling this, but currently `em.populate` calls `preload()` explicitly
         (parent as any)[o2m.fieldName].preload();
       }
-    }
+    });
 
     // Any entity[o2m] still not loaded must be a leaf which didn't have any children; go ahead and mark it as loaded
     for (const entity of [...parents, ...entities]) {

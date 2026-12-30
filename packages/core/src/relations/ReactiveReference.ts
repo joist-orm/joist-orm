@@ -299,11 +299,13 @@ export class ReactiveReferenceImpl<
   }
 
   get isPreloaded(): boolean {
-    return !!this.maybeFindEntity();
+    const found = this._findStoredInMemory();
+    return found !== unloaded && found !== undefined;
   }
 
   preload(): void {
-    this._markLoaded(this.maybeFindEntity() as U | N);
+    const found = this._findStoredInMemory();
+    this._markLoaded(found === unloaded ? (undefined as N) : found);
   }
 
   unload(): void {
@@ -331,18 +333,6 @@ export class ReactiveReferenceImpl<
   /** Returns the target's `DbId`, or `undefined` if the reference is unset or the target has no ID yet. */
   get idDbMaybe(): DbId | undefined {
     return maybeResolveToDbId(this._current(false));
-  }
-
-  /** Finds the target in memory even when the reference hasn't loaded it yet. */
-  maybeFindEntity(): U | N {
-    // Check `#value` first because a new target may still need an ID.
-    if (this.#value !== unloaded && this.#value !== undefined) {
-      return this.#value;
-    }
-    const dbId = maybeResolveToDbId(this._current(false));
-    return dbId !== undefined
-      ? (getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, dbId) as U | N)
-      : (undefined as N);
   }
 
   setFromOpts(_: U | IdOf<U> | N): void {

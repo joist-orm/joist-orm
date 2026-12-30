@@ -431,6 +431,22 @@ describe("PolymorphicReference", () => {
     expect(reloaded.scope.get).toBeUndefined();
   });
 
+  it("returns true for hasBeenSet after a caller sets the reference to undefined or reloads the entity", async () => {
+    // Given a new comment whose optional scope is unset
+    const em = newEntityManager();
+    const comment = newComment(em);
+    expect(comment.scope.hasBeenSet).toBe(false);
+    // When the caller explicitly sets the scope to undefined on the new comment
+    comment.scope.set(undefined);
+    // Then hasBeenSet becomes true so defaults respect the explicit undefined
+    expect(comment.scope.hasBeenSet).toBe(true);
+    // When the caller flushes and reloads the comment
+    await em.flush();
+    const reloaded = await newEntityManager().load(Comment, comment.id);
+    // Then hasBeenSet is true on the persisted comment
+    expect(reloaded.scope.hasBeenSet).toBe(true);
+  });
+
   it("formats the entity and field name in toString when the reference is unset", () => {
     // Given a comment whose optional scope is unset
     const em = newEntityManager();

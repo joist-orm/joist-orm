@@ -3,6 +3,7 @@ import { clientIdTag } from "src/clientIds.ts";
 import { maybeGetMetadataFromTag } from "src/configure.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
+import { type InstanceData } from "src/InstanceData.ts";
 import { type DbId, parseIntDbId, taggedKeyStart, taggedTagEnd } from "src/keys.ts";
 
 const emptyArray: readonly any[] = [];
@@ -113,8 +114,11 @@ export class IdentityMap<E extends Entity> {
     return this.#entities;
   }
 
-  /** Appends `entity` to the global and per-root-type lists, returning its `entityIndex`. */
-  register(meta: EntityMetadata, entity: E): number {
+  /**
+   * Appends `entity` to the global and per-root-type lists and sets `entityIndex` and `indexInType`
+   * on `instanceData`.
+   */
+  register(meta: EntityMetadata, entity: E, instanceData: InstanceData): void {
     const entityIndex = this.#entities.length;
     this.#entities.push(entity);
     const index = meta.rootTypeIndex!;
@@ -124,8 +128,9 @@ export class IdentityMap<E extends Entity> {
       this.#listByType[index] = list;
       this.#entityGroups.push(list);
     }
+    instanceData.entityIndex = entityIndex;
+    instanceData.indexInType = list.length;
     list.push(entity);
-    return entityIndex;
   }
 
   /** Returns all registered entities (persisted and new) in `meta`'s root type. */

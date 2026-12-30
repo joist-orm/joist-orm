@@ -694,20 +694,30 @@ function encodeIfArray(value: unknown): unknown {
 
 /** Returns `values` as a Postgres array literal, i.e. `{"a",NULL}`, or undefined if node-pg should encode them. */
 function encodeArray(values: readonly unknown[]): string | undefined {
-  for (const value of values) {
+  // Tracks whether any element is a string (needs quoting) or `null` (needs `"NULL"`), so all-number and
+  // all-boolean arrays can skip the `.map(...)` copy below.
+  let needsMapping = false;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
     if (typeof value === "string") {
       // Let node-pg escape these, i.e. `say "hi"`, or any jsonb object like `{"a":1}`. Escaping is the slow part, so
       // for a jsonb column, where almost every value needs it, doing it ourselves was no faster than node-pg.
       if (value.includes('"') || value.includes("\\")) return undefined;
-    } else if (typeof value !== "number" && typeof value !== "boolean" && value !== null) {
+      needsMapping = true;
+    } else if (value === null) {
+      needsMapping = true;
+    } else if (typeof value !== "number" && typeof value !== "boolean") {
       // I.e. a `text[]` column's nested arrays, or a `bytea` column's `Buffer`s. Dates in entity columns are already
       // strings by now, because `DateSerde` calls `toISOString`, but `executeQuery` callers can still pass a `Date`.
       return undefined;
     }
   }
-  // Quote strings, because Postgres reads an unquoted `b,c` as two elements, and an unquoted `NULL` as a null
-  const elements = values.map((value) => (value === null ? "NULL" : typeof value === "string" ? `"${value}"` : value));
   // We tried `+=` in a single loop, but `join` creates less garbage for 10+ elements, and is much faster on Bun. I.e.
   // for 1,000 numbers, Bun took 6us with `join` and 30us with `+=`. On Node, `+=` was 10-20% faster.
+  // `values.join(",")` already formats numbers, booleans, and empty arrays, so skip the `.map(...)` copy (i.e. on
+  // numeric ID arrays).
+  if (!needsMapping) return `{${values.join(",")}}`;
+  // Quote strings, because Postgres reads an unquoted `b,c` as two elements, and an unquoted `NULL` as a null
+  const elements = values.map((value) => (value === null ? "NULL" : typeof value === "string" ? `"${value}"` : value));
   return `{${elements.join(",")}}`;
 }

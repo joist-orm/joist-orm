@@ -223,11 +223,11 @@ export function populateBatchLoader(
           assignEntities(tree, next);
         } else {
           // Map each parent to its loaded children, i.e. [a1, a2, a3] -> each author's books.
-          const childrenByParent = new Map<Entity, Entity | readonly Entity[]>();
+          const childrenByParent = new Map<Entity, ChildrenEntities>();
           for (const entity of tree.entities) {
             const value = getRawChildValue(entity, key, opts.forceReload);
-            // Skip nullish values and empty arrays so `childrenByParent.size === 0` catches all-empty layers.
-            if (value != null && (!Array.isArray(value) || value.length > 0)) {
+            // Skip nullish values and empty collections so `childrenByParent.size === 0` catches all-empty layers.
+            if (value != null && !isEmptyCollection(value)) {
               childrenByParent.set(entity, value);
             }
           }
@@ -318,6 +318,9 @@ function checkNotFoundM2os(directM2oLoads: [string, Entity[]][]): void {
   }
 }
 
+/** A single loaded child entity or a collection's zero-copy backing array or `Set`. */
+type ChildrenEntities = Entity | readonly Entity[] | ReadonlySet<Entity>;
+
 /** Replaces `entities` on every node in a uniform `HintNode` subtree with `next`. */
 function assignEntities(node: HintNode<Entity>, next: ReadonlySet<Entity>): void {
   // Reassign instead of mutating the old set because sibling nodes may still share it (see `HintNode.entities`).
@@ -328,7 +331,7 @@ function assignEntities(node: HintNode<Entity>, next: ReadonlySet<Entity>): void
 /** Replaces each node's parent set in `node` with the matching child set, preserving sharing across nodes. */
 function rewriteEntities(
   node: HintNode<Entity>,
-  childrenByParent: Map<Entity, Entity | readonly Entity[]>,
+  childrenByParent: Map<Entity, ChildrenEntities>,
   childrenOf: Map<ReadonlySet<Entity>, Set<Entity>>,
 ): void {
   let next = childrenOf.get(node.entities);
@@ -346,15 +349,17 @@ function rewriteEntities(
 }
 
 /**
- * Returns the loaded child entity or array for `entity[key]`, or `undefined` when the relation is unset or absent.
+ * Returns the loaded child entity, array, or set for `entity[key]`, or `undefined` when the relation is unset or
+ * absent.
  *
- * Returns single entities directly instead of wrapping them in a one-element array.
+ * Returns single entities directly instead of wrapping them in an array. Collection results are unsorted backing
+ * storage and include deleted members.
  */
 function getRawChildValue(
   entity: Entity,
   key: string,
   forceReload: boolean | undefined,
-): Entity | readonly Entity[] | null | undefined {
+): ChildrenEntities | null | undefined {
   if (!forceReload) {
     // Read uncreated m2os from the identity map so we don't allocate `ManyToOneReference` instances.
     const peeked = peekUncreatedM2o(entity, key);
@@ -365,14 +370,26 @@ function getRawChildValue(
   }
   const relation = getRelationFromMaybePolyKey(entity, key);
   if (!relation) return undefined;
+  // `loadedMembers` is zero-copy (returns the collection's backing array or `Set` directly), so `em.populate`
+  // skips copying, filtering, sorting, and freezing collection views. It includes deleted rows and bypasses
+  // visibility hooks, matching `getWithDeleted` in trusted context.
+  const members = (relation as { loadedMembers?: readonly Entity[] | ReadonlySet<Entity> }).loadedMembers;
+  if (members !== undefined) return members;
   // Population runs in trusted context, so these getters return all values regardless of visibility.
   return "getWithDeleted" in relation ? relation.getWithDeleted : relation.get;
 }
 
-/** Adds a single entity or an array of entities to `out`, ignoring `null` and `undefined`. */
-function addChildren(out: Set<Entity>, value: Entity | readonly Entity[] | null | undefined): void {
+/** Returns whether `value` is an empty array or `Set`. */
+function isEmptyCollection(value: ChildrenEntities): boolean {
+  return Array.isArray(value) ? value.length === 0 : value instanceof Set && value.size === 0;
+}
+
+/** Adds a single entity, array, or set of entities to `out`, ignoring `null` and `undefined`. */
+function addChildren(out: Set<Entity>, value: ChildrenEntities | null | undefined): void {
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) out.add(value[i]);
+  } else if (value instanceof Set) {
+    value.forEach((e) => out.add(e));
   } else if (value != null) {
     out.add(value as Entity);
   }

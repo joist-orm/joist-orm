@@ -1,3 +1,7 @@
+# Architecture
+
+- Keep visibility and trusted/untrusted checks at the boundary between user code and Joist internals (i.e. public field getters, `Plugin*` relation subclasses, and `EntityManager` entry points like `em.populate`). Do not check `isInTrustedContext()` or `canViewEntity` inside internal helpers or hot traversal paths (such as `loadHints.ts` or batchloaders); internal code operates on canonical state directly.
+
 # Performance & Memory
 
 - Do not add JS private `#` methods or getters to high-instantiation classes (relations, properties, `InstanceData`, entities), especially classes already using `private _...` helpers. Any `#` method or getter makes V8 add an 8-byte private-brand slot to every instance.

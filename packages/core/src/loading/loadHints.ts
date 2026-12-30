@@ -1,11 +1,13 @@
 import { getInstanceData } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
+import { getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
+import { isSoftDeleted } from "src/fields.ts";
 import { isDeleted, stateOf } from "src/InstanceData.ts";
 import type { DbId } from "src/keys.ts";
 import type { NormalizeHint } from "src/normalizeHints.ts";
 import { hasBeforeGetField } from "src/PluginManager.ts";
-import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
+import { getRelationFromMaybePolyKey, isPolyHint, splitPolyHintToKeyAndType } from "src/reactivity/reactiveHints.ts";
 import type {
   AsyncMethod,
   Collection,
@@ -298,6 +300,15 @@ function checkLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H
         // Skip `.get` when `nestedHint` is empty, just as string and array hints do.
         // Otherwise, calling `.get` on a property or derived field would run application code or cache a stale value.
         if (isEmptyHint(nestedHint)) continue;
+        // Read `loadedMembers` directly so `isLoaded` skips building, sorting, and freezing a `.get` view.
+        // Exclude hard-deleted children, and exclude soft-deleted ones unless the field includes them.
+        const members = (relation as { loadedMembers?: readonly Entity[] | ReadonlySet<Entity> }).loadedMembers;
+        if (members !== undefined) {
+          if (!areMembersLoaded(members, nestedHint, false, forRecalc, shouldExcludeSoftDeleted(entity, key))) {
+            return false;
+          }
+          continue;
+        }
         const result = relation.get;
         if (Array.isArray(result)) {
           for (const entity of result) {
@@ -404,6 +415,13 @@ export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
       if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
       // Skip `.get` when `nestedHint` is empty, just as string and array hints do (see `checkLoaded`).
       if (isEmptyHint(nestedHint)) continue;
+      // Read `loadedMembers` directly so `isLoadedForPopulate` skips building, sorting, and freezing a `.get` view
+      // (see `getRawChildValue`). Skip hard-deleted children here; keep soft-deleted ones because populate traverses them.
+      const members = (relation as { loadedMembers?: readonly Entity[] | ReadonlySet<Entity> }).loadedMembers;
+      if (members !== undefined) {
+        if (!areMembersLoaded(members, nestedHint, true, false, false)) return false;
+        continue;
+      }
       const result = relation.get;
       if (Array.isArray(result)) {
         for (const entity of result) {
@@ -482,4 +500,42 @@ function isEmptyHint(hint: unknown): boolean {
 function isRelationLoaded(relation: any, forRecalc: boolean): boolean {
   if (!relation) return false;
   return forRecalc && typeof relation.isLoadedForRecalc === "boolean" ? relation.isLoadedForRecalc : relation.isLoaded;
+}
+
+/** Returns whether `entity[key].get` filters out soft-deleted children. */
+function shouldExcludeSoftDeleted(entity: Entity, key: string): boolean {
+  const fieldName = isPolyHint(key) ? splitPolyHintToKeyAndType(key)[0] : key;
+  const field = getMetadata(entity).allFields[fieldName];
+  return (
+    (field?.kind === "o2m" || field?.kind === "m2m") &&
+    field.softDeletes !== "include" &&
+    getBaseMeta(field.otherMetadata()).timestampFields?.deletedAt !== undefined
+  );
+}
+
+/** Returns whether every eligible member in `loadedMembers` has `nestedHint` loaded. */
+function areMembersLoaded(
+  members: readonly Entity[] | ReadonlySet<Entity>,
+  nestedHint: LoadHint<any>,
+  forPopulate: boolean,
+  forRecalc: boolean,
+  excludeSoftDeleted: boolean,
+): boolean {
+  if (Array.isArray(members)) {
+    for (let i = 0; i < members.length; i++) {
+      const child = members[i];
+      if (isDeleted(child) || (excludeSoftDeleted && isSoftDeleted(child))) continue;
+      if (forPopulate ? !isLoadedForPopulate(child, nestedHint) : !checkLoaded(child, nestedHint, forRecalc)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  for (const child of members) {
+    if (isDeleted(child) || (excludeSoftDeleted && isSoftDeleted(child))) continue;
+    if (forPopulate ? !isLoadedForPopulate(child, nestedHint) : !checkLoaded(child, nestedHint, forRecalc)) {
+      return false;
+    }
+  }
+  return true;
 }

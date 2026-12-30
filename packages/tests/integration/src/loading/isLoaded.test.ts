@@ -1,6 +1,6 @@
 import { assertLoaded, ensureLoaded, isLoaded } from "joist-orm";
-import { Author } from "src/entities";
-import { insertAuthor, insertBook, insertBookReview, insertComment } from "src/entities/inserts";
+import { Author, Book, Publisher } from "src/entities";
+import { insertAuthor, insertBook, insertBookReview, insertComment, insertPublisher } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("isLoaded", () => {
@@ -101,6 +101,53 @@ describe("isLoaded", () => {
       const em = newEntityManager();
       const author = await em.load(Author, "1", "books");
       expect(isLoaded(author, { books: "reviews" })).toEqual(false);
+    });
+
+    it("skips building a collection view when checking nested hints", async () => {
+      // Given a book with two loaded reviews whose comment relations are already loaded
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ author_id: 1, title: "First" });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      await insertBookReview({ book_id: 1, rating: 4 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", { reviews: "comment" });
+      const getSpy = jest.spyOn(book.reviews, "get", "get");
+      // When a caller checks whether the nested comments are loaded
+      const loaded = isLoaded(book, { reviews: "comment" });
+      // Then `isLoaded` reports the comments as loaded without calling `.get` to build a view
+      expect(loaded).toBe(true);
+      expect(getSpy).not.toHaveBeenCalled();
+    });
+
+    it("skips soft-deleted collection members when checking nested hints", async () => {
+      // Given an author with one live book and one soft-deleted book (`Author.books` excludes soft-deleted rows)
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ author_id: 1, title: "Live" });
+      await insertBook({ author_id: 1, title: "Deleted", deleted_at: new Date() });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", "books");
+      // And only the live book has reviews loaded
+      await em.load(Book, "b:1", "reviews");
+      // When a caller checks whether the author's books have reviews loaded
+      const loaded = isLoaded(author, { books: "reviews" });
+      // Then `isLoaded` ignores the soft-deleted book just like `author.books.get` does
+      expect(loaded).toBe(true);
+    });
+
+    it("checks soft-deleted collection members when the relation includes soft deletes", async () => {
+      // Given a publisher with one live author and one soft-deleted author
+      // (`Publisher.authors` sets `softDeletes: "include"`)
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+      await insertAuthor({ first_name: "Bob", publisher_id: 1, deleted_at: new Date() });
+      const em = newEntityManager();
+      const publisher = await em.load(Publisher, "p:1", "authors");
+      // And only the live author has books loaded
+      await em.load(Author, "a:1", "books");
+      // When a caller checks whether the publisher's authors have books loaded
+      const loaded = isLoaded(publisher, { authors: "books" });
+      // Then `isLoaded` reports false because `publisher.authors.get` includes the soft-deleted author
+      expect(loaded).toBe(false);
     });
   });
 

@@ -58,8 +58,8 @@ type HintRequest<E extends EntityOrId> = { entities: readonly E[]; hint: LoadHin
  * first two, and `reviews` only for the third, i.e. we can prevent over-fetching.
  */
 export function buildHintTree<E extends EntityOrId>(hints: readonly HintRequest<E>[] | LoadHint<any>): HintNode<E> {
-  // `em.find` passes only a load hint, i.e. `{ books: "reviews" }` or `["books"]`
-  if (!Array.isArray(hints) || typeof hints[0] === "string") {
+  // `em.find` passes only a load hint, i.e. `{ books: "reviews" }`, `["books"]`, or `[]`.
+  if (!Array.isArray(hints) || hints.length === 0 || typeof hints[0] === "string") {
     return newHintNode<E>("none", new Set(), [{ entities: [], hint: hints as LoadHint<any> }]);
   }
   const requests = hints as readonly HintRequest<E>[];
@@ -83,13 +83,18 @@ function newHintNode<E extends EntityOrId>(
   for (const { entities, hint } of requests) {
     // This request still counts in `requests.length` below, so we don't load `books` for its entities
     if (!hint) continue;
-    for (const [key, nestedHint] of Object.entries(normalizeHint(hint))) {
-      (requestsByKey[key] ??= []).push({ entities, hint: nestedHint });
+    // Use `for...in` instead of `Object.entries` so batched populates don't allocate entry arrays
+    // for every request, especially on empty `{}` leaf hints.
+    const normalized = normalizeHint(hint) as Record<string, LoadHint<any>>;
+    for (const key in normalized) {
+      (requestsByKey[key] ??= []).push({ entities, hint: normalized[key] });
     }
   }
 
   const hints: HintNode<E>["hints"] = {};
-  for (const [key, keyRequests] of Object.entries(requestsByKey)) {
+  // Use `for...in` instead of `Object.entries` to avoid allocating `[key, keyRequests]` tuples per node.
+  for (const key in requestsByKey) {
+    const keyRequests = requestsByKey[key];
     // A request asks for `key` at most once, so if the lengths match, every request asked for it. Its node then has the
     // same entities as this node, so share our set instead of copying it. I.e. when populating 1,000 authors with
     // `{ books: "reviews" }`, the root, `books`, and `reviews` nodes share one set of 1,000 authors.

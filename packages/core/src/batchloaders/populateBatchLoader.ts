@@ -242,7 +242,8 @@ export function populateBatchLoader(
           // Don't change the old set in place, because other nodes may still need it. I.e. the `publisher` node needs
           // the authors to find their publishers.
           node.entities = next;
-          Object.values(node.hints).forEach((node) => rewrite(node));
+          // Use `for...in` instead of `Object.values(...).forEach(...)` to avoid allocating an array and closure per node.
+          for (const childKey in node.hints) rewrite(node.hints[childKey]);
         }
 
         rewrite(tree);

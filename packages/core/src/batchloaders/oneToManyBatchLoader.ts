@@ -84,17 +84,21 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
     }
 
     // V8 over-allocates arrays that grow via `.push()`, and `OneToManyCollection._buildView` freezes them
-    // in place, which retains the extra slots. Spread each multi-child list into an exact-sized array
-    // once per owner so duplicate `parents` share the same trimmed array.
-    for (const [ownerId, list] of childrenByOwnerId) {
-      if (list.length > 1) {
-        childrenByOwnerId.set(ownerId, [...list]);
-      }
-    }
+    // in place, which retains the extra slots. Trim each multi-child list once per owner so duplicate
+    // `parents` share the same exact-sized array. Use `forEach` instead of `for (const [k, v] of map)`
+    // because destructuring map entries allocates ~232 bytes per owner in this `async` function.
+    childrenByOwnerId.forEach(trimList);
 
     // Owners with no children share `EMPTY_FROZEN` so `a1.books` marks itself loaded without allocating `[]`.
     for (let i = 0; i < parents.length; i++) {
       api.setPreloadedRelation(parents[i], fieldName, childrenByOwnerId.get(keys[i]) ?? EMPTY_FROZEN);
     }
   });
+}
+
+/** Replaces a multi-child list with an exact-sized `PACKED_ELEMENTS` copy to drop `.push()` slack. */
+function trimList<U>(list: U[], ownerId: DbId, map: Map<DbId, U[]>): void {
+  if (list.length > 1) {
+    map.set(ownerId, [...list]);
+  }
 }

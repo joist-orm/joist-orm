@@ -20,7 +20,7 @@ export class BatchLoader<K> {
     return this.#batchPromise!;
   }
 
-  loadAll(keys: K[]): Promise<void> {
+  loadAll(keys: readonly K[]): Promise<void> {
     this.#ensureBatch();
     // Avoid `push(...keys)`: spread passes each key as a separate function argument, exceeding the
     // JS engine's argument-count limit on large arrays and throwing `RangeError: Maximum call stack

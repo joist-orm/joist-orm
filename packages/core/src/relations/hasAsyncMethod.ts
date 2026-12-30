@@ -4,16 +4,10 @@ import { getMetadata } from "src/EntityMetadata.ts";
 import { type LoadHint, type Loaded, isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
-import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
+import { AbstractPropertyImpl, type PopulateLoadable } from "src/relations/AbstractPropertyImpl.ts";
 
 /** Differentiates `AsyncMethod`s from other properties in the type system. */
 export const AsyncMethodM = Symbol();
-/**
- * `em.populate` sets this key on its `load` opts, because it doesn't have the arguments for `fn`.
- *
- * When `load` sees the key, it loads the hint without calling `fn`.
- */
-export const AsyncMethodPopulateSecret = Symbol();
 
 export interface AsyncMethod<T extends Entity, A extends unknown[], V> {
   // To differentiate from AsyncProperties
@@ -51,7 +45,7 @@ export function hasAsyncMethod<T extends Entity, const H extends LoadHint<T>, A 
 
 export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends unknown[], V>
   extends AbstractPropertyImpl<T>
-  implements AsyncMethod<T, A, V>
+  implements AsyncMethod<T, A, V>, PopulateLoadable
 {
   declare [AsyncMethodM]: undefined;
 
@@ -64,21 +58,10 @@ export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends 
     this.#opts = opts;
   }
 
-  /** Loads the dependencies and runs the method. `em.populate` loads only the dependencies. */
+  /** Loads the dependencies and runs the method. */
   async load(...args: A): Promise<V> {
-    const first = args[0];
-    const isPopulate = first !== null && typeof first === "object" && AsyncMethodPopulateSecret in first;
-    if (!this.#hintLoaded) {
-      await (this.#loadPromise ??= this.entity.em
-        .populate(this.entity, this.#opts.loadHint)
-        .then(() => {
-          this.#hintLoaded = true;
-        })
-        .finally(() => {
-          this.#loadPromise = undefined;
-        }));
-    }
-    return isPopulate ? (undefined as V) : this.call(...args);
+    await this.loadForPopulate();
+    return this.call(...args);
   }
 
   get isLoaded(): boolean {
@@ -106,6 +89,20 @@ export class AsyncMethodImpl<T extends Entity, H extends LoadHint<T>, A extends 
   }
 
   // Internal API
+
+  /** Loads this method's dependencies without calling its function (see `PopulateLoadable`). */
+  async loadForPopulate(): Promise<void> {
+    if (!this.#hintLoaded) {
+      await (this.#loadPromise ??= this.entity.em
+        .populate(this.entity, this.#opts.loadHint)
+        .then(() => {
+          this.#hintLoaded = true;
+        })
+        .finally(() => {
+          this.#loadPromise = undefined;
+        }));
+    }
+  }
 
   get fieldName(): string {
     return this.#opts.fieldName;

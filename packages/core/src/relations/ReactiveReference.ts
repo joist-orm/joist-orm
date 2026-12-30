@@ -14,7 +14,7 @@ import {
   type ReactiveHint,
   convertToLoadHint,
 } from "src/reactivity/reactiveHints.ts";
-import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
+import type { PopulateLoadable, Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type Reference, failIfNewEntity, failNoId, filterDeleted } from "src/relations/Reference.ts";
@@ -131,7 +131,7 @@ export class ReactiveReferenceImpl<
   N extends never | undefined,
 >
   extends AbstractRelationImpl<T, U>
-  implements ReactiveReference<T, U, N>, Recalcable
+  implements ReactiveReference<T, U, N>, Recalcable, PopulateLoadable
 {
   declare [RelationT]: T;
   declare [RelationU]: U;
@@ -227,8 +227,13 @@ export class ReactiveReferenceImpl<
 
   // Internal API
 
+  /** Loads our stored target without loading our reactive hint (see `PopulateLoadable`). */
+  loadForPopulate(): Promise<U | N> {
+    return this.loadStored();
+  }
+
   /**
-   * Lets `em.populate` load the stored target without loading the full hint.
+   * Loads our stored target without loading our reactive hint.
    * If the reference has no stored value yet, calculate it first.
    */
   async loadStored(opts?: { withDeleted?: boolean }): Promise<U | N> {

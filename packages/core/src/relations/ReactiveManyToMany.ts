@@ -22,7 +22,7 @@ import {
   type ReactiveHint,
   convertToLoadHint,
 } from "src/reactivity/reactiveHints.ts";
-import type { Recalcable } from "src/relations/AbstractPropertyImpl.ts";
+import type { PopulateLoadable, Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
@@ -66,7 +66,7 @@ export function hasReactiveManyToMany<T extends Entity, U extends Entity, const 
 /** Tracks stored join rows separately from the dependencies needed to calculate membership. */
 export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extends ReactiveHint<T>>
   extends AbstractRelationImpl<T, U[]>
-  implements ReactiveManyToMany<T, U>, Recalcable
+  implements ReactiveManyToMany<T, U>, Recalcable, PopulateLoadable
 {
   declare [RelationT]: T;
   declare [RelationU]: U;
@@ -137,8 +137,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
 
   // Internal API
 
+  /** Loads our stored members without loading our reactive hint (see `PopulateLoadable`). */
+  loadForPopulate(): Promise<readonly U[]> {
+    return this.loadStored();
+  }
+
   /**
-   * Lets `em.populate` load the stored members without loading the full hint.
+   * Loads our stored join-table members without loading our reactive hint.
    * A new entity has no join rows to load, so we calculate its members first.
    */
   async loadStored(opts?: { withDeleted?: boolean }): Promise<readonly U[]> {

@@ -8,7 +8,7 @@ import { type LoadHint, isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
-import { AbstractPropertyImpl, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
+import { AbstractPropertyImpl, type PopulateLoadable, type Recalcable } from "src/relations/AbstractPropertyImpl.ts";
 import type { PropertyT } from "src/relations/PropertySymbols.ts";
 import { hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
@@ -108,7 +108,7 @@ export function hasReactiveField<T extends Entity, const H extends ReactiveHint<
 
 export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
   extends AbstractPropertyImpl<T>
-  implements ReactiveField<T, V>, Recalcable
+  implements ReactiveField<T, V>, Recalcable, PopulateLoadable
 {
   declare [PropertyT]: T;
 
@@ -188,11 +188,16 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
 
   // Internal API
 
+  /** Loads our stored value without loading our reactive hint (see `PopulateLoadable`). */
+  loadForPopulate(): Promise<V> {
+    return this.loadStored();
+  }
+
   /**
    * Returns our stored value without loading our load hint, even if a mutation might have changed it.
    *
-   * `em.populate` calls this. If we've never been calculated, i.e. on a new entity before its first flush,
-   * we calculate ourselves. If a mutation might have changed us and our load hint is already loaded, `.get`
+   * `loadForPopulate` and `load` call this. If we've never been calculated, i.e. on a new entity before its first
+   * flush, we calculate ourselves. If a mutation might have changed us and our load hint is already loaded, `.get`
    * still returns the latest value.
    */
   async loadStored(): Promise<V> {

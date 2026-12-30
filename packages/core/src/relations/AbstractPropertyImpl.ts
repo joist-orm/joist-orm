@@ -56,3 +56,21 @@ export interface Recalcable {
    */
   recalcSyncOrAsync(): Promise<unknown> | undefined;
 }
+
+/**
+ * Properties, async methods, and derived relations implement this interface when `em.populate` loads them
+ * differently from `.load(opts)`.
+ *
+ * - `BasePropertyImpl` (`Property`, `ReactiveProperty`) loads its dependencies and skips its callback until a caller
+ *   reads `.get`, because `em.populate` discards the return value.
+ * - `AsyncMethodImpl` and `ReactiveAsyncMethodImpl` load their dependencies without invoking their function, because
+ *   `em.populate` does not have the caller's arguments.
+ * - `ReactiveField`, `(Async)ReactiveReference`, and `ReactiveManyToMany` load their stored value instead of their
+ *   full reactive hint. That lets one derived field depend on another without loading the other's subgraph. They
+ *   ignore `forceReload` for the same reason (i.e. `em.recalc` does not recalculate every derived field in a hint).
+ * - `AsyncReactiveField` omits this interface so `em.populate` calls `.load(opts)`, because its stored value can go
+ *   stale without a tracked mutation (see `AsyncReactiveFieldImpl.load`).
+ */
+export interface PopulateLoadable {
+  loadForPopulate(opts?: { forceReload?: boolean }): Promise<unknown>;
+}

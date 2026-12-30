@@ -14,7 +14,6 @@ import {
   getMetadataForField,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
-import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { remove } from "src/utils.ts";
@@ -93,20 +92,22 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   async load(opts?: { forceReload?: boolean }): Promise<readonly E[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
-      if (this.isPreloaded) {
-        this.preload();
-      } else {
-        const loadPromise = (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this)
-          .load(this.entity)
-          .then(() => this.preload())
-          .finally(() => {
-            if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
-          }));
-        await loadPromise.catch(function load(err: any) {
-          throw appendStack(err, new Error());
-        });
-      }
+    if (
+      !this.isLoaded ||
+      // TODO Clean up in em.refresh pass
+      (opts?.forceReload &&
+        !this.entity.isNewEntity &&
+        !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
+    ) {
+      const loadPromise = (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this)
+        .load(this.entity)
+        .then(() => this.preload())
+        .finally(() => {
+          if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
+        }));
+      await loadPromise.catch(function load(err: any) {
+        throw appendStack(err, new Error());
+      });
       if (this.#pendingSet) {
         const pending = this.#pendingSet;
         this.#pendingSet = undefined;
@@ -183,15 +184,13 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return isPreloaded(this);
-  }
-
   preload(): void {
-    if (getPreloadedForLoad(this)) {
-      this.#isLoaded = true;
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-    }
+    const api = getEmInternalApi(this.entity.em);
+    api.cacheManager.invalidateForceReload(this);
+    this.#isLoaded = true;
+    // TODO Clean up in em.refresh pass
+    api.markRefreshed(this.entity, this.fieldName);
+    api.cacheManager.onAnyLoad();
   }
 
   /**

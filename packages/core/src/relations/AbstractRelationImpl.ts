@@ -26,11 +26,12 @@ export abstract class AbstractRelationImpl<T, U> extends AbstractPropertyImpl<T>
   abstract load(opts?: { forceReload?: boolean }): Promise<any>;
 
   /**
-   * Populates this relation from preloaded data in memory.
+   * Populates this relation from in-memory data without querying the database.
    *
-   * Throws by default because `isPreloaded` defaults to `false`; subclasses that support preloading override it.
+   * Reference subclasses read their target from the identity map and ignore `values`.
+   * Collection and `o2o` subclasses either take loaded rows via `values` or read from `JoinRows`.
    */
-  preload(): void {
+  preload(_values?: readonly any[]): void {
     throw new Error("Not implemented");
   }
 

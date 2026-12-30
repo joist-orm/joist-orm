@@ -392,7 +392,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   // Set while regular (pre-flush) validation rules run, so `em.find*` can fail fast (see #assertFindAllowed)
   #findRestricted: boolean = false;
   readonly #pendingPercolate = new PendingPercolateMap();
-  readonly #preloadedRelations = new EntityRelationStore();
+  // Holds loaded `o2m`/`o2o`/`m2m` results until a caller accesses the relation and creates its wrapper.
+  readonly #loadedRelations: EntityRelationStore;
   /**
    * Tracks cascade deletes.
    *
@@ -430,7 +431,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** Track `a#1`, `a#2`, etc indexes for `em.create`-d entities. */
   #createCounter: Map<string, number> | undefined = undefined;
   private __api: EntityManagerInternalApi;
-  #isRefreshing = false;
+  // TODO Clean up in em.refresh pass
+  // Records each `(entity, fieldName)` relation after `em.refresh` reloads it, so custom relations
+  // and later deep-load passes skip duplicate `forceReload` queries. It is `undefined` outside `em.refresh`.
+  #refreshedRelations: Map<EntityW, Set<string>> | undefined;
   mode: EntityManagerMode = "writes";
 
   constructor(ctx: C, opts: EntityManagerOpts<TX>);
@@ -462,6 +466,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     // Create this after replacing `#hooks` above, because it copies the reference
     this.__api = new EntityManager.#InternalApi(this, pluginManager);
+    this.#loadedRelations = new EntityRelationStore(this.__api);
   }
 
   /** Returns a read-only shallow copy of the currently-loaded entities. */
@@ -2166,7 +2171,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // just-flushed rows, instead of stale results cached earlier in this same flush.
         this.#dataloaders = {};
         this.#batchLoaders = {};
-        this.#preloadedRelations.clear();
         try {
           // `isValidating` keeps derived-field reads from creating (now-unflushable) dirty state.
           this.#isValidating = true;
@@ -2383,10 +2387,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         }
         mutatedCollections.clear();
 
-        // Reset the find/preload caches b/c data will have changed in the db
+        // Reset the find caches b/c data will have changed in the db
         this.#dataloaders = {};
         this.#batchLoaders = {};
-        this.#preloadedRelations.clear();
       }
 
       // Fixup the `deleted` field on entities that were created then immediately deleted
@@ -2488,10 +2491,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   async refresh(entity: EntityW): Promise<void>;
   async refresh(entities: ReadonlyArray<EntityW>): Promise<void>;
   async refresh(param?: EntityW | ReadonlyArray<EntityW> | { deepLoad?: boolean }): Promise<void> {
-    this.#isRefreshing = true;
+    this.#refreshedRelations = new Map();
     this.#dataloaders = {};
     this.#batchLoaders = {};
-    this.#preloadedRelations.clear();
     try {
       const deepLoad = param && "deepLoad" in param && param.deepLoad;
       let todo: EntityW[] =
@@ -2573,10 +2575,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         }
       }
     } finally {
-      this.#isRefreshing = false;
-      // `takePreloadedRelation` leaves entries cached during `em.refresh`. Clear `#preloadedRelations` here so
-      // stale entries cannot leak into later loads.
-      this.#preloadedRelations.clear();
+      this.#refreshedRelations = undefined;
     }
   }
 
@@ -2916,7 +2915,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * Like `getLoader`, but returns a `BatchLoader` where all callers in the same tick
    * share a single `Promise<void>` instead of getting per-key promises.
    *
-   * The batch function should write results via side channels (e.g. `setPreloadedRelation`).
+   * The batch function should write results via side channels (e.g. `loadedRelations.startDelivery` or `em.hydrate`).
    */
   public getBatchLoader<K>(operation: string, batchKey: string, fn: (keys: K[]) => Promise<void>): BatchLoader<K> {
     const loadersForKind = (this.#batchLoaders[operation] ??= {});
@@ -3199,26 +3198,35 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
 
       const relations = stateOf(oldEntity).__relations;
-      if (!relations) continue;
-      for (const [field, relation] of Object.entries(relations)) {
-        // With lazyRelation, custom relations are inserted into the `relations` map. Custom relations don't
-        // store any data, so we can ignore them by checking if the relation implements `import`
-        // TODO: add `import` to recursiveCollection
-        if (!("import" in relation)) continue;
-        if (oldEntity.isNewEntity) {
-          // every relation should be loaded on a new entity, so calling get should be safe
-          const oldValue = relation.get;
-          if (oldValue === undefined) continue;
-          if (Array.isArray(oldValue) && oldValue.length === 0) continue;
-          const newValue = Array.isArray(oldValue) ? mapEntities(oldValue) : mapEntity(oldValue);
-          // we may have already copied over the instance data, in which case `setFromOpts` would detect this as
-          // the same entity that's already set in data and early exit, so delete ourselves from data first
-          delete getInstanceData(newEntity).data[field];
-          (newEntity as any)[field].setFromOpts(newValue);
-        } else if (relation.isLoaded) {
-          (newEntity as any)[field].import(relation, mapEntity, mapEntities);
+      if (relations) {
+        for (const [field, relation] of Object.entries(relations)) {
+          // With lazyRelation, custom relations are inserted into the `relations` map. Custom relations don't
+          // store any data, so we can ignore them by checking if the relation implements `import`
+          // TODO: add `import` to recursiveCollection
+          if (!("import" in relation)) continue;
+          if (oldEntity.isNewEntity) {
+            // every relation should be loaded on a new entity, so calling get should be safe
+            const oldValue = relation.get;
+            if (oldValue === undefined) continue;
+            if (Array.isArray(oldValue) && oldValue.length === 0) continue;
+            const newValue = Array.isArray(oldValue) ? mapEntities(oldValue) : mapEntity(oldValue);
+            // we may have already copied over the instance data, in which case `setFromOpts` would detect this as
+            // the same entity that's already set in data and early exit, so delete ourselves from data first
+            delete getInstanceData(newEntity).data[field];
+            (newEntity as any)[field].setFromOpts(newValue);
+          } else if (relation.isLoaded) {
+            (newEntity as any)[field].import(relation, mapEntity, mapEntities);
+          }
         }
       }
+      // Copy uninstantiated loaded relations into the forked EM without instantiating wrappers on either side.
+      oldEm.#loadedRelations.forEachForEntity(oldEntity, (fieldName, children) => {
+        newEm.#loadedRelations.set(
+          newEntity,
+          fieldName,
+          children.length === 0 ? EMPTY_FROZEN : (children as readonly Entity[]).map(mapEntity),
+        );
+      });
     }
     // Inspect the top level keys in the context and replace any references from oldEm with newEm (ie, ctx.em === newEm)
     // while also replacing any entities from oldEm with their version in newEm (eg, if the user is stored in the
@@ -3336,7 +3344,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   get isRefreshing() {
-    return this.#isRefreshing;
+    return this.#refreshedRelations !== undefined;
   }
 
   get isFlushing() {
@@ -3662,26 +3670,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     joinRows(m2m: ManyToManyLike): JoinRows {
-      return getOrSet(this.#em.#joinRows, m2m.joinTableName, () => new JoinRows(m2m, this.rm));
+      return getOrSet(this.#em.#joinRows, m2m.joinTableName, () => new JoinRows(this.#em, m2m, this.rm));
     }
 
-    /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if not cached. */
-    getPreloadedRelation<U extends EntityW = EntityW>(entity: EntityW, fieldName: string): readonly U[] | undefined {
-      return this.#em.#preloadedRelations.get<U>(entity, fieldName);
-    }
-
-    /**
-     * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
-     * Removes the cache entry after reading unless `em.refresh` is active.
-     */
-    takePreloadedRelation<U extends EntityW = EntityW>(entity: EntityW, fieldName: string): readonly U[] | undefined {
-      // Keep entries during `em.refresh` so built-in relations can reuse them when custom relations force-reload.
-      return this.#em.#preloadedRelations.take<U>(entity, fieldName, this.#em.#isRefreshing);
-    }
-
-    /** Stores the preloaded children for `entity[fieldName]` in the preload cache. */
-    setPreloadedRelation(entity: EntityW, fieldName: string, children: readonly EntityW[]): void {
-      this.#em.#preloadedRelations.set(entity, fieldName, children);
+    get loadedRelations() {
+      return this.#em.#loadedRelations;
     }
 
     get isValidating() {
@@ -3710,12 +3703,24 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return this.#em.#preparedFindCache;
     }
 
-    clearPreloadedRelations() {
-      this.#em.#preloadedRelations.clear();
+    setIsRefreshing(isRefreshing: boolean) {
+      this.#em.#refreshedRelations = isRefreshing ? (this.#em.#refreshedRelations ?? new Map()) : undefined;
     }
 
-    setIsRefreshing(isRefreshing: boolean) {
-      this.#em.#isRefreshing = isRefreshing;
+    // TODO Clean up in em.refresh pass
+    isRefreshed(entity: EntityW, fieldName: string): boolean {
+      return this.#em.#refreshedRelations?.get(entity)?.has(fieldName) ?? false;
+    }
+
+    markRefreshed(entity: EntityW, fieldName: string): void {
+      const refreshed = this.#em.#refreshedRelations;
+      if (refreshed === undefined) return;
+      let fields = refreshed.get(entity);
+      if (fields === undefined) {
+        fields = new Set();
+        refreshed.set(entity, fields);
+      }
+      fields.add(fieldName);
     }
   };
 }
@@ -3893,15 +3898,8 @@ export interface EntityManagerInternalApi {
   /** Lazy fields set before they were loaded, whose db values flush loads to see if the sets changed them. */
   pendingLazyFields: Set<LazyFieldImpl<any, any>>;
 
-  /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if the relation is not preloaded. */
-  getPreloadedRelation<U extends Entity = Entity>(entity: Entity, fieldName: string): readonly U[] | undefined;
-  /**
-   * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
-   * Removes the cache entry after reading unless `em.refresh` is active.
-   */
-  takePreloadedRelation<U extends Entity = Entity>(entity: Entity, fieldName: string): readonly U[] | undefined;
-  /** Preloads `entity[fieldName]`. The collection keeps the `children` array, so don't change it afterwards. */
-  setPreloadedRelation(entity: Entity, fieldName: string, children: readonly Entity[]): void;
+  /** Stores loaded `o2m`/`o2o`/`m2m` children for uninstantiated relations and delivers batch results. */
+  readonly loadedRelations: EntityRelationStore;
 
   hooks: Hooks;
   rm: ReactionsManager;
@@ -3915,12 +3913,19 @@ export interface EntityManagerInternalApi {
   pluginManager: PluginManager;
   clearDataloaders(): void;
   readonly preparedFindCache: Map<string, PreparedFind | null>;
-  clearPreloadedRelations(): void;
   markMaybePending(entity: EntityW): void;
   unmarkMaybePending(entity: EntityW): void;
   hasAnyDeletes(): boolean;
   pendingDeleteIds(type: MaybeAbstractEntityConstructor<Entity>): readonly IdType[];
   setIsRefreshing(isRefreshing: boolean): void;
+  // TODO Clean up in em.refresh pass
+  /** Returns whether the current `em.refresh` call already reloaded `entity[fieldName]`. */
+  isRefreshed(entity: Entity, fieldName: string): boolean;
+  /**
+   * Marks `entity[fieldName]` as reloaded in the current `em.refresh` call so later `forceReload` calls
+   * skip it. Does nothing outside `em.refresh`.
+   */
+  markRefreshed(entity: Entity, fieldName: string): void;
 }
 
 export function getEmInternalApi(em: EntityManager): EntityManagerInternalApi {

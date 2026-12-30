@@ -79,24 +79,21 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
     // Group the loaded entities by their parent's `DbId`, leaving root entities under `undefined`.
     const entitiesById = groupBy(entities, (entity) => getForeignKeyDbId(entity, meta, m2o.fieldName, columnName));
 
-    // For each found parent, use the preloading infra to inject the children into the relation.
+    // For each found parent, inject the children directly into its relation.
     // Use `forEach` instead of `for (const [k, v] of map)` to avoid per-entry tuple allocations in this `async` loader.
     entitiesById.forEach((children, parentId) => {
       if (parentId !== undefined) {
         const parent = api.getEntityByDbId(meta, parentId)!;
         // `groupBy` grows arrays via `.push()`, so spread into an exact-sized `PACKED_ELEMENTS` array
         // before `OneToManyCollection._buildView` freezes it in place.
-        api.setPreloadedRelation(parent, o2m.fieldName, [...children]);
-        // I thought we could delay calling this, but currently `em.populate` calls `preload()` explicitly
-        (parent as any)[o2m.fieldName].preload();
+        (parent as any)[o2m.fieldName].preload([...children]);
       }
     });
 
     // Any entity[o2m] still not loaded must be a leaf which didn't have any children; go ahead and mark it as loaded
     for (const entity of [...parents, ...entities]) {
       if (!isLoadedCollection(entity[o2m.fieldName]) && !isLoadedOneToOneReference(entity[o2m.fieldName])) {
-        api.setPreloadedRelation(entity, o2m.fieldName, EMPTY_FROZEN);
-        entity[o2m.fieldName].preload();
+        entity[o2m.fieldName].preload(EMPTY_FROZEN);
       }
     }
   });

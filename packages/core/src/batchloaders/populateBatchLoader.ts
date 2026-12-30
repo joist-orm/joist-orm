@@ -11,9 +11,11 @@ import { type DbId } from "src/keys.ts";
 import {
   type CompiledHintPlan,
   type CompiledHintStep,
+  type CompiledM2mStep,
   type CompiledM2oStep,
+  type CompiledO2mStep,
+  type CompiledO2oStep,
   type CompiledOtherStep,
-  type CompiledRelationStep,
   compileHintPlan,
 } from "src/loading/CompiledHintPlan.ts";
 import { type LoadHint, isUnloadedM2o, m2oNotPeekable, peekCompiledM2o } from "src/loading/loadHints.ts";
@@ -179,17 +181,19 @@ const m2oPopulator: StepPopulator<CompiledM2oStep> = {
   },
 };
 
-const o2mPopulator: StepPopulator<CompiledRelationStep<"o2m">> = {
+type ReverseRelationStep = CompiledO2mStep | CompiledO2oStep | CompiledM2mStep;
+
+const o2mPopulator: StepPopulator<CompiledO2mStep> = {
   load: loadReverseRelation,
-  collectChildren(_ctx, entities, step) {
+  collectChildren(ctx, entities, step) {
     // Each child's FK points to at most one parent, and `entities` are unique, so push straight into an array
     // without allocating a `Set`.
     const next: Entity[] = [];
     for (let i = 0; i < entities.length; i++) {
       const entity = entities[i];
-      // `loadedMembers` avoids sorting and freezing a `.get` view while keeping deleted rows (see `getRawChildValue`).
-      const members = (entity as any)[step.key].loadedMembers as readonly Entity[] | ReadonlySet<Entity> | undefined;
-      if (members === undefined) fail(`${entity}.${step.key} was not loaded during populate`);
+      // `getMembersOrFail` reads `loadedMembers` or `#loadedRelations` directly to avoid sorting and freezing `.get`
+      // views while keeping deleted rows (see `getRawChildValue`).
+      const members = ctx.api.loadedRelations.getMembersOrFail(entity, step.key);
       if (Array.isArray(members)) {
         for (let j = 0; j < members.length; j++) next.push(members[j]);
       } else {
@@ -200,28 +204,25 @@ const o2mPopulator: StepPopulator<CompiledRelationStep<"o2m">> = {
   },
 };
 
-const o2oPopulator: StepPopulator<CompiledRelationStep<"o2o">> = {
+const o2oPopulator: StepPopulator<CompiledO2oStep> = {
   load: loadReverseRelation,
-  collectChildren(_ctx, entities, step) {
+  collectChildren(ctx, entities, step) {
     // Each child's FK points to at most one parent, and `entities` are unique, so skip allocating a `Set`.
     const next: Entity[] = [];
     for (let i = 0; i < entities.length; i++) {
-      const child = (entities[i] as any)[step.key].getWithDeleted;
+      const child = ctx.api.loadedRelations.getOneOrFail(entities[i], step.key);
       if (child != null) next.push(child);
     }
     return next;
   },
 };
 
-const m2mPopulator: StepPopulator<CompiledRelationStep<"m2m">> = {
+const m2mPopulator: StepPopulator<CompiledM2mStep> = {
   load: loadReverseRelation,
-  collectChildren(_ctx, entities, step) {
+  collectChildren(ctx, entities, step) {
     const next = new Set<Entity>();
     for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      const members = (entity as any)[step.key].loadedMembers as readonly Entity[] | ReadonlySet<Entity> | undefined;
-      if (members === undefined) fail(`${entity}.${step.key} was not loaded during populate`);
-      addChildren(next, members);
+      addChildren(next, ctx.api.loadedRelations.getMembersOrFail(entities[i], step.key));
     }
     return next.size === 0 ? EMPTY_FROZEN : [...next];
   },
@@ -265,48 +266,41 @@ const stepPopulators: {
 };
 
 /**
- * Queues unloaded `o2m`, `o2o`, or `m2m` relations for `entities` in one `loadAll()` batch call, and preloads them
- * once the batch settles.
+ * Queues unloaded `o2m`, `o2o`, or `m2m` relations for `entities` in one `loadAll()` batch call.
  *
- * New entities have no database rows to query, so they delegate to `relation.load(opts)`.
+ * The batchloader delivers results directly to existing relation wrappers or stores them in `#loadedRelations` for
+ * uninstantiated relations. We skip new entities even on `forceReload` because they have no database rows to load.
  */
 function loadReverseRelation(
   ctx: PopulateContext,
   entities: readonly Entity[],
-  step: CompiledRelationStep,
+  step: ReverseRelationStep,
   promises: Promise<unknown>[],
 ): void {
-  const { em, forceReload, opts } = ctx;
+  const { em, api, forceReload } = ctx;
   let parents: Entity[] | undefined;
-  let firstRelation: any;
-  let relationsToPreload: { preload(): void }[] | undefined;
+  let m2mKeys: ManyToManyBatchKey[] | undefined;
+  const m2mColumnName = step.kind === "m2m" ? step.m2mMeta.columnName : undefined;
 
   for (let i = 0; i < entities.length; i++) {
     const entity = entities[i];
-    const relation = (entity as any)[step.key];
-    if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
-    if (!entity.isNewEntity) {
-      (parents ??= []).push(entity);
-      firstRelation ??= relation;
-      (relationsToPreload ??= []).push(relation);
+    if (getInstanceData(entity).isNewEntity) continue;
+    // TODO Clean up in em.refresh pass
+    if (api.loadedRelations.isLoaded(entity, step.key) && (!forceReload || api.isRefreshed(entity, step.key))) {
       continue;
     }
-    promises.push(relation.load(opts));
+    if (m2mColumnName !== undefined) (m2mKeys ??= []).push({ columnName: m2mColumnName, entity });
+    else (parents ??= []).push(entity);
   }
 
-  if (parents !== undefined && relationsToPreload !== undefined) {
-    let batchPromise: Promise<unknown>;
-    if (step.kind === "m2m") {
-      const columnName = firstRelation.columnName as string;
-      const m2mKeys = new Array<ManyToManyBatchKey>(parents.length);
-      for (let i = 0; i < parents.length; i++) m2mKeys[i] = { columnName, entity: parents[i] };
-      batchPromise = manyToManyBatchLoader(em, firstRelation).loadAll(m2mKeys);
-    } else {
-      const loader =
-        step.kind === "o2m" ? oneToManyBatchLoader(em, firstRelation) : oneToOneBatchLoader(em, firstRelation);
-      batchPromise = loader.loadAll(parents);
-    }
-    promises.push(batchPromise.then(() => preloadAll(relationsToPreload)));
+  if (step.kind === "m2m") {
+    if (m2mKeys !== undefined) promises.push(manyToManyBatchLoader(em, step.m2mMeta).loadAll(m2mKeys));
+  } else if (parents !== undefined) {
+    const loader =
+      step.kind === "o2m"
+        ? oneToManyBatchLoader(em, step.ownerMeta, step.field)
+        : oneToOneBatchLoader(em, step.ownerMeta, step.field);
+    promises.push(loader.loadAll(parents));
   }
 }
 

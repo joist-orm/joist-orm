@@ -19,7 +19,6 @@ import {
   toDbId,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
-import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type CollectionExtra, HAS_BEEN_SET, IS_LOADED, newCollectionExtra } from "src/relations/Collection.ts";
 import { mapEntities, selectCollectionView } from "src/relations/collectionViews.ts";
@@ -64,39 +63,51 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   constructor(entity: T, field: OneToManyField) {
     super(entity);
     this.#field = field;
-    if (getInstanceData(entity).isOrWasNew) {
+    const data = getInstanceData(entity);
+    if (data.isOrWasNew) {
       this.#flags = IS_LOADED;
-      this.#loaded = EMPTY_FROZEN;
+      // After `em.flush()`, `em.populate(..., { forceReload: true })` can store reloaded rows in `#loadedRelations`.
+      // Skip `getEmInternalApi` on new entities because `getProperties` constructs fake instances without an EM.
+      const loaded = !data.isNewEntity
+        ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.fieldName)
+        : undefined;
+      this.#loaded = loaded ?? EMPTY_FROZEN;
     } else {
       this.#flags = 0;
-      const pending = getEmInternalApi(entity.em).pendingPercolate.take(entity, this.fieldName);
+      const api = getEmInternalApi(entity.em);
+      const pending = api.pendingPercolate.take(entity, this.fieldName);
       if (pending && (pending.adds.length > 0 || pending.removes.length > 0)) {
         const extra = this._getExtra();
         if (pending.adds.length > 0) extra.added = new Set(pending.adds as U[]);
         if (pending.removes.length > 0) extra.removed = new Set(pending.removes as U[]);
       }
+      // If `em.populate` already stored rows in `#loadedRelations`, apply them after taking `pendingPercolate`
+      // edits so `_applyLoad` merges them.
+      const loaded = api.loadedRelations.take<U>(entity, this.fieldName);
+      if (loaded !== undefined) this._applyLoad(loaded);
     }
   }
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
-      if (this.isPreloaded) {
-        this.preload();
-      } else {
-        const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this)
-          .load(this.entity)
-          .then(() => this.preload())
-          .finally(() => {
-            if (this.#extra?.loadPromise === loadPromise) {
-              this.#extra.loadPromise = undefined;
-              this._maybeClearExtra();
-            }
-          }));
-        await loadPromise.catch(function load(err: any) {
-          throw appendStack(err as Error, new Error());
-        });
-      }
+    if (
+      !this.isLoaded ||
+      // TODO Clean up in em.refresh pass
+      (opts?.forceReload &&
+        !this.entity.isNewEntity &&
+        !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
+    ) {
+      const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this.meta, this.#field)
+        .load(this.entity)
+        .finally(() => {
+          if (this.#extra?.loadPromise === loadPromise) {
+            this.#extra.loadPromise = undefined;
+            this._maybeClearExtra();
+          }
+        }));
+      await loadPromise.catch(function load(err: any) {
+        throw appendStack(err as Error, new Error());
+      });
     }
     return opts?.withDeleted ? this.getWithDeleted : this.get;
   }
@@ -228,18 +239,15 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return isPreloaded(this);
-  }
-
-  preload(): void {
-    // `getPreloadedForLoad` checks `isLoaded` and `hasBeenSet` to skip invalidating caches on a first load.
+  preload(values: readonly U[]): void {
+    const api = getEmInternalApi(this.entity.em);
+    // `invalidateForceReload` checks `isLoaded` and `hasBeenSet` to skip invalidating caches on a first load.
     // Call it before `_applyLoad` sets `IS_LOADED`.
-    const preloaded = getPreloadedForLoad<U>(this);
-    if (preloaded) {
-      this._applyLoad(preloaded);
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-    }
+    api.cacheManager.invalidateForceReload(this);
+    this._applyLoad(values);
+    // TODO Clean up in em.refresh pass
+    api.markRefreshed(this.entity, this.fieldName);
+    api.cacheManager.onAnyLoad();
   }
 
   /**

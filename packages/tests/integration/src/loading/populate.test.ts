@@ -14,10 +14,12 @@ import {
   insertAuthor,
   insertBook,
   insertBookReview,
+  insertBookToTag,
   insertComment,
   insertLargePublisher,
   insertPublisher,
   insertSmallPublisher,
+  insertTag,
   update,
 } from "src/entities/inserts";
 import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
@@ -631,6 +633,121 @@ describe("em.populate", () => {
     expect(second).toBe(ann);
     expect(first.books.get.map((b) => b.title)).toEqual(["b1"]);
     expect(bookIdsQueried).toEqual([[1]]);
+  });
+
+  it("loads o2m, o2o, and m2m relations without instantiating wrappers and keeps them loaded after flush", async () => {
+    // Given an author with a book, a tag, a book review, and a review comment
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertTag({ name: "t1" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertComment({ text: "c1", parent_book_review_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    const hint = { books: { tags: {}, reviews: "comment" } } as const;
+    // When the caller populates the graph twice without touching the relation properties
+    await em.populate(ann, hint);
+    resetQueryCount();
+    await em.populate(ann, hint);
+    // Then the second em.populate call runs zero queries and leaves Ann's __relations undefined
+    expect(numberOfQueries).toEqual(0);
+    expect((ann as any).__relations).toBeUndefined();
+    // When the caller flushes an unrelated field change and populates Ann again
+    ann.firstName = "Ann2";
+    await em.flush();
+    resetQueryCount();
+    const loadedAnn = await em.populate(ann, hint);
+    // Then em.populate runs zero queries and the wrappers adopt the previously loaded children
+    expect(numberOfQueries).toEqual(0);
+    expect(loadedAnn.books.get[0].tags.get.map((t) => t.name)).toEqual(["t1"]);
+    expect(loadedAnn.books.get[0].reviews.get[0].comment.get?.text).toEqual("c1");
+  });
+
+  it("reuses uninstantiated loaded relations after em.fork without querying", async () => {
+    // Given the caller populated Ann's books and tags without accessing those relations
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertTag({ name: "t1" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    await em.populate(ann, { books: "tags" });
+    // When the caller forks the EntityManager
+    const forkedEm = em.fork();
+    const forkedAnn = forkedEm.getEntity("a:1") as Author;
+    // Then both EntityManagers leave Ann's __relations undefined
+    expect((ann as any).__relations).toBeUndefined();
+    expect((forkedAnn as any).__relations).toBeUndefined();
+    // When the caller populates the forked author's books and tags
+    resetQueryCount();
+    const loadedForked = await forkedEm.populate(forkedAnn, { books: "tags" });
+    // Then forkedEm runs zero queries and returns its own book and tag instances
+    expect(numberOfQueries).toEqual(0);
+    expect(loadedForked.books.get[0].em).toBe(forkedEm);
+    expect(loadedForked.books.get[0].tags.get.map((t) => t.name)).toEqual(["t1"]);
+  });
+
+  it("reloads uninstantiated relations when em.refresh runs", async () => {
+    // Given the caller populated Ann's books without accessing ann.books
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    await em.populate(ann, "books");
+    // And another process inserts a second book for Ann
+    await insertBook({ title: "b2", author_id: 1 });
+    // When the caller refreshes the EntityManager
+    await em.refresh();
+    // Then Ann's books reflect both the original and newly inserted books
+    expect((ann.books as any).get.map((b: Book) => b.title)).toEqual(["b1", "b2"]);
+  });
+
+  it("includes uncommitted m2o edits when populating an uninstantiated o2m", async () => {
+    // Given the caller reassigns Ann's book to Bob before loading Bob
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1");
+    book.author.id = "a:2";
+    const bob = await em.load(Author, "a:2");
+    // When the caller populates Bob's books before accessing bob.books
+    const loadedBob = await em.populate(bob, { books: "comments" });
+    // Then Bob's books include the reassigned book
+    expect(loadedBob.books.get.map((b) => b.title)).toEqual(["b1"]);
+  });
+
+  it("reloads an uninstantiated collection when populate runs with forceReload", async () => {
+    // Given the caller populated Ann's books without accessing ann.books
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    await em.populate(ann, "books");
+    // And another process inserts a second book for Ann
+    await insertBook({ title: "b2", author_id: 1 });
+    // When the caller populates Ann's books with forceReload
+    const loadedAnn = await em.populate(ann, { hint: "books", forceReload: true });
+    // Then Ann's books include the newly inserted book
+    expect(loadedAnn.books.get.map((b) => b.title)).toEqual(["b1", "b2"]);
+  });
+
+  it("skips querying a flushed new entity's uninstantiated relation, and reloads it with forceReload", async () => {
+    // Given the caller creates and flushes Ann without accessing ann.books
+    const em = newEntityManager();
+    const ann = newAuthor(em, { firstName: "Ann" });
+    await em.flush();
+    // When the caller populates Ann's books normally
+    resetQueryCount();
+    await em.populate(ann, { books: "comments" });
+    // Then em.populate runs zero queries because the flushed new entity starts with empty loaded collections
+    expect(numberOfQueries).toEqual(0);
+    // When another process inserts a book for Ann and the caller populates with forceReload
+    await insertBook({ title: "b1", author_id: 1 });
+    const loadedAnn = await em.populate(ann, { hint: { books: "comments" }, forceReload: true });
+    // Then Ann's books adopt the reloaded book instead of resetting to empty
+    expect(loadedAnn.books.get.map((b) => b.title)).toEqual(["b1"]);
   });
   it("doesn't deadlock on recursive properties", async () => {
     await insertAuthor({ first_name: "a1" });

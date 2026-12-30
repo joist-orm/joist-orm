@@ -3,7 +3,7 @@ import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type ManyToManyLike, type ParsedFindQuery } from "src/index.ts";
-import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
+import { abbreviation } from "src/utils.ts";
 
 export const enumCollectionLoadOperation = "enum-collection-load";
 
@@ -15,7 +15,7 @@ export function enumCollectionBatchLoader(em: EntityManager, collection: ManyToM
 }
 
 async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities: Entity[]): Promise<void> {
-  const { meta, columnName, otherColumnName, joinTableName, hasJoinTableId, fieldName } = collection;
+  const { meta, columnName, otherColumnName, joinTableName, hasJoinTableId } = collection;
   const api = getEmInternalApi(em);
   const joinRows = api.joinRows(collection);
 
@@ -50,10 +50,4 @@ async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities
     entities.map((entity) => [columnName, entity]),
     rows,
   );
-
-  // `EnumCollectionImpl` reads its codes from `JoinRows` and ignores the preloaded array.
-  // Pass `EMPTY_FROZEN` only so `EnumCollectionImpl.preload()` marks the collection loaded.
-  for (const entity of entities) {
-    api.setPreloadedRelation(entity, fieldName, EMPTY_FROZEN);
-  }
 }

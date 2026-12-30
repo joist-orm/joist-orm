@@ -1,6 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import type { Entity } from "src/Entity.ts";
-import { getEmInternalApi } from "src/EntityManager.ts";
+import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import {
   type EntityMetadata,
   type ManyToManyEnumField,
@@ -26,7 +26,6 @@ import { EMPTY_FROZEN } from "src/utils.ts";
  * `otherMeta`/`otherFieldName`, since enums have no reverse collection to keep in sync).
  */
 export type ManyToManyLike = {
-  entity: Entity;
   joinTableName: string;
   columnName: string;
   otherColumnName: string;
@@ -44,6 +43,9 @@ export type ManyToManyLike = {
 
 /** Only collections that change join rows need the owner's field to trigger reactions. */
 type WritableManyToMany = ManyToManyLike & { readonly field: ManyToManyField | ManyToManyEnumField };
+
+/** Only `importRows` needs the owning entity instance on both source and destination collections. */
+type ManyToManyWithEntity = ManyToManyLike & { readonly entity: Entity };
 
 /** The value of a join row's column: an `Entity`, or an enum's numeric id for `EnumCollection`s. */
 export type JoinColumnValue = Entity | number;
@@ -63,6 +65,7 @@ export class JoinRows {
   private readonly index: ManyToManyIndex;
 
   constructor(
+    private readonly em: EntityManager,
     // This could be either side of the m2m relation, depending on which is accessed first.
     // Regardless of which m2m side, we still have a single `JoinRows` instance in memory per m2m table.
     readonly m2m: ManyToManyLike,
@@ -164,7 +167,7 @@ export class JoinRows {
    * I.e. if another writer removed red and we just added blue, importing their empty list
    * drops red but leaves our pending insert for blue.
    */
-  importRows(m2m: ManyToManyLike, source: ManyToManyLike, mapEntity: (entity: Entity) => Entity): void {
+  importRows(m2m: ManyToManyWithEntity, source: ManyToManyWithEntity, mapEntity: (entity: Entity) => Entity): void {
     const { entity, columnName, otherColumnName } = m2m;
     const sourceRows = getEmInternalApi(source.entity.em).joinRows(source);
 
@@ -203,7 +206,7 @@ export class JoinRows {
 
   /** Look up/create our internal JoinRow psuedo-entities for the db rows. */
   async loadRows(tuples: [string, Entity][], dbRows: any[]): Promise<void> {
-    const { em } = this.m2m.entity;
+    const { em } = this;
     const api = getEmInternalApi(em);
     const { columnName: column1, otherColumnName: column2, meta: meta1, otherMeta: meta2, otherEnum } = this.m2m;
 
@@ -365,7 +368,7 @@ export class JoinRows {
    * since enum other-sides have no `em`/reverse-field to keep in sync.
    */
   #reactToChange(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
-    const { em } = this.m2m.entity;
+    const { em } = this;
     const api = getEmInternalApi(e1.em);
     const { field } = m2m;
     api.cacheManager.invalidateField(field);

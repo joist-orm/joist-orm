@@ -2,28 +2,26 @@ import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
-import { type OneToOneField, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type OneToOneField } from "src/EntityMetadata.ts";
 import { type DbId, type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/index.ts";
-import { type OneToOneReferenceImpl } from "src/relations/OneToOneReference.ts";
-import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation, maybeDedupe } from "src/utils.ts";
 
 export const oneToOneLoadOperation = "o2o-load";
 
-export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
-  em: EntityManager,
-  reference: OneToOneReferenceImpl<T, U>,
-): BatchLoader<Entity> {
-  const meta = getMetadata(reference.entity);
-  const batchKey = `${meta.tableName}-${reference.fieldName}`;
-  return em.getBatchLoader(oneToOneLoadOperation, batchKey, async (parents) => {
-    const { otherMeta, otherFieldName } = reference;
+/** Batches child queries for `meta`'s `o2o` field without requiring `OneToOneReferenceImpl` wrappers. */
+export function oneToOneBatchLoader(em: EntityManager, meta: EntityMetadata, o2o: OneToOneField): BatchLoader<Entity> {
+  const { fieldName, otherFieldName } = o2o;
+  const batchKey = `${meta.tableName}-${fieldName}`;
+  return em.getBatchLoader(oneToOneLoadOperation, batchKey, async (rawParents) => {
+    // Dedupe so duplicate parents do not call `delivery.deliver` twice and falsely invalidate caches.
+    const parents = maybeDedupe(rawParents);
+    const otherMeta = o2o.otherMetadata();
 
     const keys = new Array<DbId>(parents.length);
     for (let i = 0; i < parents.length; i++) keys[i] = getDbId(parents[i])!;
 
     const alias = abbreviation(otherMeta.tableName);
-    const o2o = meta.allFields[reference.fieldName] as OneToOneField;
-    const other = otherMeta.allFields[reference.otherFieldName];
+    const other = otherMeta.allFields[otherFieldName];
     const query: ParsedFindQuery = {
       selects: [`"${alias}".*`],
       tables: [{ alias, join: "primary", table: otherMeta.tableName }],
@@ -49,16 +47,18 @@ export function oneToOneBatchLoader<T extends Entity, U extends Entity>(
     const children = api.hydrateAndFinalize(otherMeta.cstr, rowData);
 
     const isPoly = other.kind === "poly";
-    const childByOwnerId = new Map<DbId, U>();
+    const childByOwnerId = new Map<DbId, Entity>();
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       const ownerDbId = getForeignKeyDbId(child, meta, otherFieldName, o2o.otherColumnName, isPoly);
       if (ownerDbId !== undefined) childByOwnerId.set(ownerDbId, child);
     }
 
+    const delivery = api.loadedRelations.startDelivery(o2o);
     for (let i = 0; i < parents.length; i++) {
       const found = childByOwnerId.get(keys[i]);
-      api.setPreloadedRelation(parents[i], reference.fieldName as string, found ? [found] : EMPTY_FROZEN);
+      delivery.deliver(parents[i], found ? [found] : EMPTY_FROZEN);
     }
+    delivery.finish();
   });
 }

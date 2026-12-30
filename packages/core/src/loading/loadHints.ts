@@ -31,6 +31,7 @@ import type {
   Relation,
 } from "src/relations/index.ts";
 import type { LoadedOneToOneReference } from "src/relations/OneToOneReference.ts";
+import { unloaded } from "src/relations/ReferenceSymbols.ts";
 import type { OptsOf } from "src/typeMap.ts";
 import { type MaybePromise, type NullOrDefinedOr, fail } from "src/utils.ts";
 
@@ -473,8 +474,8 @@ function isPlanLoaded(entity: Entity, plan: CompiledHintPlan, api: EntityManager
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    if (step.kind === "m2o" || step.kind === "o2o") {
-      if (step.kind === "m2o" && peekM2o) {
+    if (step.kind === "m2o") {
+      if (peekM2o) {
         const peeked = peekCompiledM2o(entity, step, api);
         if (peeked !== m2oNotPeekable) {
           if (isUnloadedM2o(peeked)) return false;
@@ -492,14 +493,20 @@ function isPlanLoaded(entity: Entity, plan: CompiledHintPlan, api: EntityManager
         if (target && !isPlanLoaded(target, step.nested, api, flags)) return false;
       }
     } else if (step.kind === "o2m" || step.kind === "m2m") {
-      const relation = (entity as any)[step.key];
-      if (!relation || !relation.isLoaded) return false;
+      // Read existing `loadedMembers` or `#loadedRelations` directly so load checks neither allocate wrappers
+      // nor build, sort, and freeze `.get` views (see `getRawChildValue`).
+      const members = api.loadedRelations.getMembers(entity, step.key);
+      if (members === undefined) return false;
       if (step.nested !== undefined) {
-        // Read `loadedMembers` directly so we skip building, sorting, and freezing a `.get` view (see
-        // `getRawChildValue`). Skip soft-deleted children unless `INCLUDE_SOFT_DELETED` is set or the
-        // collection itself includes them.
         const excludeSoftDeleted = !includeSoftDeleted && step.excludeSoftDeleted;
-        if (!isPlanLoadedMembers(relation.loadedMembers, step.nested, api, flags, excludeSoftDeleted)) return false;
+        if (!isPlanLoadedMembers(members, step.nested, api, flags, excludeSoftDeleted)) return false;
+      }
+    } else if (step.kind === "o2o") {
+      // Read the existing wrapper or `#loadedRelations` directly so load checks do not allocate `o2o` wrappers.
+      const target = api.loadedRelations.getOne(entity, step.key, false);
+      if (target === unloaded) return false;
+      if (step.nested !== undefined && target !== undefined && !isPlanLoaded(target, step.nested, api, flags)) {
+        return false;
       }
     } else {
       // A subtype-only `m2o` compiles as `"other"` when `plan` uses a base or unknown `meta`, so `isPlanLoaded`

@@ -206,6 +206,19 @@ export class CacheManager {
     this.#bumpVersions(targetIds);
   }
 
+  /**
+   * Updates cache versions after a batch load stores results for `field` in `#loadedRelations`.
+   * Invalidates caches that depend on `field` when `hadReload` is true because a reload replaced earlier data.
+   */
+  onBatchRelationLoad(field: Field, hadReload: boolean): void {
+    if (hadReload) {
+      this.invalidateRelations([field]);
+    } else {
+      this.#loadVersion++;
+    }
+    this.onAnyLoad();
+  }
+
   /** Invalidates caches that depend on imported relations once the entire graph is readable. */
   invalidateRelations(fields: Iterable<Field>): void {
     this.invalidateAnyWrite();

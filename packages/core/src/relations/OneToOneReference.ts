@@ -2,7 +2,7 @@ import { getDbId } from "src/BaseEntity.ts";
 import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
-import { type EntityMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, getMetadata, getMetadataForField } from "src/EntityMetadata.ts";
 import { setField } from "src/fields.ts";
 import {
   type IdOf,
@@ -15,7 +15,6 @@ import {
   getInstanceData,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
-import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import type { ManyToOneReference } from "src/relations/ManyToOneReference.ts";
@@ -108,20 +107,31 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
   constructor(entity: T, field: OneToOneField) {
     super(entity);
     this.#field = field;
-    this.#value = getInstanceData(entity).isOrWasNew ? undefined : unloaded;
+    const data = getInstanceData(entity);
+    // Adopt any `#loadedRelations` target while skipping `getProperties` fake instances (see `OneToManyCollection`).
+    const loaded = !data.isNewEntity
+      ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.fieldName)
+      : undefined;
+    this.#value = loaded !== undefined ? loaded[0] : data.isOrWasNew ? undefined : unloaded;
   }
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    if ((!this.isLoaded || opts?.forceReload) && !this.entity.isNewEntity) {
-      if (!this.isPreloaded) {
-        try {
-          await oneToOneBatchLoader(this.entity.em, this).load(this.entity);
-        } catch (err) {
-          throw appendStack(err as Error, new Error());
-        }
+    if (
+      (!this.isLoaded ||
+        // TODO Clean up in em.refresh pass
+        (opts?.forceReload && !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))) &&
+      !this.entity.isNewEntity
+    ) {
+      try {
+        await oneToOneBatchLoader(
+          this.entity.em,
+          getMetadataForField(getMetadata(this.entity), this.fieldName),
+          this.#field,
+        ).load(this.entity);
+      } catch (err) {
+        throw appendStack(err as Error, new Error());
       }
-      this.preload();
     }
     return filterDeleted(this._loadedValue(), opts?.withDeleted === true);
   }
@@ -190,18 +200,13 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return isPreloaded(this);
-  }
-
-  preload(): void {
-    const preloaded = getPreloadedForLoad<U>(this);
-    // Concurrent loads share one batch, so the first call consumes the entry and later calls get `undefined`.
-    // Skip applying `undefined` so a later call does not overwrite `#value`.
-    if (preloaded !== undefined) {
-      this.#value = preloaded[0];
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-    }
+  preload(values: readonly U[]): void {
+    const api = getEmInternalApi(this.entity.em);
+    api.cacheManager.invalidateForceReload(this);
+    this.#value = values[0];
+    // TODO Clean up in em.refresh pass
+    api.markRefreshed(this.entity, this.fieldName);
+    api.cacheManager.onAnyLoad();
   }
 
   import(source: OneToOneReferenceImpl<T, U>, findEntity: (e: U) => U): void {

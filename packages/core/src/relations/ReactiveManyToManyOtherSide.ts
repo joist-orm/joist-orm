@@ -14,7 +14,6 @@ import {
   getMetadataForField,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
-import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache } from "src/relations/relationVisibility.ts";
@@ -61,10 +60,13 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.#isLoaded || opts?.forceReload) {
+    if (
+      !this.#isLoaded ||
+      // TODO Clean up in em.refresh pass
+      (opts?.forceReload && !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
+    ) {
       await (this.#loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
         .load({ columnName: this.columnName, entity: this.entity })
-        .then(() => this.preload())
         .finally(() => {
           this.#loadPromise = undefined;
         }));
@@ -90,17 +92,13 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    // Only the controlling side derives membership; this inverse just reads its materialized rows.
-    // Unlike ReactiveManyToMany, there is no derivation for populate's preload shortcut to skip.
-    return isPreloaded(this);
-  }
-
   preload(): void {
-    if (getPreloadedForLoad(this)) {
-      this.#isLoaded = true;
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
-    }
+    const api = getEmInternalApi(this.entity.em);
+    api.cacheManager.invalidateForceReload(this);
+    this.#isLoaded = true;
+    // TODO Clean up in em.refresh pass
+    api.markRefreshed(this.entity, this.fieldName);
+    api.cacheManager.onAnyLoad();
   }
 
   import(other: ReactiveManyToManyOtherSideImpl<T, U>, mapEntity: (entity: Entity) => Entity): void {

@@ -12,7 +12,6 @@ The source root holds the central entity model, EntityManager, metadata, configu
 | `drivers/`      | Driver contracts, driver-facing helpers, entity write generation, and ID assignment              |
 | `dataloaders/`  | Find and lens batching and execution adapters                                                    |
 | `batchloaders/` | Entity and relation loading batches                                                              |
-| `preloading/`   | Planning and hydrating joined/preloaded entity graphs                                            |
 | `relations/`    | Relation and derived-property implementations                                                    |
 | `plugins/`      | Built-in EntityManager plugins                                                                   |
 | `logging/`      | Factory, field, and reaction logging                                                             |

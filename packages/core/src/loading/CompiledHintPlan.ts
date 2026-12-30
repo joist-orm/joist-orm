@@ -1,4 +1,12 @@
-import { type EntityMetadata, type Field, getBaseMeta } from "src/EntityMetadata.ts";
+import {
+  type EntityMetadata,
+  type Field,
+  type OneToManyField,
+  type OneToOneField,
+  getBaseMeta,
+  getMetadataForField,
+} from "src/EntityMetadata.ts";
+import { type ManyToManyLike } from "src/flush/JoinRows.ts";
 import { type LoadHint } from "src/loading/loadHints.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { isPolyHint } from "src/reactivity/reactiveHints.ts";
@@ -51,15 +59,40 @@ export type CompiledM2oStep = {
 };
 
 /**
- * Shared step for non-derived `o2m`, `o2o`, and `m2m` relations.
- *
- * These relations have no FK column on the owning row, so walkers check their relation wrapper directly
- * and only need `key` and `excludeSoftDeleted`.
+ * Specialized step for an `o2m` field. Carries `ownerMeta` and `field` so `populateBatchLoader` calls
+ * `oneToManyBatchLoader` without instantiating wrappers.
  */
-export type CompiledRelationStep<K extends "o2m" | "o2o" | "m2m" = "o2m" | "o2o" | "m2m"> = {
-  readonly kind: K;
+export type CompiledO2mStep = {
+  readonly kind: "o2m";
   readonly key: string;
-  /** True when `.get` hides soft-deleted members (non-`o2o` collections targeting a soft-deletable entity). */
+  readonly ownerMeta: EntityMetadata;
+  readonly field: OneToManyField;
+  /** True when `.get` hides soft-deleted members on this collection. */
+  readonly excludeSoftDeleted: boolean;
+  readonly nested: CompiledHintPlan | undefined;
+};
+
+/**
+ * Specialized step for an `o2o` field. Carries `ownerMeta` and `field` so `populateBatchLoader` calls
+ * `oneToOneBatchLoader` without instantiating wrappers.
+ */
+export type CompiledO2oStep = {
+  readonly kind: "o2o";
+  readonly key: string;
+  readonly ownerMeta: EntityMetadata;
+  readonly field: OneToOneField;
+  readonly nested: CompiledHintPlan | undefined;
+};
+
+/**
+ * Specialized step for an `m2m` field. Carries `m2mMeta` so `populateBatchLoader` calls `manyToManyBatchLoader`
+ * without instantiating wrappers.
+ */
+export type CompiledM2mStep = {
+  readonly kind: "m2m";
+  readonly key: string;
+  readonly m2mMeta: ManyToManyLike;
+  /** True when `.get` hides soft-deleted members on this collection. */
   readonly excludeSoftDeleted: boolean;
   readonly nested: CompiledHintPlan | undefined;
 };
@@ -79,9 +112,9 @@ export type CompiledOtherStep = {
 
 export type CompiledHintStep =
   | CompiledM2oStep
-  | CompiledRelationStep<"o2m">
-  | CompiledRelationStep<"o2o">
-  | CompiledRelationStep<"m2m">
+  | CompiledO2mStep
+  | CompiledO2oStep
+  | CompiledM2mStep
   | CompiledOtherStep;
 
 // Tier 1: Fast identity lookup for stable hint objects (i.e. module-level constants and derived-field `loadHint`s)
@@ -212,7 +245,7 @@ function compileStep(
 
   // Derived `m2o` and `m2m` fields (such as `ReactiveReference` and `ReactiveManyToMany`) load through `loadStored()`
   // instead of SQL batch loaders, so they fall through to `"other"`.
-  if (field !== undefined && otherMeta !== undefined) {
+  if (field !== undefined && meta !== undefined && otherMeta !== undefined) {
     if (field.kind === "m2o" && !field.derived) {
       return {
         kind: "m2o",
@@ -223,11 +256,37 @@ function compileStep(
         nested,
       };
     }
-    if (field.kind === "o2o") {
-      return { kind: "o2o", key, excludeSoftDeleted: false, nested };
+    if (field.kind === "o2m") {
+      return {
+        kind: "o2m",
+        key,
+        ownerMeta: getMetadataForField(meta, key),
+        field,
+        excludeSoftDeleted: fieldExcludesSoftDeleted(field, otherMeta),
+        nested,
+      };
     }
-    if (field.kind === "o2m" || (field.kind === "m2m" && !field.derived)) {
-      return { kind: field.kind, key, excludeSoftDeleted: fieldExcludesSoftDeleted(field, otherMeta), nested };
+    if (field.kind === "o2o") {
+      return { kind: "o2o", key, ownerMeta: getMetadataForField(meta, key), field, nested };
+    }
+    if (field.kind === "m2m" && !field.derived) {
+      const ownerMeta = getMetadataForField(meta, key);
+      return {
+        kind: "m2m",
+        key,
+        excludeSoftDeleted: fieldExcludesSoftDeleted(field, otherMeta),
+        m2mMeta: {
+          joinTableName: field.joinTableName,
+          columnName: field.columnNames[0],
+          otherColumnName: field.columnNames[1],
+          fieldName: field.fieldName,
+          meta: ownerMeta,
+          otherFieldName: field.otherFieldName,
+          otherMeta,
+          hasJoinTableId: field.hasJoinTableId,
+        },
+        nested,
+      };
     }
   }
 

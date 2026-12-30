@@ -47,9 +47,7 @@ export class RunPlugin extends Plugin {
 
   afterWrite(entityTodos: Record<string, Todo>, joinRowTodos: Record<string, JoinRowTodo>) {
     const api = getEmInternalApi(this.em);
-    // We don't want any old preloaded data leaking into our changes, so we clear it out before we start as a precaution
-    api.clearPreloadedRelations();
-    // Likewise, any data loaders in memory will have stale data, so we clear them out as well
+    // Any data loaders in memory will have stale data, so we clear them out
     api.clearDataloaders();
     this.#syncEntityData(entityTodos);
     this.#syncReferencesAndLazyFields(entityTodos);
@@ -177,20 +175,17 @@ export class RunPlugin extends Plugin {
   // Ensure m2m changes are propagated from the new em to the original em
   #syncManyToManys(joinRowTodos: Record<string, JoinRowTodo>) {
     const { em } = this;
-    const api = getEmInternalApi(em);
     Object.entries(joinRowTodos).forEach(([joinTable, todo]) => {
       // Enum m2ms (EnumCollections) aren't entity-to-entity, so there's nothing to mirror between ems.
       if (todo.m2m.otherEnum) return;
-      const toPreload = new Set<ManyToMany>();
+      const toPreload = new Map<ManyToMany, Entity[]>();
       processJoinRows(em, joinTable, todo.newRows, toPreload, true);
       processJoinRows(em, joinTable, todo.deletedRows, toPreload, false);
       // Since multiple join rows could reference the same m2m, our processJoinRows doesn't actually call preload() so
       // we need to do it now
-      toPreload.values().forEach((r) => {
-        const entities = api.getPreloadedRelation(r.entity, r.fieldName) as Entity[];
+      toPreload.forEach((entities, r) => {
         // unique our entities in case somehow an entity was inserted by multiple join rows
-        api.setPreloadedRelation(r.entity, r.fieldName, [...new Set(entities)]);
-        r.preload();
+        r.preload([...new Set(entities)]);
       });
     });
   }
@@ -226,13 +221,8 @@ export class RunPlugin extends Plugin {
       sync(todo.newRows, true);
       sync(todo.deletedRows, false);
     });
-    // Re-publish each touched collection's codes and mark it loaded.
+    // Mark each touched collection loaded so `.get` reads the updated `JoinRows`.
     touched.forEach((oldCollection) => {
-      const joinRows = api.joinRows(oldCollection);
-      const codes = (joinRows.getOthers(oldCollection.columnName, oldCollection.entity) as readonly number[]).map(
-        (id) => oldCollection.otherEnum!.findById(id)!.code,
-      );
-      api.setPreloadedRelation(oldCollection.entity, oldCollection.fieldName, codes);
       oldCollection.preload();
     });
   }
@@ -248,10 +238,9 @@ export class RunPlugin extends Plugin {
       todo.inserts.forEach((newEntity) => {
         const oldEntity = api.getEntity(newEntity.idTagged)!;
         getCollections(oldEntity)
-          .filter((r) => !r.isLoaded && !r.isPreloaded)
+          .filter((r) => !r.isLoaded)
           .forEach((r) => {
-            api.setPreloadedRelation(oldEntity, r.fieldName, []);
-            r.preload();
+            r.preload([]);
           });
       });
     });
@@ -276,10 +265,9 @@ function preloadLazyField(entity: Entity, fieldName: string): void {
 }
 
 function preloadReference(em: EntityManager, fieldName: string, entity: Entity, other: Entity | undefined) {
-  // Preload for concrete references doesn't make us of the global preloaded cache.  It just looks at its owner's data
-  // to get a key, then checks if that entity is already in the em and uses that if so.  So we just need to set the
-  // owner's data to have the correct key then we can call preload since all entities should already be in the original
-  // em
+  // `preload()` on concrete references takes no values argument. It reads the key from the owner's data
+  // and resolves the entity from the EM. Because the original EM already holds all entities, we just
+  // write the key into the owner's data and call `preload()`.
   const reference = (entity as any)[fieldName] as ConcreteReference;
   reference.unload();
   const { data } = getInstanceData(entity);
@@ -307,9 +295,6 @@ function maybePreloadOtherSide(
   const otherSide = getOtherSide(fieldName, entity, other);
   // If our other side is a large o2m then we can just ignore it, since it isn't loadable regardless
   if (!otherSide) return;
-  // Since our preload scans the entire em, we only need to run it once per collection/o2o.  We clear out preloads
-  // when we start the afterWrite, so if anything is preloaded we know we put it there.
-  if (otherSide.isPreloaded) return;
   let otherEntities: Entity[];
   if (otherSide instanceof OneToOneReferenceImpl) {
     otherEntities = remove ? [] : [entity];
@@ -326,8 +311,7 @@ function maybePreloadOtherSide(
   }
   // We don't need to worry about order here because o2ms do their own sorting internally and o2os are inherently
   // unordered (since it's just a single entity)
-  getEmInternalApi(em).setPreloadedRelation(other, otherSide.fieldName, otherEntities);
-  otherSide.preload();
+  otherSide.preload(otherEntities);
 }
 
 /**
@@ -340,7 +324,7 @@ function processJoinRows(
   em: EntityManager,
   joinTable: string,
   rows: JoinRow[],
-  toPreload: Set<ManyToMany>,
+  toPreload: Map<ManyToMany, Entity[]>,
   add: boolean,
 ): void {
   const api = getEmInternalApi(em);
@@ -362,27 +346,26 @@ function processJoinRows(
       const oldM2m = (oldEntity as any)[fieldName] as ManyToMany;
       const oldOther = api.getEntity(newOther.idTagged)!;
       const joinRows = api.joinRows(oldM2m);
-      let entities: Entity[] | undefined;
-      if (toPreload.has(oldM2m)) {
-        // If a previous join row has already preloaded this relation, then we can just append/remove from the
-        // existing preloaded data.
-        entities = api.getPreloadedRelation(oldEntity, fieldName) as Entity[];
-      } else if (oldM2m.isLoaded) {
-        // The order here is important.  M2ms are returned in the order their join rows were inserted, so we need to
-        // make sure we match that behavior here.  So we get all the extant rows first and then append each new row
-        // in order from there.  Removals are fine since they'll modify the array in place and the correct order will
-        // be preserved.
-        // A reactive collection's getter can derive again; mirroring must use its stored value instead.
-        entities = [...(oldM2m instanceof ReactiveManyToManyImpl ? oldM2m.storedMembers : oldM2m.getWithDeleted)];
-      } else if (newEntity.isNewEntity || getInstanceData(oldEntity).isOrWasNew) {
-        // Newly-created mirrored entities have no membership from before this run. Factory-created entities
-        // can also have an unloaded reactive inverse; their index contains all membership since creation.
-        entities = [...(joinRows.getOthers(column, oldEntity) as readonly Entity[])];
+      let entities = toPreload.get(oldM2m);
+      const alreadyQueued = entities !== undefined;
+      if (!alreadyQueued) {
+        if (oldM2m.isLoaded) {
+          // The order here is important.  M2ms are returned in the order their join rows were inserted, so we need to
+          // make sure we match that behavior here.  So we get all the extant rows first and then append each new row
+          // in order from there.  Removals are fine since they'll modify the array in place and the correct order will
+          // be preserved.
+          // A reactive collection's getter can derive again; mirroring must use its stored value instead.
+          entities = [...(oldM2m instanceof ReactiveManyToManyImpl ? oldM2m.storedMembers : oldM2m.getWithDeleted)];
+        } else if (newEntity.isNewEntity || getInstanceData(oldEntity).isOrWasNew) {
+          // Newly-created mirrored entities have no membership from before this run. Factory-created entities
+          // can also have an unloaded reactive inverse; their index contains all membership since creation.
+          entities = [...(joinRows.getOthers(column, oldEntity) as readonly Entity[])];
+        }
       }
 
       // Forked collections can have a stored snapshot without join rows in this EM. Seed that snapshot
       // before applying the mirrored delta so later derivations see the complete persisted membership.
-      if (entities && !toPreload.has(oldM2m)) {
+      if (entities && !alreadyQueued) {
         for (const entity of entities) joinRows.addPreloadedRow(oldM2m, undefined, oldEntity, entity);
       }
       // Replace any completed deletion tombstone when a later run re-adds the same membership.
@@ -399,10 +382,9 @@ function processJoinRows(
         const index = entities.indexOf(oldOther);
         if (index !== -1) entities.splice(index, 1);
       }
-      api.setPreloadedRelation(oldEntity, fieldName, entities);
       // We only need to preload the m2m once, but multiple join rows could reference it, so we keep track of which m2ms
       // need to be preloaded as we work, then actually call preload() at the end once we're done.
-      toPreload.add(oldM2m);
+      toPreload.set(oldM2m, entities);
     }
   }
 }

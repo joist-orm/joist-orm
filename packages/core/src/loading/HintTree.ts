@@ -1,7 +1,7 @@
 import { type Entity, isEntity } from "src/Entity.ts";
 import type { DbId } from "src/keys.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
-import { normalizeHint } from "src/normalizeHints.ts";
+import { hintKey, normalizeHint } from "src/normalizeHints.ts";
 
 // We support preloading in `populate` with existing entities, or `load` with `DbId`s.
 // (We could ask `populate` to convert its entities to ids, but it's convenient for it
@@ -23,6 +23,12 @@ export type HintNode<E extends EntityOrId> = {
    * the preloader to load the hints for every entity that the query finds.
    */
   entitiesKind: "instances" | "ids" | "none";
+  /**
+   * True when every node in this subtree shares this node's `entities` set.
+   *
+   * Lets `populateLayer` replace `entities` for the whole subtree at once instead of mapping children per parent.
+   */
+  isUniform: boolean;
   /** The hints to preload at this node, i.e. if `E` is `Author`, the `books: "reviews"` or just `comments: {}`. */
   hints: { [key: string]: HintNode<E> };
 };
@@ -60,11 +66,52 @@ type HintRequest<E extends EntityOrId> = { entities: readonly E[]; hint: LoadHin
 export function buildHintTree<E extends EntityOrId>(hints: readonly HintRequest<E>[] | LoadHint<any>): HintNode<E> {
   // `em.find` passes only a load hint, i.e. `{ books: "reviews" }`, `["books"]`, or `[]`.
   if (!Array.isArray(hints) || hints.length === 0 || typeof hints[0] === "string") {
-    return newHintNode<E>("none", new Set(), [{ entities: [], hint: hints as LoadHint<any> }]);
+    return newUniformHintNode<E>("none", new Set(), hints as LoadHint<any>);
   }
   const requests = hints as readonly HintRequest<E>[];
   const entitiesKind = isEntity(requests[0].entities[0]) ? "instances" : "ids";
-  return newHintNode(entitiesKind, entitiesOf(requests), requests);
+  const entities = entitiesOf(requests);
+  // When every request asks for the same hint, build the tree once from `requests[0].hint`.
+  // This avoids looping over all `requests` at every node.
+  if (requests.length === 1 || allSameHint(requests)) {
+    return newUniformHintNode(entitiesKind, entities, requests[0].hint);
+  }
+  return newHintNode(entitiesKind, entities, requests);
+}
+
+/**
+ * Returns whether every request in `requests` has the same hint by reference or `hintKey`.
+ *
+ * Returns `false` for equivalent hints in different shapes, i.e. `"books"` and `["books"]`,
+ * so `buildHintTree` falls back to `newHintNode`.
+ */
+function allSameHint<E extends EntityOrId>(requests: readonly HintRequest<E>[]): boolean {
+  const first = requests[0].hint;
+  let firstKey: string | undefined;
+  for (let i = 1; i < requests.length; i++) {
+    const hint = requests[i].hint;
+    // Check `===` first so callers sharing one hint reference skip `hintKey`.
+    if (hint === first) continue;
+    firstKey ??= hintKey(first);
+    if (hintKey(hint) !== firstKey) return false;
+  }
+  return true;
+}
+
+/** Creates a uniform `HintNode` tree where every node shares `entities`. */
+function newUniformHintNode<E extends EntityOrId>(
+  entitiesKind: HintNode<E>["entitiesKind"],
+  entities: ReadonlySet<E>,
+  hint: LoadHint<any> | undefined,
+): HintNode<E> {
+  const hints: HintNode<E>["hints"] = {};
+  if (hint) {
+    const normalized = normalizeHint(hint) as Record<string, LoadHint<any>>;
+    for (const key in normalized) {
+      hints[key] = newUniformHintNode(entitiesKind, entities, normalized[key]);
+    }
+  }
+  return { entitiesKind, entities, isUniform: true, hints };
 }
 
 /**
@@ -92,28 +139,38 @@ function newHintNode<E extends EntityOrId>(
   }
 
   const hints: HintNode<E>["hints"] = {};
+  let isUniform = true;
   // Use `for...in` instead of `Object.entries` to avoid allocating `[key, keyRequests]` tuples per node.
   for (const key in requestsByKey) {
     const keyRequests = requestsByKey[key];
     // A request asks for `key` at most once, so if the lengths match, every request asked for it. Its node then has the
-    // same entities as this node, so share our set instead of copying it. I.e. when populating 1,000 authors with
-    // `{ books: "reviews" }`, the root, `books`, and `reviews` nodes share one set of 1,000 authors.
+    // same entities as this node, so share our set instead of copying it. I.e. when 500 authors ask for
+    // `{ books: "reviews" }` and 500 ask for `{ books: "comments" }`, the root and `books` nodes share one set of
+    // 1,000 authors.
     //
     // Otherwise, use only the entities that need `key`, to prevent over-fetching. I.e. if we populate `a1` with `books`
     // and `a2` with `comments`, don't load the books of `a2`.
-    const keyEntities = keyRequests.length === requests.length ? entities : entitiesOf(keyRequests);
-    hints[key] = newHintNode(entitiesKind, keyEntities, keyRequests);
+    const shared = keyRequests.length === requests.length;
+    const keyEntities = shared ? entities : entitiesOf(keyRequests);
+    const child =
+      keyRequests.length === 1
+        ? newUniformHintNode(entitiesKind, keyEntities, keyRequests[0].hint)
+        : newHintNode(entitiesKind, keyEntities, keyRequests);
+    if (!shared || !child.isUniform) isUniform = false;
+    hints[key] = child;
   }
-  return { entitiesKind, entities, hints };
+  return { entitiesKind, entities, isUniform, hints };
 }
 
 /** Returns the unique entities of all the `requests`. */
 function entitiesOf<E extends EntityOrId>(requests: readonly HintRequest<E>[]): Set<E> {
   // It's tempting to filter out new entities here, but we need to call `.load()` on their
   // relations to ensure the `.get`s will later work, even if we don't look in the db for them.
+  if (requests.length === 1) return new Set(requests[0].entities);
   const entities = new Set<E>();
-  for (const request of requests) {
-    for (const entity of request.entities) entities.add(entity);
+  for (let i = 0; i < requests.length; i++) {
+    const list = requests[i].entities;
+    for (let j = 0; j < list.length; j++) entities.add(list[j]);
   }
   return entities;
 }

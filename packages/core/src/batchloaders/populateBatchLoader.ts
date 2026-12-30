@@ -24,7 +24,7 @@ import { BasePropertyImpl } from "src/relations/hasProperty.ts";
 import { ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
 import { ReactiveManyToManyImpl } from "src/relations/ReactiveManyToMany.ts";
 import { ReactiveReferenceImpl } from "src/relations/ReactiveReference.ts";
-import { toArray } from "src/utils.ts";
+import { hasAnyKey } from "src/utils.ts";
 
 export const populateOperation = "populate";
 
@@ -208,45 +208,46 @@ export function populateBatchLoader(
       // 2nd breadth-width pass to do nested load hints, this will fan out at the sibling level.
       // i.e. populateLayer(...reviews...) & populateLayer(...comments...)
       let nestedLoadPromises: (Promise<void> | undefined)[] | undefined;
-      for (const [key, tree] of Object.entries(layerNode.hints)) {
-        if (Object.keys(tree.hints).length === 0) continue;
+      for (const key in layerNode.hints) {
+        const tree = layerNode.hints[key];
+        if (!hasAnyKey(tree.hints)) continue;
 
-        // Get the children we found, i.e. [a1, a2, a3] -> all of their books
-        const childrenByParent = new Map<Entity, Entity[]>();
-        for (const entity of tree.entities) {
-          childrenByParent.set(entity, getChildEntities(entity, key, opts.forceReload));
-        }
-        if (childrenByParent.size === 0) continue;
-
-        // Rewrite our node.entities to be the next layer of children, i.e. children will be all books, for all of
-        // `[a1, a2, a3]`, but only the books of `a2` need to recurse into `book: reviews` and only the books of
-        // `a3` need to recurse into `book: comments`, so swap `node.entities` (which is currently authors)
-        // with the books. This is what prevents our dataloader-merged TreeHint from over-fetching and loading
-        // the superset load hint for all entities.
-        //
-        // Nodes may share a set of parents (see `newHintNode`). `childrenOf` maps each set of parents to the set of
-        // their children, so that those nodes share the children too. I.e. for `{ books: ["reviews", "comments"] }`,
-        // the `books`, `reviews`, and `comments` nodes share one set of the authors' books.
-        //
-        // Create a new map for each `key`, because an author has different children for `books` and `publisher`.
-        const childrenOf = new Map<ReadonlySet<Entity>, Set<Entity>>();
-        function rewrite(node: HintNode<Entity>) {
-          let next = childrenOf.get(node.entities);
-          if (!next) {
-            childrenOf.set(node.entities, (next = new Set()));
-            for (const entity of node.entities) {
-              const children = childrenByParent.get(entity);
-              if (children) for (const child of children) next.add(child);
+        if (tree.isUniform) {
+          // Every node in `tree` has the same parents, so they all get the same children.
+          // Collect those children into one set instead of building the `childrenByParent` and `childrenOf` maps.
+          const next = new Set<Entity>();
+          for (const entity of tree.entities) {
+            addChildren(next, getRawChildValue(entity, key, opts.forceReload));
+          }
+          if (next.size === 0) continue;
+          assignEntities(tree, next);
+        } else {
+          // Map each parent to its loaded children, i.e. [a1, a2, a3] -> each author's books.
+          const childrenByParent = new Map<Entity, Entity | readonly Entity[]>();
+          for (const entity of tree.entities) {
+            const value = getRawChildValue(entity, key, opts.forceReload);
+            // Skip nullish values and empty arrays so `childrenByParent.size === 0` catches all-empty layers.
+            if (value != null && (!Array.isArray(value) || value.length > 0)) {
+              childrenByParent.set(entity, value);
             }
           }
-          // Don't change the old set in place, because other nodes may still need it. I.e. the `publisher` node needs
-          // the authors to find their publishers.
-          node.entities = next;
-          // Use `for...in` instead of `Object.values(...).forEach(...)` to avoid allocating an array and closure per node.
-          for (const childKey in node.hints) rewrite(node.hints[childKey]);
-        }
+          if (childrenByParent.size === 0) continue;
 
-        rewrite(tree);
+          // Rewrite our node.entities to be the next layer of children, i.e. children will be all books, for all of
+          // `[a1, a2, a3]`, but only the books of `a2` need to recurse into `book: reviews` and only the books of
+          // `a3` need to recurse into `book: comments`, so swap `node.entities` (which is currently authors)
+          // with the books. This is what prevents our dataloader-merged TreeHint from over-fetching and loading
+          // the superset load hint for all entities.
+          //
+          // Nodes may share a set of parents (see `newHintNode`). `childrenOf` maps each set of parents to the set of
+          // their children, so that those nodes share the children too. I.e. when `a1` asks for
+          // `{ books: { reviews: "author" } }` and `a2` asks for `{ books: "comments" }`, the `reviews` and `author`
+          // nodes share one set of `a1`'s books.
+          //
+          // Create a new map for each `key`, because an author has different children for `books` and `publisher`.
+          const childrenOf = new Map<ReadonlySet<Entity>, Set<Entity>>();
+          rewriteEntities(tree, childrenByParent, childrenOf);
+        }
 
         const nextMeta = (layerMeta?.allFields[key] as any)?.otherMetadata?.();
         (nestedLoadPromises ??= []).push(populateLayer(nextMeta, tree));
@@ -317,16 +318,62 @@ function checkNotFoundM2os(directM2oLoads: [string, Entity[]][]): void {
   }
 }
 
-/** Returns the child entities of `entity[key]` for the next populate layer without allocating uncreated m2os. */
-function getChildEntities(entity: Entity, key: string, forceReload: boolean | undefined): Entity[] {
+/** Replaces `entities` on every node in a uniform `HintNode` subtree with `next`. */
+function assignEntities(node: HintNode<Entity>, next: ReadonlySet<Entity>): void {
+  // Reassign instead of mutating the old set because sibling nodes may still share it (see `HintNode.entities`).
+  node.entities = next;
+  for (const childKey in node.hints) assignEntities(node.hints[childKey], next);
+}
+
+/** Replaces each node's parent set in `node` with the matching child set, preserving sharing across nodes. */
+function rewriteEntities(
+  node: HintNode<Entity>,
+  childrenByParent: Map<Entity, Entity | readonly Entity[]>,
+  childrenOf: Map<ReadonlySet<Entity>, Set<Entity>>,
+): void {
+  let next = childrenOf.get(node.entities);
+  if (!next) {
+    childrenOf.set(node.entities, (next = new Set()));
+    for (const entity of node.entities) {
+      addChildren(next, childrenByParent.get(entity));
+    }
+  }
+  // Don't change the old set in place, because other nodes may still need it. I.e. the `publisher` node needs
+  // the authors to find their publishers.
+  node.entities = next;
+  // Use `for...in` instead of `Object.values(...).forEach(...)` to avoid allocating an array and closure per node.
+  for (const childKey in node.hints) rewriteEntities(node.hints[childKey], childrenByParent, childrenOf);
+}
+
+/**
+ * Returns the loaded child entity or array for `entity[key]`, or `undefined` when the relation is unset or absent.
+ *
+ * Returns single entities directly instead of wrapping them in a one-element array.
+ */
+function getRawChildValue(
+  entity: Entity,
+  key: string,
+  forceReload: boolean | undefined,
+): Entity | readonly Entity[] | null | undefined {
   if (!forceReload) {
+    // Read uncreated m2os from the identity map so we don't allocate `ManyToOneReference` instances.
     const peeked = peekUncreatedM2o(entity, key);
     if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
       // Include deleted targets to match `getWithDeleted` below.
-      return peeked ? [peeked] : [];
+      return peeked;
     }
   }
   const relation = getRelationFromMaybePolyKey(entity, key);
+  if (!relation) return undefined;
   // Population runs in trusted context, so these getters return all values regardless of visibility.
-  return relation ? toArray("getWithDeleted" in relation ? relation.getWithDeleted : relation.get) : [];
+  return "getWithDeleted" in relation ? relation.getWithDeleted : relation.get;
+}
+
+/** Adds a single entity or an array of entities to `out`, ignoring `null` and `undefined`. */
+function addChildren(out: Set<Entity>, value: Entity | readonly Entity[] | null | undefined): void {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) out.add(value[i]);
+  } else if (value != null) {
+    out.add(value as Entity);
+  }
 }

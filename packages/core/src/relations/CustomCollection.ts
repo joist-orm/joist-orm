@@ -6,7 +6,7 @@ import { type Collection, type LoadHint, ensureNotDeleted, fail, normalizeTagged
 import { lazyField } from "src/newEntity.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import { VisibleMembersCache, filterVisible, reconstructFullNewValue } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 
 export type CustomCollectionOpts<T extends Entity, U extends Entity> = {
@@ -156,8 +156,14 @@ export class CustomCollection<T extends Entity, U extends Entity>
       this.#hasBeenSet = true;
     } else if (add !== undefined && remove !== undefined) {
       const current = this.get;
-      current.filter((value) => !values.includes(value)).forEach((value) => this.remove(value));
-      values.filter((value) => !current.includes(value)).forEach((value) => this.add(value));
+      const currentSet = new Set(current);
+      const valuesSet = new Set(values);
+      for (const value of current) {
+        if (!valuesSet.has(value)) this.remove(value);
+      }
+      for (const value of values) {
+        if (!currentSet.has(value)) this.add(value);
+      }
       this.#hasBeenSet = true;
     } else {
       fail(`'set' not implemented and not inferrable from 'add'/'remove' on ${this}`);
@@ -303,7 +309,9 @@ class PluginCustomCollection<T extends Entity, U extends Entity> extends CustomC
   }
 
   override set(values: U[]): void {
-    const complete = replaceVisible(this.entity, this.fieldName, values, () => runInTrustedContext(() => this.get));
+    const complete = reconstructFullNewValue(this.entity, this.fieldName, values, () =>
+      runInTrustedContext(() => this.get),
+    );
     runInTrustedContext(() => super.set([...complete]));
   }
 

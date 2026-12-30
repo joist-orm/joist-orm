@@ -208,27 +208,48 @@ export function compareValues(av: any, bv: any, direction: "ASC" | "DESC"): numb
     bv = !bv.isSet ? -1 : bv.get;
   }
   if (isReference(av) && isReference(bv)) {
-    const aIsNew = av.isLoaded && (av as any).get?.isNewEntity;
-    const bIsNew = bv.isLoaded && (bv as any).get?.isNewEntity;
-    const bothSame = (aIsNew && bIsNew) || (!aIsNew && !bIsNew);
-    if (!bothSame) {
-      if (aIsNew) return 1 * d; // New entities are always "greater than" loaded entities
-      if (bIsNew) return -1 * d; // Loaded entities are always "less than" new entities
-    }
+    const aIsNew = Boolean(av.isLoaded && (av as any).get?.isNewEntity);
+    const bIsNew = Boolean(bv.isLoaded && (bv as any).get?.isNewEntity);
     if (isDbIdReference(av) && isDbIdReference(bv)) {
       const aId = av.idDbMaybe;
       const bId = bv.idDbMaybe;
-      // Among new entities, sort ones without a preassigned DbId after ones that already have one.
-      if (aIsNew && bIsNew && (aId === undefined) !== (bId === undefined)) {
-        return (aId === undefined ? 1 : -1) * d;
-      }
-      av = aId ?? (av.isLoaded && (av as any).get?.$clientId) ?? undefined;
-      bv = bId ?? (bv.isLoaded && (bv as any).get?.$clientId) ?? undefined;
-    } else {
-      av = av.idTaggedMaybe ?? (av.isLoaded && (av as any).get?.$clientId) ?? undefined;
-      bv = bv.idTaggedMaybe ?? (bv.isLoaded && (bv as any).get?.$clientId) ?? undefined;
+      const aKey = aId ?? (av.isLoaded && (av as any).get?.$clientId) ?? undefined;
+      const bKey = bId ?? (bv.isLoaded && (bv as any).get?.$clientId) ?? undefined;
+      return compareReferenceKeys(aIsNew, aId !== undefined, aKey, bIsNew, bId !== undefined, bKey, d);
     }
+    const aKey = av.idTaggedMaybe ?? (av.isLoaded && (av as any).get?.$clientId) ?? undefined;
+    const bKey = bv.idTaggedMaybe ?? (bv.isLoaded && (bv as any).get?.$clientId) ?? undefined;
+    return compareReferenceKeys(aIsNew, false, aKey, bIsNew, false, bKey, d);
   }
+  return compareScalarValues(av, bv, d);
+}
+
+/**
+ * Compares two reference sort keys using Joist's canonical reference order.
+ *
+ * For `ASC` (`d = 1`), persisted targets come first (by `DbId`), then unset values, then new targets
+ * (preassigned `DbId`s before `$clientId`s), giving i.e. `1 < undefined < new(2) < new("c#1")`.
+ */
+export function compareReferenceKeys(
+  aIsNew: boolean,
+  aHasDbId: boolean,
+  aKey: unknown,
+  bIsNew: boolean,
+  bHasDbId: boolean,
+  bKey: unknown,
+  d: number,
+): number {
+  if (aIsNew !== bIsNew) return (aIsNew ? 1 : -1) * d;
+  // Among new targets, sort preassigned `DbId`s before `$clientId`s so `compareScalarValues` never mixes numbers
+  // and strings.
+  if (aIsNew && aHasDbId !== bHasDbId) {
+    return (aHasDbId ? -1 : 1) * d;
+  }
+  return compareScalarValues(aKey, bKey, d);
+}
+
+/** Compares two scalar sort values (`undefined`, `number`, `string`, or `Date`) with direction multiplier `d`. */
+function compareScalarValues(av: any, bv: any, d: number): number {
   if (!isDefined(av) || !isDefined(bv)) {
     return !av && !bv ? 0 : (!av ? 1 : -1) * d;
   } else if (typeof av === "number" && typeof bv === "number") {

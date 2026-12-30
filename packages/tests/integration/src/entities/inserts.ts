@@ -338,6 +338,7 @@ export function insertUserToParent(row: { id?: number; child_id: number; parent_
 export function insertBookReview(row: {
   id?: number;
   book_id: number;
+  critic_id?: number | null;
   rating: number;
   is_public?: boolean;
   is_test?: boolean;

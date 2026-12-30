@@ -2,10 +2,16 @@ import { getDbId } from "src/BaseEntity.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
-import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
+import {
+  type EntityManager,
+  type EntityManagerInternalApi,
+  hasVisibilityHook,
+  sameEntityForField,
+} from "src/EntityManager.ts";
 import { getStoredField } from "src/fields.ts";
 import {
   type Collection,
+  type DbId,
   type Entity,
   type EntityMetadata,
   type IdOf,
@@ -16,8 +22,10 @@ import {
   getInstanceData,
   getMetadata,
   getMetadataForField,
+  isEntity,
   toDbId,
 } from "src/index.ts";
+import { isDeleted } from "src/InstanceData.ts";
 import { lazyField } from "src/newEntity.ts";
 import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
@@ -28,7 +36,7 @@ import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { VisibleMembersCache, filterVisible, reconstructFullNewValue } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
-import { EMPTY_FROZEN, compareValues } from "src/utils.ts";
+import { EMPTY_FROZEN, compareReferenceKeys, compareValues } from "src/utils.ts";
 
 /** An alias for creating `OneToManyCollection`s. */
 export function hasMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -398,13 +406,21 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     if (orderBy && list.length > 1) {
       const { field, direction } = orderBy;
       const sortField = this.otherMeta.allFields[field];
-      const isDirectSortField =
+      // A "direct" sort field is a stored, non-derived, non-lazy column we can read straight from `getStoredField`
+      // without invoking public getters, warming `__values`, running visibility hooks, or allocating relation wrappers.
+      const isDirectPrimitiveOrEnum =
         (sortField?.kind === "primitive" && !sortField.derived && !sortField.lazy) ||
         (sortField?.kind === "enum" && !sortField.derived);
-      const compare = makeComparator<U>(field, direction, isDirectSortField);
+      const isDirectM2o = sortField?.kind === "m2o" && !sortField.derived;
+      const isDirectSortField = isDirectPrimitiveOrEnum || isDirectM2o;
+      const compare = isDirectM2o
+        ? makeM2oComparator<U>(this.entity.em, field, sortField.otherMetadata(), direction)
+        : makeComparator<U>(field, direction, isDirectPrimitiveOrEnum);
       // When `list === src`, `list` aliases `#loaded`, so `sortView` copies it before reordering.
       const isBackingArray = list === src;
-      // Read reactive and reference sort keys in trusted context so the caller's visibility rules cannot change the order.
+      // Direct sort fields read stored values and already bypass visibility hooks.
+      // Run other sort keys (reactive, lazy, or non-direct references) in trusted context so visibility rules cannot
+      // change the order.
       list =
         !isDirectSortField && hasVisibilityHook(this.entity)
           ? runInTrustedContext(() => sortView(list, isBackingArray, compare))
@@ -635,6 +651,76 @@ function makeComparator<U extends Entity>(
   return isDirect
     ? (a, b) => compareValues(getStoredField(a, field), getStoredField(b, field), direction)
     : (a, b) => compareValues((a as any)[field], (b as any)[field], direction);
+}
+
+/**
+ * Builds an `orderBy` comparator for a non-derived `m2o` field. The comparator reads stored foreign keys directly,
+ * matching `compareValues` without instantiating `ManyToOneReference`.
+ */
+function makeM2oComparator<U extends Entity>(
+  em: EntityManager,
+  field: string,
+  targetMeta: EntityMetadata,
+  direction: "ASC" | "DESC",
+): (a: U, b: U) => number {
+  const api = getEmInternalApi(em);
+  const d = direction === "ASC" ? 1 : -1;
+  return (a, b) => compareStoredM2o(getStoredField(a, field), getStoredField(b, field), d, api, targetMeta);
+}
+
+/**
+ * Compares two stored `m2o` values (`DbId | Entity | undefined`) in the same order as `compareValues` on
+ * `ManyToOneReference` (see `compareReferenceKeys`).
+ */
+function compareStoredM2o(
+  rawA: unknown,
+  rawB: unknown,
+  d: number,
+  api: EntityManagerInternalApi,
+  targetMeta: EntityMetadata,
+): number {
+  let aIsNew = false;
+  let aHasDbId = false;
+  let aKey: DbId | string | undefined;
+  if (rawA !== undefined) {
+    if (isEntity(rawA)) {
+      // Match `ManyToOneReference._current(false)`, which hides a target entity pending a hard delete as `undefined`.
+      if (!isDeleted(rawA)) {
+        aIsNew = rawA.isNewEntity;
+        const dbId = getDbId(rawA);
+        aHasDbId = dbId !== undefined;
+        aKey = dbId ?? rawA.$clientId;
+      }
+    } else {
+      // A field can hold a preassigned `DbId` for a new entity, so look up `entity` to detect `isNewEntity`.
+      // Keep `aHasDbId`/`aKey` even when `entity` is deleted, matching `ManyToOneReference.idDbMaybe`.
+      const entity = api.getEntityByDbId(targetMeta, rawA as DbId);
+      aIsNew = entity !== undefined && !isDeleted(entity) && entity.isNewEntity;
+      aHasDbId = true;
+      aKey = rawA as DbId;
+    }
+  }
+
+  let bIsNew = false;
+  let bHasDbId = false;
+  let bKey: DbId | string | undefined;
+  if (rawB !== undefined) {
+    if (isEntity(rawB)) {
+      if (!isDeleted(rawB)) {
+        bIsNew = rawB.isNewEntity;
+        const dbId = getDbId(rawB);
+        bHasDbId = dbId !== undefined;
+        bKey = dbId ?? rawB.$clientId;
+      }
+    } else {
+      const entity = api.getEntityByDbId(targetMeta, rawB as DbId);
+      bIsNew = entity !== undefined && !isDeleted(entity) && entity.isNewEntity;
+      bHasDbId = true;
+      bKey = rawB as DbId;
+    }
+  }
+
+  return compareReferenceKeys(aIsNew, aHasDbId, aKey, bIsNew, bHasDbId, bKey, d);
 }
 
 /** Returns `list` sorted by `compare`. */

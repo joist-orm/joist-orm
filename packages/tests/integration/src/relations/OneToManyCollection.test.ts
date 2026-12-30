@@ -4,6 +4,7 @@ import {
   insertBook,
   insertBookReview,
   insertComment,
+  insertCritic,
   insertPublisher,
   select,
 } from "src/entities/inserts";
@@ -12,6 +13,7 @@ import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 import {
   Author,
   Book,
+  BookReview,
   Comment,
   Publisher,
   newAuthor,
@@ -930,6 +932,46 @@ describe("OneToManyCollection", () => {
       { critic: c3 },
       { critic: c4 }, // Newest ends up last
     ]);
+  });
+
+  it("sorts persisted reviews by critic without instantiating m2o references", async () => {
+    // Given a book with two persisted reviews pointing to critics in reverse id order
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertCritic({ name: "c1" });
+    await insertCritic({ name: "c2" });
+    await insertBookReview({ book_id: 1, critic_id: 2, rating: 5 });
+    await insertBookReview({ book_id: 1, critic_id: 1, rating: 4 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1", "reviews");
+    // When the caller reads book.reviews.get
+    const reviews = book.reviews.get;
+    // Then book.reviews.get returns the reviews in critic id order without instantiating review.critic
+    expect(reviews.map((r) => r.id)).toEqual(["br:2", "br:1"]);
+    expect(reviews.map((r) => (r as any).__relations?.critic)).toEqual([undefined, undefined]);
+  });
+
+  it("orders m2o targets as persisted, unset, new with preassigned id, then new without id", async () => {
+    // Given a book with reviews whose critics are persisted, unset, new with a preassigned id, and new without an id
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertCritic({ name: "c1" });
+    await insertBookReview({ book_id: 1, critic_id: 1, rating: 5 });
+    await insertBookReview({ book_id: 1, critic_id: null, rating: 3 });
+    const em = newEntityManager();
+    const book = await em.load(Book, "b:1", "reviews");
+    const preassigned = newCritic(em, { name: "cPre" });
+    await em.assignNewIds();
+    const brandNew = newCritic(em, { name: "cNew" });
+    const reviewNew = em.create(BookReview, { book, critic: brandNew, rating: 1 });
+    const reviewPreassigned = em.create(BookReview, { book, critic: preassigned, rating: 2 });
+    // When the caller reads book.reviews.get
+    const sorted = book.reviews.get;
+    // Then book.reviews.get orders the reviews by critic: persisted, unset, new with a preassigned id, then new
+    // without an id
+    expect(sorted.map((r) => r.rating)).toEqual([5, 3, 2, 1]);
+    expect(sorted[2]).toBe(reviewPreassigned);
+    expect(sorted[3]).toBe(reviewNew);
   });
 
   it("fails when o2m load hits the entityLimit", async () => {

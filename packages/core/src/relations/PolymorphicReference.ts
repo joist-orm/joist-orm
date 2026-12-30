@@ -174,10 +174,6 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 
-  current(opts?: { withDeleted?: boolean }): U | TaggedId | N {
-    return this._current(opts?.withDeleted === true);
-  }
-
   /** Finds the target in memory even when the reference hasn't loaded it yet. */
   maybeFindEntity(): U | undefined {
     const current = this._current(true);

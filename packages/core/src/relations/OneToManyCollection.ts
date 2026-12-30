@@ -281,11 +281,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     this._resetCache();
   }
 
-  current(opts?: { withDeleted?: boolean }): U[] {
-    const src = this.#loaded ?? this.#extra?.added ?? EMPTY_FROZEN;
-    return this._buildView(src, opts?.withDeleted === true);
-  }
-
   setFromOpts(others: U[]): void {
     this.#flags = IS_LOADED;
     this.#loaded = EMPTY_FROZEN;
@@ -334,7 +329,11 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   maybeCascadeDelete(): void {
     if (this._isCascadeDelete) {
-      this.current({ withDeleted: true }).forEach((e) => this.entity.em.delete(e));
+      const current = this.#loaded ?? this.#extra?.added;
+      if (current) {
+        // Copy `current` because deleting a child can mutate `#loaded` or `#extra.added` during iteration.
+        for (const e of [...current]) this.entity.em.delete(e);
+      }
     }
   }
 
@@ -344,12 +343,11 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     if (this._isCascadeDelete) return;
     const current = await this.load({ withDeleted: true });
     const otherField = this.otherMeta.allFields[this.otherFieldName];
-    current.forEach((other) => {
-      const m2o = this._getOtherRelation(other);
-      if (sameEntityForField(otherField, m2o.current({ withDeleted: true }), this.entity)) {
-        m2o.set(undefined);
+    for (const other of current) {
+      if (sameEntityForField(otherField, getStoredField(other, this.otherFieldName), this.entity)) {
+        this._getOtherRelation(other).set(undefined);
       }
-    });
+    }
     this.#flags = IS_LOADED;
     this.#loaded = EMPTY_FROZEN;
     this._clearEdits();
@@ -565,7 +563,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     const otherField = this.otherMeta.allFields[this.otherFieldName];
     for (const other of getEmInternalApi(this.entity.em).getEntities(this.otherMeta.cstr) as readonly U[]) {
       if (pending.has(other)) continue;
-      if (sameEntityForField(otherField, this._getOtherRelation(other).current(), this.entity)) {
+      // Read the stored foreign key directly so we don't instantiate a reference on every unrelated entity in memory.
+      if (sameEntityForField(otherField, getStoredField(other, this.otherFieldName), this.entity)) {
         this.percolateRemove(other);
       }
     }

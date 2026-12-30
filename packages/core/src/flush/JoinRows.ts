@@ -198,7 +198,7 @@ export class JoinRows {
         this.removePreloadedRow(m2m, entity, other);
       }
     }
-    for (const [other, id] of incoming) this.addPreloadedRow(m2m, id, entity, other);
+    incoming.forEach((id, other) => this.addPreloadedRow(m2m, id, entity, other));
   }
 
   /** Look up/create our internal JoinRow psuedo-entities for the db rows. */
@@ -226,9 +226,12 @@ export class JoinRows {
     // For both entity and enum collections, only check persisted rows because pending additions
     // won't show up in the database until we flush.
     const existingRows = new Set<JoinRow>();
-    for (const [columnName, entity] of tuples) {
-      const others = this.index.getOthers(columnName, entity);
-      for (const row of others) if (row.persisted) existingRows.add(row);
+    for (let i = 0; i < tuples.length; i++) {
+      const others = this.index.getOthers(tuples[i][0], tuples[i][1]);
+      for (let j = 0; j < others.length; j++) {
+        const row = others[j];
+        if (row.persisted) existingRows.add(row);
+      }
     }
 
     for (let i = 0; i < dbRows.length; i++) {
@@ -467,10 +470,10 @@ class ManyToManyIndex {
     if (!map) return;
     const otherColumn = columnName === this.m2m.columnName ? this.m2m.otherColumnName : this.m2m.columnName;
     const byOtherColumn = this.indexes[otherColumn];
-    for (const [other, row] of map) {
+    map.forEach((row, other) => {
       rows.delete(row);
       this.#doRemove(byOtherColumn, other, entity);
-    }
+    });
     byColumn.delete(entity);
   }
 

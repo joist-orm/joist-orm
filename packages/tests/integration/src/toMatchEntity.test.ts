@@ -371,9 +371,9 @@ describe("toMatchEntity", () => {
     const em = newEntityManager();
     const a1 = newAuthor(em, {});
     await em.flush();
-    // This test assumes that no Author rules loaded `comments` during
-    // flush, and so this is the 1st time comments is being accessed
-    expect(Object.keys((a1 as any).__relations ?? {})).toEqual(expect.arrayContaining(["comments"]));
+    // This test assumes that Author rules did not instantiate `comments` during flush,
+    // so `toMatchEntity` accesses `comments` for the first time.
+    expect((a1 as any).__relations?.comments).toBeUndefined();
     expect(a1).toMatchEntity({ comments: [] });
   });
 

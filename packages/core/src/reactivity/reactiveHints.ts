@@ -15,8 +15,10 @@ import {
   getBaseMeta,
   getMetadata,
 } from "src/EntityMetadata.ts";
+import { isSoftDeleted } from "src/fields.ts";
 import { getProperties } from "src/getProperties.ts";
-import { isDeleted } from "src/InstanceData.ts";
+import { isDeleted, stateOf } from "src/InstanceData.ts";
+import { fieldExcludesSoftDeleted } from "src/loading/CompiledHintPlan.ts";
 import {
   type LoadHint,
   type Loadable,
@@ -60,8 +62,9 @@ import {
   RecursiveM2mCollectionImpl,
   RecursiveParentsCollectionImpl,
 } from "src/relations/RecursiveCollection.ts";
+import { unloaded } from "src/relations/ReferenceSymbols.ts";
 import type { FieldsOf, RelationsOf } from "src/typeMap.ts";
-import { fail, mergeNormalizedHints } from "src/utils.ts";
+import { assertNever, fail, mergeNormalizedHints } from "src/utils.ts";
 
 /** The keys in `T` that rules & hooks can react to. */
 export type Reactable<T extends Entity> =
@@ -545,13 +548,50 @@ export async function followReverseHint(
         let handledCurrent = false;
         let relation: any;
 
-        // Peek non-derived m2os from the FK and identity map so we avoid allocating a reference object and a promise.
-        if (field?.kind === "m2o" && !field.derived) {
-          const peeked = peekUncreatedM2o(c, fieldName);
-          if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
-            // Match `ManyToOneReference.load()`, which skips hard-deleted targets and keeps soft-deleted ones.
-            if (peeked !== undefined && !isDeleted(peeked)) next.add(peeked);
-            handledCurrent = true;
+        if (field !== undefined) {
+          switch (field.kind) {
+            case "m2o": {
+              if (!field.derived) {
+                // Peek non-derived m2os from the FK and identity map so we avoid allocating a reference object and a promise.
+                const peeked = peekUncreatedM2o(c, fieldName);
+                if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
+                  // Match `ManyToOneReference.load()`, which skips hard-deleted targets and keeps soft-deleted ones.
+                  if (peeked !== undefined && !isDeleted(peeked)) next.add(peeked);
+                  handledCurrent = true;
+                }
+              }
+              break;
+            }
+            case "o2m":
+            case "m2m": {
+              if (field.kind === "o2m" || !field.derived) {
+                // Read `loadedMembers` or `#loadedRelations` directly so we neither allocate wrappers nor build `.get` views.
+                const members = getEmInternalApi(c.em).loadedRelations.getMembers(c, fieldName);
+                if (members !== undefined) {
+                  next.addMembers(members, fieldExcludesSoftDeleted(field));
+                  handledCurrent = true;
+                }
+              }
+              break;
+            }
+            case "o2o": {
+              const target = getEmInternalApi(c.em).loadedRelations.getOne(c, fieldName, false);
+              if (target !== unloaded) {
+                if (target !== undefined) next.add(target);
+                handledCurrent = true;
+              }
+              break;
+            }
+            case "poly":
+            case "lo2m":
+            case "primaryKey":
+            case "primitive":
+            case "enum":
+            case "m2mEnum":
+              // Handled by the fallback below (poly sync/async load, lo2m, etc.).
+              break;
+            default:
+              assertNever(field);
           }
         }
 
@@ -568,8 +608,11 @@ export async function followReverseHint(
           if (!relation) continue;
           // fail(`Attempting to react for ${reactionName} for ${c.toString()}, but there is no "reverse walkable" field ${c.constructor.name}.${fieldName}`,);
 
-          // Read loaded non-derived relations synchronously via `.get`, which applies the same delete filters as `.load()`.
-          if (isSyncReadableRelationField(field) && relation.isLoaded) {
+          // Read loaded `poly` and non-derived `m2o` (when unpeekable) synchronously to avoid queueing a promise.
+          // Derived (`ReactiveReference`, `ReactiveManyToMany`) and custom/recursive relations can report `isLoaded`
+          // while stale and must still go through `.load()`. `o2m`, `o2o`, and non-derived `m2m` already handled
+          // their loaded cases via `loadedRelations` above.
+          if ((field?.kind === "poly" || (field?.kind === "m2o" && !field.derived)) && relation.isLoaded) {
             next.add(relation.get);
           } else {
             next.addPromise(relation.load());
@@ -588,10 +631,14 @@ export async function followReverseHint(
             else next.addPromise(resolved);
           }
         } else if (field?.kind === "m2m") {
-          const m2m = relation as ManyToManyCollection<any, any>;
-          const joinRows = getEmInternalApi(m2m.entity.em).joinRows(m2m);
-          // Include targets from removed join rows so the other side still reacts when a caller unlinks them.
-          next.add(joinRows.removedFor(m2m, c) as Entity[]);
+          const m2m = (relation ?? stateOf(c).__relations?.[fieldName]) as ManyToManyCollection<any, any> | undefined;
+          if (m2m !== undefined) {
+            const joinRows = getEmInternalApi(m2m.entity.em).joinRows(m2m);
+            // Include targets from removed join rows so the other side still reacts when a caller unlinks them.
+            // When a caller unlinks a non-derived m2m, Joist creates relation wrappers on both sides.
+            // So an uninstantiated m2m has no removed join rows, and we can skip this when `m2m` is `undefined`.
+            next.add(joinRows.removedFor(m2m, c) as Entity[]);
+          }
         } else if (relation instanceof RecursiveParentsCollectionImpl) {
           // Walk up the old parents.
           const { m2oFieldName } = relation;
@@ -743,24 +790,6 @@ export interface ReactiveTarget {
   path: string[];
 }
 
-/** Reports whether `followReverseHint` can read a loaded relation on `field` via `.get` instead of `.load()`. */
-function isSyncReadableRelationField(field: Field | undefined): boolean {
-  if (!field) return false;
-  switch (field.kind) {
-    case "m2o":
-    case "m2m":
-      // Derived relations (`ReactiveReference`, `ReactiveManyToMany`) can report `isLoaded` while stale,
-      // so they must still go through `.load()`.
-      return !field.derived;
-    case "o2m":
-    case "o2o":
-    case "poly":
-      return true;
-    default:
-      return false;
-  }
-}
-
 /**
  * Collects one reverse-hint hop's entities while preserving input order when sync and async results mix.
  *
@@ -786,6 +815,32 @@ class HopResults {
     } else {
       this.#addToEntities(value);
     }
+  }
+
+  /**
+   * Adds unfiltered entities from `#loadedRelations` or `loadedMembers`, queueing them behind any
+   * in-flight async loads.
+   *
+   * Skips hard-deleted entities, and skips soft-deleted entities when `excludeSoftDeleted` is `true`,
+   * to match `.get` and `.load()`.
+   */
+  addMembers(members: readonly Entity[] | ReadonlySet<Entity>, excludeSoftDeleted: boolean): void {
+    const isArray = Array.isArray(members);
+    if (isArray ? members.length === 0 : (members as ReadonlySet<Entity>).size === 0) return;
+    // Filter `members` into a fresh array now because `#finishAsync` adds queued entries without delete filters
+    // (and filtering detaches from a mutable backing `Set`). Push `filtered` onto `#pending` so `finish()` adds
+    // these entities after earlier async loads.
+    const filtered = this.#pending !== undefined ? ([] as Entity[]) : undefined;
+    if (isArray) {
+      for (let i = 0; i < members.length; i++) {
+        this.#addMember(members[i], excludeSoftDeleted, filtered);
+      }
+    } else {
+      for (const e of members) {
+        this.#addMember(e, excludeSoftDeleted, filtered);
+      }
+    }
+    if (filtered !== undefined && filtered.length > 0) this.#pending!.push(filtered);
   }
 
   /** Queues an async load so `finish()` adds its result in input order. */
@@ -820,14 +875,21 @@ class HopResults {
 
   #addToEntities(value: Entity | Entity[] | undefined): void {
     if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
-        const entity = value[i];
-        if (this.#viaType === undefined || isTypeOrSubType(entity, this.#viaType)) {
-          this.#entities.add(entity);
-        }
-      }
-    } else if (value !== undefined && (this.#viaType === undefined || isTypeOrSubType(value, this.#viaType))) {
-      this.#entities.add(value);
+      for (let i = 0; i < value.length; i++) this.#addEntity(value[i]);
+    } else if (value !== undefined) {
+      this.#addEntity(value);
+    }
+  }
+
+  #addMember(entity: Entity, excludeSoftDeleted: boolean, filtered: Entity[] | undefined): void {
+    if (isDeleted(entity) || (excludeSoftDeleted && isSoftDeleted(entity))) return;
+    if (filtered !== undefined) filtered.push(entity);
+    else this.#addEntity(entity);
+  }
+
+  #addEntity(entity: Entity): void {
+    if (this.#viaType === undefined || isTypeOrSubType(entity, this.#viaType)) {
+      this.#entities.add(entity);
     }
   }
 }

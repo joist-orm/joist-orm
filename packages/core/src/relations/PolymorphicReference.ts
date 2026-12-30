@@ -1,4 +1,3 @@
-import { maybeGetConstructorFromReference } from "src/configure.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type IdOf, type TaggedId, getEmInternalApi, hasVisibilityHook, sameEntity } from "src/EntityManager.ts";
 import { type PolymorphicFieldComponent, getMetadata } from "src/EntityMetadata.ts";
@@ -230,7 +229,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this.#value = typeof other === "string" ? unloaded : other;
 
     // If had an existing value, remove us from its collection
-    if (previousLoaded) {
+    if (previousLoaded && !this._isOtherSideLarge(previousLoaded)) {
       const prevRelation = this._getOtherRelation(previousLoaded);
       if (prevRelation instanceof OneToManyCollection) {
         prevRelation.removeIfLoaded(this.entity);
@@ -238,7 +237,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
         prevRelation.set(undefined as any);
       }
     }
-    if (other !== undefined && isEntity(other)) {
+    if (other !== undefined && isEntity(other) && !this._isOtherSideLarge(other)) {
       const newRelation = this._getOtherRelation(other);
       if (newRelation instanceof OneToManyCollection) {
         newRelation.add(this.entity);
@@ -259,13 +258,17 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   async cleanupOnEntityDeleted(): Promise<void> {
     // if we are going to delete this relation as well, then we don't need to clean it up
     if (this._isCascadeDelete) return;
-    const current = await this.load({ withDeleted: true });
-    if (current !== undefined) {
-      const o2m = this._getOtherRelation(current);
-      if (o2m instanceof OneToManyCollection) {
-        o2m.remove(this.entity, { requireLoaded: false });
-      } else {
-        o2m.set(undefined as any);
+    // Skip loading the owner when the inverse is a `OneToManyLargeCollection`.
+    // `setField` below already clears our foreign key, which removes this entity from the collection.
+    if (!this._isOtherSideLarge(this._current(true))) {
+      const current = await this.load({ withDeleted: true });
+      if (current !== undefined && !this._isOtherSideLarge(current)) {
+        const o2m = this._getOtherRelation(current);
+        if (o2m instanceof OneToManyCollection) {
+          o2m.remove(this.entity, { requireLoaded: false });
+        } else {
+          o2m.set(undefined as any);
+        }
       }
     }
     setField(this.entity, this.fieldName, undefined);
@@ -301,9 +304,20 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     return current;
   }
 
-  private get _currentComponent(): PolymorphicFieldComponent | N {
-    const cstr = maybeGetConstructorFromReference(this._current(false));
-    return this.#field.components.find((c) => c.otherMetadata().cstr === cstr) as any;
+  /** Returns the component metadata for `other`, or `undefined` when unset or ambiguous by tag. */
+  private _findComponent(other: U | TaggedId | undefined): PolymorphicFieldComponent | undefined {
+    if (other === undefined) return undefined;
+    if (isEntity(other)) {
+      return this.#field.components.find((c) => other instanceof c.otherMetadata().cstr);
+    }
+    const cstr = getConstructorFromTaggedId(other);
+    return this.#field.components.find((c) => c.otherMetadata().cstr === cstr);
+  }
+
+  /** Returns whether `other`'s inverse relation is a `OneToManyLargeCollection`. */
+  private _isOtherSideLarge(other: U | TaggedId | undefined): boolean {
+    const component = this._findComponent(other);
+    return component?.otherMetadata().allFields[component.otherFieldName]?.kind === "lo2m";
   }
 
   /** Marks `value` as our loaded entity, and lets the fields that were missing it recalculate. */
@@ -315,7 +329,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
 
   /** Returns the other relation that points back at us, i.e. we're `comment.parent_book_id` and this is `Book.comments`. */
   private _getOtherRelation(other: U): OneToManyCollection<U, T> | OneToOneReference<U, T> {
-    const component = this.#field.components.find((c) => other instanceof c.otherMetadata().cstr) as any;
+    const component = this._findComponent(other);
     return (other as U)[component?.otherFieldName as keyof U] as any;
   }
 

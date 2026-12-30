@@ -5,7 +5,6 @@ import { type EntityMetadata, type ManyToOneField } from "src/EntityMetadata.ts"
 import { getFieldByMetadata, setField } from "src/fields.ts";
 import {
   type DbId,
-  OneToManyLargeCollection,
   OneToOneReferenceImpl,
   dbIdToIdOf,
   ensureNotDeleted,
@@ -147,8 +146,7 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     // We leave `#value` unloaded when a caller clears this reference via `.id`.
     // Then the next `.get` or `.isLoaded` reads the foreign key through `_current` and runs field read hooks.
     this.#value = this._lookup(newId) ?? unloaded;
-    this._percolateRemove(previousId, previous);
-    this._percolateAdd();
+    this._percolateChange(previousId, previous, newId);
   }
 
   get idIfSet(): IdOf<U> | N | undefined {
@@ -244,18 +242,20 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   async cleanupOnEntityDeleted(): Promise<void> {
     // if we are going to delete this relation as well, then we don't need to clean it up
     if (this._isCascadeDelete) return;
-    const current = await this.load({ withDeleted: true });
-    if (current !== undefined) {
-      const o2m = this._getOtherRelation(current);
-      if (o2m instanceof OneToManyCollection) {
-        o2m.remove(this.entity, { requireLoaded: false });
-      } else if (o2m instanceof OneToManyLargeCollection) {
-        o2m.remove(this.entity);
-      } else if (o2m instanceof OneToOneReferenceImpl) {
-        // The o2o may already point at a replacement (i.e. created in the same flush), which we should keep
-        if (!o2m.isLoaded || o2m.getWithDeleted === this.entity) o2m.set(undefined as any);
-      } else {
-        throw new Error(`Unhandled ${o2m}`);
+    // Skip loading the owner when the inverse is a `OneToManyLargeCollection` (see `_percolateChange`).
+    // `setField` below already clears our foreign key, which removes this entity from the collection.
+    if (!this._isOtherSideLarge) {
+      const current = await this.load({ withDeleted: true });
+      if (current !== undefined) {
+        const o2m = this._getOtherRelation(current);
+        if (o2m instanceof OneToManyCollection) {
+          o2m.remove(this.entity, { requireLoaded: false });
+        } else if (o2m instanceof OneToOneReferenceImpl) {
+          // The o2o may already point at a replacement (i.e. created in the same flush), which we should keep
+          if (!o2m.isLoaded || o2m.getWithDeleted === this.entity) o2m.set(undefined as any);
+        } else {
+          throw new Error(`Unhandled ${o2m}`);
+        }
       }
     }
     setField(this.entity, this.fieldName, undefined);
@@ -340,21 +340,25 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     const previous = this._lookup(current);
     // An entity or undefined resolves immediately. For an ID, `_resolve` checks the identity map.
     this.#value = this._resolve(other);
-    this._percolateRemove(previousId, previous);
-    this._percolateAdd();
+    this._percolateChange(previousId, previous, other);
   }
 
-  private _percolateAdd() {
-    // OneToManyLargeCollection.remove() can clear this reference. Check it again before adding the inverse.
-    const id = this._current(false);
-    if (id === undefined) return;
+  /** Updates the inverse relation when this foreign key changes. */
+  private _percolateChange(prevId: DbId | undefined, prevEntity: U | undefined, next: U | DbId | undefined): void {
+    // `OneToManyLargeCollection` reads our foreign key directly, so it doesn't track members in memory.
+    // If we called `remove()` on the old collection, it would clear this reference and overwrite the new owner.
+    if (this._isOtherSideLarge) return;
+    this._percolateRemove(prevId, prevEntity);
+    this._percolateAdd(next);
+  }
+
+  private _percolateAdd(otherValue: U | DbId | undefined) {
+    if (otherValue === undefined) return;
 
     const other = this.#value;
     if (other && other !== unloaded) {
       const newRelation = this._getOtherRelation(other);
       if (newRelation instanceof OneToManyCollection) {
-        newRelation.add(this.entity);
-      } else if (newRelation instanceof OneToManyLargeCollection) {
         newRelation.add(this.entity);
       } else if (newRelation) {
         newRelation.set(this.entity, { percolating: true });
@@ -363,9 +367,14 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
         // of blowing up here, let this finish b/c it will probably turn into
         // a validation error.
       }
-    } else if (!isEntity(id)) {
+    } else if (!isEntity(otherValue)) {
       // Record the pending addition so the inverse collection includes this entity when it loads.
-      getEmInternalApi(this.entity.em).pendingPercolate.add(this.otherMeta, id, this.otherFieldName, this.entity);
+      getEmInternalApi(this.entity.em).pendingPercolate.add(
+        this.otherMeta,
+        otherValue,
+        this.otherFieldName,
+        this.entity,
+      );
     }
   }
 
@@ -375,8 +384,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
       const prevRelation = this._getOtherRelation(prevEntity);
       if (prevRelation instanceof OneToManyCollection) {
         prevRelation.removeIfLoaded(this.entity);
-      } else if (prevRelation instanceof OneToManyLargeCollection) {
-        prevRelation.remove(this.entity);
       } else {
         prevRelation.set(undefined as any, { percolating: true });
       }
@@ -392,10 +399,13 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   }
 
   /** Returns the other relation that points back at us, i.e. we're `book.author_id` and this is `Author.books`. */
-  private _getOtherRelation(
-    other: U,
-  ): OneToManyCollection<U, T> | OneToOneReferenceImpl<U, T> | OneToManyLargeCollection<U, T> {
+  private _getOtherRelation(other: U): OneToManyCollection<U, T> | OneToOneReferenceImpl<U, T> {
     return (other as U)[this.otherFieldName] as any;
+  }
+
+  /** Returns whether the inverse relation is a `OneToManyLargeCollection`. */
+  private get _isOtherSideLarge(): boolean {
+    return this.otherMeta.allFields[this.otherFieldName]?.kind === "lo2m";
   }
 
   private get _isCascadeDelete(): boolean {

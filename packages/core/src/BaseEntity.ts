@@ -1,17 +1,34 @@
-import { type IdType, isEntity } from "src/Entity.ts";
-import {
-  type DbId,
-  type Entity,
-  type EntityManager,
-  type EntityMetadata,
-  type TaggedId,
-  failNoIdYet,
-  getBaseMeta,
-  getMetadata,
-  isTaggedId,
-  toDbId,
-} from "src/index.ts";
+import { type Entity, type IdType, isEntity } from "src/Entity.ts";
+import { type EntityManager, type TaggedId } from "src/EntityManager.ts";
+import { type EntityMetadata, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { InstanceData, instanceDataKey, isDeleted, readWordName, stateOf } from "src/InstanceData.ts";
+import { type DbId, isTaggedId, toDbId } from "src/keys.ts";
+import { fail } from "src/utils.ts";
+
+/**
+ * Thrown when `.id` is accessed on an entity that does not have an id yet.
+ *
+ * For Postgres, entities are actually allowed to have ids pre-INSERT, if you call
+ * `em.assignNewIds()`. Other databases typically require INSERTs to trigger the auto
+ * id assignment.
+ */
+export class NoIdError extends Error {}
+
+/** Throws a `NoIdError` for `entity`, i.e. because `id` was called before being saved. */
+export function failNoIdYet(entity: string): never {
+  throw new NoIdError(`${entity} has no id yet`);
+}
+
+/**
+ * Throws if `entity` is deleted.
+ *
+ * When `ignore` is `"pending"`, throws only after `em.flush()` deletes `entity`.
+ */
+export function ensureNotDeleted(entity: Entity, ignore?: "pending"): void {
+  if (isDeleted(entity) && (ignore === undefined || getInstanceData(entity).isDeletedAndFlushed)) {
+    fail(`${entity} is marked as deleted`);
+  }
+}
 
 /**
  * Returns the internal `InstanceData` for `entity`.

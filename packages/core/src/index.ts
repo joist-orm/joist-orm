@@ -1,4 +1,3 @@
-import { getInstanceData } from "src/BaseEntity.ts";
 import { isClientId, maybeResolveClientReference } from "src/clientIds.ts";
 import { getDefaultDependencies } from "src/defaults.ts";
 import { type Entity } from "src/Entity.ts";
@@ -6,7 +5,6 @@ import { type EntityConstructor, type MaybeAbstractEntityConstructor, getEmInter
 import { type EntityMetadata, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { getField, setField } from "src/fields.ts";
 import { getProperties } from "src/getProperties.ts";
-import { isDeleted } from "src/InstanceData.ts";
 import { toDbId } from "src/keys.ts";
 import type { New } from "src/loading/loadHints.ts";
 import { isAllSqlPaths } from "src/loading/loadLens.ts";
@@ -90,7 +88,7 @@ export {
   type CustomTableDefinition,
   type CustomTableFor,
 } from "src/queries/sql/custom.ts";
-export { BaseEntity, getInstanceData } from "src/BaseEntity.ts";
+export { BaseEntity, NoIdError, ensureNotDeleted, failNoIdYet, getInstanceData } from "src/BaseEntity.ts";
 export { ConditionBuilder } from "src/queries/ConditionBuilder.ts";
 export { type Entity, type IdType, isEntity } from "src/Entity.ts";
 export type * from "src/EntityFields.ts";
@@ -463,12 +461,6 @@ export function setOpt<T extends Entity>(
   }
 }
 
-export function ensureNotDeleted(entity: Entity, ignore?: "pending"): void {
-  if (isDeleted(entity) && (ignore === undefined || getInstanceData(entity).isDeletedAndFlushed)) {
-    fail(`${entity} is marked as deleted`);
-  }
-}
-
 /** Adds `null` to every key in `T` to accept partial-update-style input. */
 export type PartialOrNull<T> = {
   [P in keyof T]?: T[P] | null;
@@ -497,20 +489,6 @@ export function getRelationEntries(entity: Entity): [string, AbstractRelationImp
 /** Casts a "maybe abstract" cstr to a concrete cstr when the calling code knows it's safe. */
 export function asConcreteCstr<T extends Entity>(cstr: MaybeAbstractEntityConstructor<T>): EntityConstructor<T> {
   return cstr as any;
-}
-
-/**
- * Thrown when `.id` is accessed on an entity that does not have an id yet.
- *
- * For Postgres, entities are actually allowed to have ids pre-INSERT, if you call
- * `em.assignNewIds()`. Other databases typically require INSERTs to trigger the auto
- * id assignment.
- */
-export class NoIdError extends Error {}
-
-/** Throws a `NoIdError` for `entity`, i.e. because `id` was called before being saved. */
-export function failNoIdYet(entity: string): never {
-  throw new NoIdError(`${entity} has no id yet`);
 }
 
 /**

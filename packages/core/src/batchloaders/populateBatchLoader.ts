@@ -223,14 +223,27 @@ export function populateBatchLoader(
         // `a3` need to recurse into `book: comments`, so swap `node.entities` (which is currently authors)
         // with the books. This is what prevents our dataloader-merged TreeHint from over-fetching and loading
         // the superset load hint for all entities.
+        //
+        // Nodes may share a set of parents (see `newHintNode`). `childrenOf` maps each set of parents to the set of
+        // their children, so that those nodes share the children too. I.e. for `{ books: ["reviews", "comments"] }`,
+        // the `books`, `reviews`, and `comments` nodes share one set of the authors' books.
+        //
+        // Create a new map for each `key`, because an author has different children for `books` and `publisher`.
+        const childrenOf = new Map<ReadonlySet<Entity>, Set<Entity>>();
         function rewrite(node: HintNode<Entity>) {
-          const next = new Set<Entity>();
-          for (const entity of node.entities) {
-            const children = childrenByParent.get(entity);
-            if (children) for (const child of children) next.add(child);
+          let next = childrenOf.get(node.entities);
+          if (!next) {
+            childrenOf.set(node.entities, (next = new Set()));
+            for (const entity of node.entities) {
+              const children = childrenByParent.get(entity);
+              if (children) for (const child of children) next.add(child);
+            }
           }
+          // Don't change the old set in place, because other nodes may still need it. I.e. the `publisher` node needs
+          // the authors to find their publishers.
           node.entities = next;
-          Object.values(node.hints).forEach((node) => rewrite(node));
+          // Use `for...in` instead of `Object.values(...).forEach(...)` to avoid allocating an array and closure per node.
+          for (const childKey in node.hints) rewrite(node.hints[childKey]);
         }
 
         rewrite(tree);

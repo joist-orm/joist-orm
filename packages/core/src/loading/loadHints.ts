@@ -1,13 +1,19 @@
 import { getInstanceData } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
-import { getEmInternalApi } from "src/EntityManager.ts";
-import { getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
+import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
 import { isSoftDeleted } from "src/fields.ts";
-import { isDeleted, stateOf } from "src/InstanceData.ts";
+import { type InstanceData, isDeleted, stateOf } from "src/InstanceData.ts";
 import type { DbId } from "src/keys.ts";
+import {
+  type CompiledHintPlan,
+  type CompiledM2oStep,
+  compileHintPlan,
+  fieldExcludesSoftDeleted,
+} from "src/loading/CompiledHintPlan.ts";
 import type { NormalizeHint } from "src/normalizeHints.ts";
 import { hasBeforeGetField } from "src/PluginManager.ts";
-import { getRelationFromMaybePolyKey, isPolyHint, splitPolyHintToKeyAndType } from "src/reactivity/reactiveHints.ts";
+import { getRelationFromMaybePolyKey, splitPolyHintToKeyAndType } from "src/reactivity/reactiveHints.ts";
 import type {
   AsyncMethod,
   Collection,
@@ -26,7 +32,7 @@ import type {
 } from "src/relations/index.ts";
 import type { LoadedOneToOneReference } from "src/relations/OneToOneReference.ts";
 import type { OptsOf } from "src/typeMap.ts";
-import { type MaybePromise, type NullOrDefinedOr, fail, hasAnyKey } from "src/utils.ts";
+import { type MaybePromise, type NullOrDefinedOr, fail } from "src/utils.ts";
 
 const deepLoad = Symbol();
 type DeepLoadHint<T extends Entity> = NestedLoadHint<T> & { [deepLoad]: true };
@@ -268,7 +274,7 @@ export type Loaded<T extends Entity, H> = T & {
  * the stored value stale.
  */
 export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H): entity is Loaded<T, H> {
-  return checkLoaded(entity, hint, false);
+  return isEntityLoaded(entity, hint, false);
 }
 
 /**
@@ -280,59 +286,15 @@ export function isLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hin
  * `em.flush` then recalculates both fields.
  */
 export function isLoadedForRecalc<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H): boolean {
-  return checkLoaded(entity, hint, true);
+  return isEntityLoaded(entity, hint, true);
 }
 
-function checkLoaded<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H, forRecalc: boolean): boolean {
-  if (typeof hint === "string") {
-    return isRelationLoaded((entity as any)[hint], forRecalc);
-  } else if (Array.isArray(hint)) {
-    for (const key of hint as string[]) {
-      if (!isRelationLoaded((entity as any)[key], forRecalc)) return false;
-    }
-    return true;
-  } else if (typeof hint === "object") {
-    for (const entry of Object.entries(hint as object)) {
-      const [key, nestedHint] = entry;
-      const relation = getRelationFromMaybePolyKey(entity, key);
-      if (!relation || typeof relation.load !== "function") continue;
-      if (isRelationLoaded(relation, forRecalc)) {
-        // Skip `.get` when `nestedHint` is empty, just as string and array hints do.
-        // Otherwise, calling `.get` on a property or derived field would run application code or cache a stale value.
-        if (isEmptyHint(nestedHint)) continue;
-        // Read `loadedMembers` directly so `isLoaded` skips building, sorting, and freezing a `.get` view.
-        // Exclude hard-deleted children, and exclude soft-deleted ones unless the field includes them.
-        const members = (relation as { loadedMembers?: readonly Entity[] | ReadonlySet<Entity> }).loadedMembers;
-        if (members !== undefined) {
-          if (!areMembersLoaded(members, nestedHint, false, forRecalc, shouldExcludeSoftDeleted(entity, key))) {
-            return false;
-          }
-          continue;
-        }
-        const result = relation.get;
-        if (Array.isArray(result)) {
-          for (const entity of result) {
-            if (!checkLoaded(entity, nestedHint, forRecalc)) return false;
-          }
-        } else if (result && !checkLoaded(result, nestedHint, forRecalc)) {
-          return false;
-        }
-      } else {
-        return false;
-      }
-    }
-    return true;
-  } else {
-    throw new Error(`Unexpected hint ${hint}`);
-  }
-}
-
-/** `peekUncreatedM2o` returns this sentinel when the caller must materialize `entity[key]` instead. */
+/** `peekUncreatedM2o` and `peekCompiledM2o` return this sentinel when the caller must materialize `entity[key]`. */
 export const m2oNotPeekable: unique symbol = Symbol("m2oNotPeekable");
 
 export type PeekedM2o = Entity | undefined | DbId | typeof m2oNotPeekable;
 
-/** Checks whether `peekUncreatedM2o` returned an unloaded target's database id. */
+/** Checks whether `peeked` is an unloaded target's database id. */
 export function isUnloadedM2o(peeked: PeekedM2o): peeked is DbId {
   return typeof peeked === "number" || typeof peeked === "string";
 }
@@ -340,9 +302,9 @@ export function isUnloadedM2o(peeked: PeekedM2o): peeked is DbId {
 /**
  * Resolves an uncreated m2o from the entity's foreign key and the identity map.
  *
- * Skipping `entity[key]` avoids allocating `ManyToOneReference` wrappers that are never read, such
- * as in broad/conditional load hints, filtered subsets, `isLoadedForPopulate` checks, and reverse
- * reactive walks. If a caller later reads `entity[key].get`, allocation simply defers to that read.
+ * Skipping `entity[key]` avoids allocating unused `ManyToOneReference` wrappers. Callers hit this path
+ * in broad or conditional load hints, filtered subsets, `isLoaded` and `areAllLoadedForPopulate` checks,
+ * and reverse reactive walks. If a caller later reads `entity[key].get`, allocation simply defers to that read.
  *
  * Returns the target entity, or `undefined` when the foreign key is unset.
  * Returns the target's `DbId` when it is not in memory, or `m2oNotPeekable` when the caller must read `entity[key]`.
@@ -362,79 +324,55 @@ export function peekUncreatedM2o(entity: Entity, key: string): PeekedM2o {
   const api = getEmInternalApi(instanceData.em);
   // Fall back when a plugin registers `beforeGetField` so `entity[key]` runs the plugin's read hooks.
   if ((api.pluginManager.fieldReadHooks & hasBeforeGetField) !== 0) return m2oNotPeekable;
-  let dbId: DbId | undefined;
-  const { data } = instanceData;
-  if (key in data) {
-    const stored = data[key];
-    if (stored === undefined || isEntity(stored)) return stored;
-    dbId = stored as DbId;
-  } else {
-    dbId = instanceData.getColumn(field.serde.columns[0].columnName) ?? undefined;
-    if (dbId === undefined) return undefined;
-  }
-  return api.getEntityByDbId(field.otherMetadata(), dbId) ?? dbId;
+  return peekM2oFromStorage(instanceData, key, field.serde.columns[0].columnName, field.otherMetadata(), api);
 }
 
 /**
- * Recursively checks if a relation-only populate hint is loaded on an entity.
- *
- * Unlike `isLoaded`, this returns `false` for non-loadable/primitive leaves instead of ignoring them, because
- * `ReactiveField.load` calls `em.populate` with load hints converted from reactive hints, i.e. `{ firstName: {} }`.
- * Treating those primitive leaves as loaded would let `EntityManager.populate` skip the batchloader path and change
- * reactive recalculation ordering, so the populate fast-path only applies to true relation populate hints.
+ * Like `peekUncreatedM2o`, resolves an uncreated `m2o` using precompiled metadata from `step` so callers skip
+ * `allFields` and `otherMetadata()` lookups on every entity. Callers must already ensure no `beforeGetField` hook applies.
  */
-export function isLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
-  entity: T,
+export function peekCompiledM2o(entity: Entity, step: CompiledM2oStep, api: EntityManagerInternalApi): PeekedM2o {
+  if (!step.canPeek) return m2oNotPeekable;
+  if (stateOf(entity).__relations?.[step.key] !== undefined) return m2oNotPeekable;
+  const instanceData = getInstanceData(entity);
+  if (instanceData.isOrWasNew) return m2oNotPeekable;
+  return peekM2oFromStorage(instanceData, step.key, step.columnName, step.otherMeta, api);
+}
+
+/**
+ * Returns whether every entity in `entities` is persisted and already has `hint` loaded.
+ *
+ * Unlike `isLoaded`, this returns `false` for non-loadable keys instead of skipping them. `ReactiveField.load`
+ * converts reactive hints into populate hints such as `{ firstName: {} }`. If `EntityManager.populate` treated those
+ * keys as loaded, it would skip the batchloader and change when reactive fields recalculate.
+ */
+export function areAllLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(
+  entities: readonly T[],
   hint: H,
-): entity is Loaded<T, H> {
-  if (typeof hint === "string") {
-    const peeked = peekUncreatedM2o(entity, hint);
-    if (peeked !== m2oNotPeekable) return !isUnloadedM2o(peeked);
-    const relation = getRelationFromMaybePolyKey(entity, hint);
-    return !!relation && typeof relation.load === "function" && relation.isLoaded;
-  } else if (Array.isArray(hint)) {
-    for (const key of hint as string[]) {
-      if (!isLoadedForPopulate(entity, key as H)) return false;
-    }
-    return true;
-  } else if (typeof hint === "object") {
-    for (const entry of Object.entries(hint as object)) {
-      const [key, nestedHint] = entry;
-      const peeked = peekUncreatedM2o(entity, key);
-      if (peeked !== m2oNotPeekable) {
-        if (isUnloadedM2o(peeked)) return false;
-        // Skip the recursive check when `nestedHint` is empty (e.g. `{ author: {} }`).
-        if (isEmptyHint(nestedHint)) continue;
-        // Match `ManyToOneReference.get`, which hides targets pending a hard delete.
-        if (peeked && !isDeleted(peeked) && !isLoadedForPopulate(peeked, nestedHint as LoadHint<typeof peeked>)) {
-          return false;
-        }
-        continue;
-      }
-      const relation = getRelationFromMaybePolyKey(entity, key);
-      if (!relation || typeof relation.load !== "function" || !relation.isLoaded) return false;
-      // Skip `.get` when `nestedHint` is empty, just as string and array hints do (see `checkLoaded`).
-      if (isEmptyHint(nestedHint)) continue;
-      // Read `loadedMembers` directly so `isLoadedForPopulate` skips building, sorting, and freezing a `.get` view
-      // (see `getRawChildValue`). Skip hard-deleted children here; keep soft-deleted ones because populate traverses them.
-      const members = (relation as { loadedMembers?: readonly Entity[] | ReadonlySet<Entity> }).loadedMembers;
-      if (members !== undefined) {
-        if (!areMembersLoaded(members, nestedHint, true, false, false)) return false;
-        continue;
-      }
-      const result = relation.get;
-      if (Array.isArray(result)) {
-        for (const entity of result) {
-          if (!isLoadedForPopulate(entity, nestedHint as LoadHint<typeof entity>)) return false;
-        }
-      } else if (result && !isLoadedForPopulate(result, nestedHint as LoadHint<typeof result>)) {
-        return false;
-      }
-    }
-    return true;
-  } else {
-    throw new Error(`Unexpected hint ${hint}`);
+): boolean {
+  if (entities.length === 0) return true;
+  const firstData = getInstanceData(entities[0]);
+  // New entities must go through `populateBatchLoader` so derived fields and relations run `load()`.
+  if (firstData.isNewEntity) return false;
+  const api = getEmInternalApi(firstData.em);
+  const noBeforeGetField = (api.pluginManager.fieldReadHooks & hasBeforeGetField) === 0;
+  const flags = INCLUDE_SOFT_DELETED | REQUIRE_LOADABLE_KEYS | (noBeforeGetField ? PEEK_M2O : 0);
+  const firstMeta = firstData.metadata;
+  const firstPlan = compileHintPlan(firstMeta, hint);
+  if (!isPlanLoaded(entities[0], firstPlan, api, flags)) return false;
+
+  for (let i = 1; i < entities.length; i++) {
+    const entity = entities[i];
+    const data = getInstanceData(entity);
+    if (data.isNewEntity) return false;
+    // Re-select the cached plan when an entity has different `EntityMetadata` than `entities[0]`. Otherwise a typed
+    // `m2o` step could read a missing column as `undefined` and treat the relation as loaded.
+    // I.e. `entities` can mix subtypes like `[SmallPublisher, LargePublisher]` or polymorphic parents like
+    // `[Author, Book]`.
+    const plan = data.metadata !== firstMeta ? compileHintPlan(data.metadata, hint) : firstPlan;
+    if (!isPlanLoaded(entity, plan, api, flags)) return false;
   }
+  return true;
 }
 
 export function maybePopulateThen<T extends Entity, H extends LoadHint<T>, R>(
@@ -486,56 +424,174 @@ export type RelationsIn<T extends Entity> = SubType<T, Relation<any, any>>;
 type SubType<T, C> = Pick<T, { [K in keyof T]: T[K] extends C ? K : never }[keyof T]>;
 
 /**
- * Returns true when `hint` requests no nested relations.
- *
- * I.e. for `{ author: { books: {} } }`, `{}` asks for nothing past `books`, so `isLoaded` skips `books.get`
- * and avoids iterating the books.
+ * Reads an uncreated `m2o`'s foreign key from `instanceData` and returns the cached target entity,
+ * its `DbId`, or `undefined`.
  */
-function isEmptyHint(hint: unknown): boolean {
-  if (Array.isArray(hint)) return hint.length === 0;
-  return typeof hint === "object" && hint !== null && !hasAnyKey(hint);
+function peekM2oFromStorage(
+  instanceData: InstanceData,
+  key: string,
+  columnName: string,
+  otherMeta: EntityMetadata,
+  api: EntityManagerInternalApi,
+): Entity | DbId | undefined {
+  let dbId: DbId | undefined;
+  const { data } = instanceData;
+  if (key in data) {
+    const stored = data[key];
+    if (stored === undefined || isEntity(stored)) return stored;
+    dbId = stored as DbId;
+  } else {
+    dbId = instanceData.getColumn(columnName) ?? undefined;
+    if (dbId === undefined) return undefined;
+  }
+  return api.getEntityByDbId(otherMeta, dbId) ?? dbId;
+}
+
+/** Traverse soft-deleted collection members too instead of matching `.get`, which skips them. */
+const INCLUDE_SOFT_DELETED = 1;
+/** Return `false` on non-loadable object keys (such as `{ firstName: {} }`) instead of skipping them. */
+const REQUIRE_LOADABLE_KEYS = 2;
+/** Check `relation.isLoadedForRecalc` so stale derived fields return `false`. */
+const REQUIRE_FRESH_DERIVED = 4;
+/** Peek uncreated `m2o`s directly from `IdentityMap` when no `beforeGetField` hook runs. */
+const PEEK_M2O = 8;
+
+/** Checks whether `hint` is loaded on `entity` via the shared `CompiledHintPlan` walker. */
+function isEntityLoaded(entity: Entity, hint: LoadHint<any>, forRecalc: boolean): boolean {
+  const data = getInstanceData(entity);
+  const api = getEmInternalApi(data.em);
+  const noBeforeGetField = (api.pluginManager.fieldReadHooks & hasBeforeGetField) === 0;
+  const flags = (forRecalc ? REQUIRE_FRESH_DERIVED : 0) | (noBeforeGetField ? PEEK_M2O : 0);
+  return isPlanLoaded(entity, compileHintPlan(data.metadata, hint), api, flags);
+}
+
+/** Recursively checks whether every step in `plan` is loaded on `entity`. */
+function isPlanLoaded(entity: Entity, plan: CompiledHintPlan, api: EntityManagerInternalApi, flags: number): boolean {
+  const { steps } = plan;
+  const peekM2o = (flags & PEEK_M2O) !== 0;
+  const includeSoftDeleted = (flags & INCLUDE_SOFT_DELETED) !== 0;
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (step.kind === "m2o" || step.kind === "o2o") {
+      if (step.kind === "m2o" && peekM2o) {
+        const peeked = peekCompiledM2o(entity, step, api);
+        if (peeked !== m2oNotPeekable) {
+          if (isUnloadedM2o(peeked)) return false;
+          // Match `ManyToOneReference.get`, which hides targets pending a hard delete.
+          if (step.nested !== undefined && peeked !== undefined && !isDeleted(peeked)) {
+            if (!isPlanLoaded(peeked, step.nested, api, flags)) return false;
+          }
+          continue;
+        }
+      }
+      const relation = (entity as any)[step.key];
+      if (!relation || !relation.isLoaded) return false;
+      if (step.nested !== undefined) {
+        const target = relation.get;
+        if (target && !isPlanLoaded(target, step.nested, api, flags)) return false;
+      }
+    } else if (step.kind === "o2m" || step.kind === "m2m") {
+      const relation = (entity as any)[step.key];
+      if (!relation || !relation.isLoaded) return false;
+      if (step.nested !== undefined) {
+        // Read `loadedMembers` directly so we skip building, sorting, and freezing a `.get` view (see
+        // `getRawChildValue`). Skip soft-deleted children unless `INCLUDE_SOFT_DELETED` is set or the
+        // collection itself includes them.
+        const excludeSoftDeleted = !includeSoftDeleted && step.excludeSoftDeleted;
+        if (!isPlanLoadedMembers(relation.loadedMembers, step.nested, api, flags, excludeSoftDeleted)) return false;
+      }
+    } else {
+      // A subtype-only `m2o` compiles as `"other"` when `plan` uses a base or unknown `meta`, so `isPlanLoaded`
+      // still peeks it here.
+      if (!step.isPoly && peekM2o) {
+        const peeked = peekUncreatedM2o(entity, step.key);
+        if (peeked !== m2oNotPeekable) {
+          if (isUnloadedM2o(peeked)) return false;
+          if (step.nested !== undefined && peeked !== undefined && !isDeleted(peeked)) {
+            if (!isPlanLoaded(peeked, step.nested, api, flags)) return false;
+          }
+          continue;
+        }
+      }
+      const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
+      if (!relation || typeof relation.load !== "function") {
+        if ((flags & REQUIRE_LOADABLE_KEYS) === 0 && plan.isObject) continue;
+        return false;
+      }
+      if (!isRelationLoaded(relation, (flags & REQUIRE_FRESH_DERIVED) !== 0)) return false;
+      if (step.nested !== undefined) {
+        const members = (relation as { loadedMembers?: readonly Entity[] | ReadonlySet<Entity> }).loadedMembers;
+        if (members !== undefined) {
+          const fieldName = step.isPoly ? splitPolyHintToKeyAndType(step.key)[0] : step.key;
+          const excludeSoftDeleted =
+            !includeSoftDeleted && fieldExcludesSoftDeleted(getMetadata(entity).allFields[fieldName]);
+          if (!isPlanLoadedMembers(members, step.nested, api, flags, excludeSoftDeleted)) return false;
+        } else {
+          if (!isPlanLoadedValue(relation.get, step.nested, api, flags)) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns whether every member in `members` that is not hard-deleted has `plan` loaded.
+ *
+ * `flags` carries the traversal-wide caller policy for recursive `isPlanLoaded` calls, while
+ * `excludeSoftDeleted` is per-step: it combines `!INCLUDE_SOFT_DELETED` with the current relation's
+ * metadata (still `false` when the target has no `deletedAt` column or the field sets
+ * `softDeletes: "include"`, such as `Publisher.authors`).
+ */
+function isPlanLoadedMembers(
+  members: readonly Entity[] | ReadonlySet<Entity>,
+  plan: CompiledHintPlan,
+  api: EntityManagerInternalApi,
+  flags: number,
+  excludeSoftDeleted: boolean,
+): boolean {
+  if (Array.isArray(members)) {
+    for (let i = 0; i < members.length; i++) {
+      const child = members[i];
+      if (!isDeleted(child) && (!excludeSoftDeleted || !isSoftDeleted(child))) {
+        if (!isPlanLoaded(child, plan, api, flags)) return false;
+      }
+    }
+    return true;
+  }
+  for (const child of members) {
+    if (!isDeleted(child) && (!excludeSoftDeleted || !isSoftDeleted(child))) {
+      if (!isPlanLoaded(child, plan, api, flags)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns whether a `.get` value (single entity, entity array, or nullish) has `plan` loaded.
+ *
+ * `isPlanLoaded` only calls this when a relation has no raw `loadedMembers` (i.e. `hasProperty`,
+ * `CustomCollection`, `ReadOnlyCollection`, `RecursiveCollection`, or polymorphic/reactive references),
+ * so `relation.get` has already filtered to the caller-visible entities and needs no delete checks here.
+ */
+function isPlanLoadedValue(
+  value: Entity | readonly Entity[] | null | undefined,
+  plan: CompiledHintPlan,
+  api: EntityManagerInternalApi,
+  flags: number,
+): boolean {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (!isPlanLoaded(value[i], plan, api, flags)) return false;
+    }
+    return true;
+  }
+  return !value || isPlanLoaded(value as Entity, plan, api, flags);
 }
 
 /** Returns whether `relation` is loaded. When `forRecalc` is true, derived fields must have fresh values. */
 function isRelationLoaded(relation: any, forRecalc: boolean): boolean {
   if (!relation) return false;
   return forRecalc && typeof relation.isLoadedForRecalc === "boolean" ? relation.isLoadedForRecalc : relation.isLoaded;
-}
-
-/** Returns whether `entity[key].get` filters out soft-deleted children. */
-function shouldExcludeSoftDeleted(entity: Entity, key: string): boolean {
-  const fieldName = isPolyHint(key) ? splitPolyHintToKeyAndType(key)[0] : key;
-  const field = getMetadata(entity).allFields[fieldName];
-  return (
-    (field?.kind === "o2m" || field?.kind === "m2m") &&
-    field.softDeletes !== "include" &&
-    getBaseMeta(field.otherMetadata()).timestampFields?.deletedAt !== undefined
-  );
-}
-
-/** Returns whether every eligible member in `loadedMembers` has `nestedHint` loaded. */
-function areMembersLoaded(
-  members: readonly Entity[] | ReadonlySet<Entity>,
-  nestedHint: LoadHint<any>,
-  forPopulate: boolean,
-  forRecalc: boolean,
-  excludeSoftDeleted: boolean,
-): boolean {
-  if (Array.isArray(members)) {
-    for (let i = 0; i < members.length; i++) {
-      const child = members[i];
-      if (isDeleted(child) || (excludeSoftDeleted && isSoftDeleted(child))) continue;
-      if (forPopulate ? !isLoadedForPopulate(child, nestedHint) : !checkLoaded(child, nestedHint, forRecalc)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  for (const child of members) {
-    if (isDeleted(child) || (excludeSoftDeleted && isSoftDeleted(child))) continue;
-    if (forPopulate ? !isLoadedForPopulate(child, nestedHint) : !checkLoaded(child, nestedHint, forRecalc)) {
-      return false;
-    }
-  }
-  return true;
 }

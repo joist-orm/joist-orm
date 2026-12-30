@@ -140,9 +140,9 @@ export class AsyncReactiveReferenceImpl<
       .then(() => this.opts.asyncFn(this.entity as Reacted<T, H1>))
       .then((value) => {
         const entity = value as U | N;
-        this.setImpl(entity);
+        this._setImpl(entity);
         this._markLoaded(entity);
-        // Sync after `_markLoaded` because `setImpl` and `onAnyLoad` can advance our target version.
+        // Sync after `_markLoaded` because `_setImpl` and `onAnyLoad` can advance our target version.
         // Otherwise the next check sees a version mismatch and clears `#isRecalced`, forcing `fn` to rerun.
         this._maybeResetCache();
         this.#isRecalced = true;

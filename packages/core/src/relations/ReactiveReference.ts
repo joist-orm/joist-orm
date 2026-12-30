@@ -340,7 +340,7 @@ export class ReactiveReferenceImpl<
   }
 
   /** Stores a target calculated by a synchronous or asynchronous reference. */
-  setImpl(entity: U | N): void {
+  protected _setImpl(entity: U | N): void {
     ensureNotDeleted(this.entity, "pending");
     if (sameEntityOrDbId(entity, this._current(true))) {
       return;
@@ -503,10 +503,10 @@ export class ReactiveReferenceImpl<
     const fn = this.opts.fn!;
     const newValue = fn(this.entity as Reacted<T, H>) as U | N;
     if (!isValidating) {
-      this.setImpl(newValue);
+      this._setImpl(newValue);
       this.#value = newValue;
-      // Sync after `setImpl` because an upstream reactive field recalculated inside `fn` (or a self-referential
-      // write) can bump our target version while computing this fresh value.
+      // `fn` can recalculate an upstream field, and `_setImpl` writes our field; either can bump
+      // our target version. Sync `#cacheVersion` afterward so the next read doesn't rerun `fn`.
       this.#cacheVersion = cacheManager.versionOf(this.cacheTargetId);
       this.#cacheState = "calculated";
     }

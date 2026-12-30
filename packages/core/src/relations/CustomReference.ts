@@ -155,22 +155,9 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return false;
-  }
-
-  preload(): void {
-    throw new Error("Not implemented");
-  }
-
   setFromOpts(value: U): void {
     this.set(value);
   }
-
-  // these callbacks should be no-ops as they ought to be handled by the underlying relations
-  maybeCascadeDelete(): void {}
-
-  async cleanupOnEntityDeleted(): Promise<void> {}
 
   get fieldName(): string {
     return this.#opts.fieldName ?? "custom";

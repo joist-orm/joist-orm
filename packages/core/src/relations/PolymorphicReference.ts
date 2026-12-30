@@ -146,7 +146,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   }
 
   set(other: U | N): void {
-    this.setImpl(other);
+    this._setImpl(other);
   }
 
   /**
@@ -180,10 +180,10 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   }
 
   setFromOpts(other: U): void {
-    this.setImpl(other);
+    this._setImpl(other);
   }
 
-  setImpl(other: U | N): void {
+  private _setImpl(other: U | N): void {
     ensureNotDeleted(this.entity, "pending");
 
     if (

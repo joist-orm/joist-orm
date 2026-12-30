@@ -208,13 +208,13 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this._readViews(members, opts?.withDeleted === true);
   }
 
-  get isPreloaded(): boolean {
-    // isPreloaded lets populate skip load(), but stored rows alone cannot satisfy a pending derivation.
-    // Keep that shortcut disabled. RunPlugin calls preload() explicitly with already-derived membership.
-    return false;
-  }
-
-  /** Installs materialized membership without deriving, e.g. when RunPlugin mirrors a flush. */
+  /**
+   * Installs materialized members without deriving them, e.g. when `RunPlugin` mirrors a flush.
+   *
+   * `isPreloaded` stays `false` (inherited from `AbstractRelationImpl`) so `em.populate` still
+   * calls `load()`, which recalculates stale relations instead of serving stored join rows.
+   * `RunPlugin` calls `preload()` directly after it mirrors already-derived members.
+   */
   preload(): void {
     if (this.entity.isNewEntity) return;
     const api = getEmInternalApi(this.entity.em);

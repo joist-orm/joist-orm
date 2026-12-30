@@ -123,16 +123,6 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return false;
-  }
-
-  preload(): void {
-    throw new Error("Method not implemented.");
-  }
-
-  abstract collectMembers(): U[];
-
   set(): void {
     throw new Error("Method not implemented.");
   }
@@ -141,15 +131,11 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     throw new Error("Method not implemented.");
   }
 
-  maybeCascadeDelete(): void {}
-
-  cleanupOnEntityDeleted(): Promise<void> {
-    return Promise.resolve();
-  }
-
   get meta(): EntityMetadata {
     return getMetadata(this.entity);
   }
+
+  protected abstract _collectMembers(): U[];
 
   protected abstract isGraphLoaded(): boolean;
 
@@ -159,7 +145,7 @@ abstract class AbstractRecursiveCollectionImpl<T extends Entity, U extends Entit
     this._maybeResetCache();
     // Both getters share the traversal result. Plugins check visibility on each read.
     if (!this.#getWithDeleted) {
-      this.#getWithDeleted = Object.freeze(this.collectMembers()) as U[];
+      this.#getWithDeleted = Object.freeze(this._collectMembers()) as U[];
     }
     if (withDeleted) return this.#getWithDeleted;
     return (this.#get ??= Object.freeze(
@@ -257,7 +243,7 @@ export class RecursiveParentsCollectionImpl<T extends Entity, U extends Entity>
 
   // Internal API
 
-  collectMembers(): U[] {
+  protected _collectMembers(): U[] {
     ensureNotDeleted(this.entity, "pending");
     const unloaded = this._findUnloadedReference();
     if (unloaded) {
@@ -355,7 +341,7 @@ export class RecursiveChildrenCollectionImpl<T extends Entity, U extends Entity>
 
   // Internal API
 
-  collectMembers(): U[] {
+  protected _collectMembers(): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded) {
       throw new Error(this.toString() + `.get was called but when not loaded`);
@@ -463,7 +449,7 @@ export class RecursiveM2mCollectionImpl<T extends Entity, U extends Entity>
 
   // Internal API
 
-  collectMembers(): U[] {
+  protected _collectMembers(): U[] {
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded) {
       throw new Error(this.toString() + `.get was called but when not loaded`);

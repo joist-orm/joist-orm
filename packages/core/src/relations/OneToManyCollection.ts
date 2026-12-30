@@ -184,7 +184,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       getEmInternalApi(this.entity.em).pendingLoads.add(this);
       this._percolatePendingSet(pending);
     }
-    this.registerAsMutated();
+    this._registerAsMutated();
   }
 
   add(other: U): void {
@@ -199,8 +199,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       (extra.added ??= new Set()).add(other);
       extra.removed?.delete(other);
     }
-    this.percolateAdd(other);
-    this.registerAsMutated();
+    this._percolateAdd(other);
+    this._registerAsMutated();
   }
 
   remove(other: U, opts: { requireLoaded: boolean } = { requireLoaded: true }): void {
@@ -210,8 +210,8 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       throw new Error("remove was called when not loaded");
     }
     this._removeFromState(other);
-    this.percolateRemove(other);
-    this.registerAsMutated();
+    this._percolateRemove(other);
+    this._registerAsMutated();
   }
 
   removeAll(): void {
@@ -291,23 +291,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   removeIfLoaded(other: U): void {
     this._removeFromState(other);
-    this.registerAsMutated();
-  }
-
-  /** @internal */
-  percolateAdd(other: U): void {
-    this._getOtherRelation(other).set(this.entity);
-  }
-
-  /** @internal */
-  percolateRemove(other: U): void {
-    this._getOtherRelation(other).set(undefined);
-  }
-
-  /** @internal */
-  registerAsMutated(): void {
-    this._resetCache();
-    getEmInternalApi(this.entity.em).mutatedCollections.add(this);
+    this._registerAsMutated();
   }
 
   // `entity.changes` reads these edits before flush. A pending `set()` supplies all proposed additions.
@@ -481,7 +465,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     if (removed && !deleteRemoved) {
       // Detach removed children while still in unloaded-set so re-entrant `removeIfLoaded` hits O(1) `Set.delete`.
       for (const other of removed) {
-        this.percolateRemove(other);
+        this._percolateRemove(other);
       }
     }
 
@@ -558,16 +542,29 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   /** Updates inverse m2o references for a pending `set()`, adding new members and detaching prior in-memory members. */
   private _percolatePendingSet(pending: Set<U>): void {
     for (const other of pending) {
-      this.percolateAdd(other);
+      this._percolateAdd(other);
     }
     const otherField = this.otherMeta.allFields[this.otherFieldName];
     for (const other of getEmInternalApi(this.entity.em).getEntities(this.otherMeta.cstr) as readonly U[]) {
       if (pending.has(other)) continue;
       // Read the stored foreign key directly so we don't instantiate a reference on every unrelated entity in memory.
       if (sameEntityForField(otherField, getStoredField(other, this.otherFieldName), this.entity)) {
-        this.percolateRemove(other);
+        this._percolateRemove(other);
       }
     }
+  }
+
+  private _percolateAdd(other: U): void {
+    this._getOtherRelation(other).set(this.entity);
+  }
+
+  private _percolateRemove(other: U): void {
+    this._getOtherRelation(other).set(undefined);
+  }
+
+  private _registerAsMutated(): void {
+    this._resetCache();
+    getEmInternalApi(this.entity.em).mutatedCollections.add(this);
   }
 
   /** Returns whether removing a child must delete it because the relation cascades deletes and the FK is immutable. */

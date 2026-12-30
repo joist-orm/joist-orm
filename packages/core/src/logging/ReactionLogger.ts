@@ -4,6 +4,7 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityManager } from "src/EntityManager.ts";
 import type { Todo } from "src/flush/Todo.ts";
 import type { ReactiveActionGroup } from "src/reactivity/ReactionsManager.ts";
+import { maybeDedupe } from "src/utils.ts";
 
 const { gray, green, yellow, white } = ansis;
 
@@ -79,7 +80,9 @@ export class ReactionLogger {
           gray("["),
           todo.map((e) => e.toTaggedString()).join(" "),
           gray("] -> ["),
-          [...new Set(entities)].map((e) => e.toTaggedString()).join(" "),
+          maybeDedupe(entities)
+            .map((e) => e.toTaggedString())
+            .join(" "),
           gray("]"),
         );
       }

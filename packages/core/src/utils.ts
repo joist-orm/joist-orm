@@ -107,6 +107,15 @@ export function maybeAdd<T>(array: T[], t: T): void {
   }
 }
 
+/** Returns `items` as-is when already unique (or length <= 1), or a deduplicated copy otherwise. */
+export function maybeDedupe<T>(items: T[]): T[];
+export function maybeDedupe<T>(items: readonly T[]): readonly T[];
+export function maybeDedupe<T>(items: readonly T[]): readonly T[] {
+  if (items.length <= 1) return items;
+  const unique = new Set(items);
+  return unique.size === items.length ? items : [...unique];
+}
+
 export function clear<T>(array: T[]): void {
   array.splice(0, array.length);
 }

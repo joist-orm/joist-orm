@@ -11,6 +11,7 @@ import type {
 import { buildValueCondition, buildWhereClause } from "src/queries/renderConditions.ts";
 import { kq, kqDot } from "src/queries/sql/keywords.ts";
 import { buildUnnestCte } from "src/queries/unnest.ts";
+import { maybeDedupe } from "src/utils.ts";
 
 /** One individual em.find call included in this batch of finds with the same query structure. */
 interface FindEntry {
@@ -317,9 +318,9 @@ function buildFindArguments(
     let range: ParsedValueFilter<number> | undefined;
     const kind = c.cond.kind;
     if (kind === "eq") {
-      allValues = [...new Set(entries.map((entry) => entry.bindings[start]))];
+      allValues = maybeDedupe(entries.map((entry) => entry.bindings[start]));
     } else if (kind === "in") {
-      allValues = [...new Set(entries.flatMap((entry) => entry.bindings[start] as unknown[]))];
+      allValues = maybeDedupe(entries.flatMap((entry) => entry.bindings[start] as unknown[]));
     } else if (
       numericDbTypes.has(c.dbType) &&
       (kind === "gt" || kind === "gte" || kind === "lt" || kind === "lte" || kind === "between")

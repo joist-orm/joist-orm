@@ -5,7 +5,7 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type ManyToOneField, type ParsedFindQuery, addTablePerClassJoinsAndClassTag, kq } from "src/index.ts";
 import { type RecursiveParentsCollectionImpl } from "src/relations/RecursiveCollection.ts";
-import { abbreviation } from "src/utils.ts";
+import { abbreviation, maybeDedupe } from "src/utils.ts";
 
 export const recursiveParentsOperation = "m2o-recursive";
 
@@ -23,9 +23,9 @@ export function recursiveParentsBatchLoader<T extends Entity, U extends Entity>(
   return em.getBatchLoader(recursiveParentsOperation, batchKey, async (children) => {
     const m2o = meta.allFields[collection.m2oFieldName] as ManyToOneField;
     const { columnName } = m2o.serde.columns[0];
-    const immediateParentIds = children
-      .map((c) => getForeignKeyDbId(c, meta, m2o.fieldName, columnName))
-      .filter((id) => id !== undefined);
+    const immediateParentIds = maybeDedupe(
+      children.map((c) => getForeignKeyDbId(c, meta, m2o.fieldName, columnName)).filter((id) => id !== undefined),
+    );
 
     const alias = abbreviation(meta.tableName);
     const query: ParsedFindQuery = {

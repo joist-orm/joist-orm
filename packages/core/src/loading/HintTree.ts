@@ -10,13 +10,29 @@ import { normalizeHint } from "src/normalizeHints.ts";
 export type EntityOrId = Entity | DbId;
 
 export type HintNode<E extends EntityOrId> = {
-  /** These entities are the root entities of our preload, i.e. we use them to trim the tree to prevent over-fetching. */
-  entities: Set<E>;
-  /** A runtime indication of the type of `E`. */
+  /**
+   * These entities are the root entities of our preload, i.e. we use them to trim the tree to prevent over-fetching.
+   *
+   * Several nodes may share this set, so to change one node's entities, assign it a new set.
+   */
+  entities: ReadonlySet<E>;
+  /**
+   * A runtime indication of the type of `E`.
+   *
+   * `em.find` builds its tree before its query runs, so it uses `"none"` and leaves `entities` empty. `"none"` tells
+   * the preloader to load the hints for every entity that the query finds.
+   */
   entitiesKind: "instances" | "ids" | "none";
-  /** The hints to preload at this node, i.e. if `E` is `Author`, the `books: "reviews` or just `comments: {}`. */
+  /** The hints to preload at this node, i.e. if `E` is `Author`, the `books: "reviews"` or just `comments: {}`. */
   hints: { [key: string]: HintNode<E> };
 };
+
+/**
+ * Some entities, and the hint to load for them, i.e. `em.populate([a1, a2], "books")`.
+ *
+ * The `hint` is undefined for `em.load` calls without one.
+ */
+type HintRequest<E extends EntityOrId> = { entities: readonly E[]; hint: LoadHint<any> | undefined };
 
 /**
  * Given a number of potentially overlapping load hints, i.e. `{ authors: "books" }` and
@@ -41,42 +57,58 @@ export type HintNode<E extends EntityOrId> = {
  * Which will let us preload `authors` for all three publishers, but `books` only for the
  * first two, and `reviews` only for the third, i.e. we can prevent over-fetching.
  */
-export function buildHintTree<E extends EntityOrId>(
-  hints: readonly { entities: readonly E[]; hint: LoadHint<any> | undefined }[] | LoadHint<any>,
-): HintNode<E> {
-  if (Array.isArray(hints)) {
-    // This might be a top-level LoadHint string[] like ["books"]
-    const isLoadHint = hints.length > 0 && typeof hints[0] === "string";
-    if (isLoadHint) {
-      const root: HintNode<E> = { entitiesKind: "none", entities: new Set(), hints: {} };
-      addHintNode(root, [], hints as LoadHint<any>);
-      return root;
-    } else {
-      const entitiesKind = isEntity(hints[0].entities[0]) ? ("instances" as const) : ("ids" as const);
-      const root: HintNode<E> = { entitiesKind, entities: new Set(), hints: {} };
-      for (const { entities, hint } of hints) addHintNode(root, entities, hint);
-      return root;
-    }
-  } else {
-    const root: HintNode<E> = { entitiesKind: "none", entities: new Set(), hints: {} };
-    addHintNode(root, [], hints as LoadHint<any>);
-    return root;
+export function buildHintTree<E extends EntityOrId>(hints: readonly HintRequest<E>[] | LoadHint<any>): HintNode<E> {
+  // `em.find` passes only a load hint, i.e. `{ books: "reviews" }` or `["books"]`
+  if (!Array.isArray(hints) || typeof hints[0] === "string") {
+    return newHintNode<E>("none", new Set(), [{ entities: [], hint: hints as LoadHint<any> }]);
   }
+  const requests = hints as readonly HintRequest<E>[];
+  const entitiesKind = isEntity(requests[0].entities[0]) ? "instances" : "ids";
+  return newHintNode(entitiesKind, entitiesOf(requests), requests);
 }
 
-/** Adds `entities` to `node`, and to the node for each relation in `hint`; `entities` is empty for `em.find` hints. */
-function addHintNode<E extends EntityOrId>(
-  node: HintNode<E>,
-  entities: readonly E[],
-  hint: LoadHint<any> | undefined,
-): void {
-  // It's tempting to filter out new entities here, but we need to call `.load()` on their
-  // relations to ensure the `.get`s will later work, even if we don't look in the db for them.
-  for (const entity of entities) node.entities.add(entity);
-  if (hint) {
+/**
+ * Creates a node for `requests`, and a child node for each relation in their hints.
+ *
+ * `entities` has the unique entities of all the `requests`. Callers pass it in so that nodes can share one set.
+ */
+function newHintNode<E extends EntityOrId>(
+  entitiesKind: HintNode<E>["entitiesKind"],
+  entities: ReadonlySet<E>,
+  requests: readonly HintRequest<E>[],
+): HintNode<E> {
+  // Group the requests by relation, and keep only the nested hint for the recursive call below.
+  // I.e. `{ entities: [a1], hint: { books: "reviews" } }` adds `{ entities: [a1], hint: "reviews" }` to `books`.
+  const requestsByKey: Record<string, HintRequest<E>[]> = {};
+  for (const { entities, hint } of requests) {
+    // This request still counts in `requests.length` below, so we don't load `books` for its entities
+    if (!hint) continue;
     for (const [key, nestedHint] of Object.entries(normalizeHint(hint))) {
-      const child = (node.hints[key] ??= { entitiesKind: node.entitiesKind, entities: new Set(), hints: {} });
-      addHintNode(child, entities, nestedHint);
+      (requestsByKey[key] ??= []).push({ entities, hint: nestedHint });
     }
   }
+
+  const hints: HintNode<E>["hints"] = {};
+  for (const [key, keyRequests] of Object.entries(requestsByKey)) {
+    // A request asks for `key` at most once, so if the lengths match, every request asked for it. Its node then has the
+    // same entities as this node, so share our set instead of copying it. I.e. when populating 1,000 authors with
+    // `{ books: "reviews" }`, the root, `books`, and `reviews` nodes share one set of 1,000 authors.
+    //
+    // Otherwise, use only the entities that need `key`, to prevent over-fetching. I.e. if we populate `a1` with `books`
+    // and `a2` with `comments`, don't load the books of `a2`.
+    const keyEntities = keyRequests.length === requests.length ? entities : entitiesOf(keyRequests);
+    hints[key] = newHintNode(entitiesKind, keyEntities, keyRequests);
+  }
+  return { entitiesKind, entities, hints };
+}
+
+/** Returns the unique entities of all the `requests`. */
+function entitiesOf<E extends EntityOrId>(requests: readonly HintRequest<E>[]): Set<E> {
+  // It's tempting to filter out new entities here, but we need to call `.load()` on their
+  // relations to ensure the `.get`s will later work, even if we don't look in the db for them.
+  const entities = new Set<E>();
+  for (const request of requests) {
+    for (const entity of request.entities) entities.add(entity);
+  }
+  return entities;
 }

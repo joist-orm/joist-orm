@@ -10,6 +10,7 @@
   },
   "scripts": {
     "benchmark-field-access": "DATABASE_URL=postgres://joist:local@localhost/joist_stock ../../../run.sh node --expose-gc --import tsx -r tsconfig-paths/register benchmark-field-access.ts",
+    "perf-check": "DATABASE_URL=postgres://joist:local@localhost/joist_stock JOIST_DRIVER=pg ../../../run.sh node --expose-gc --max-semi-space-size=128 --import tsx -r tsconfig-paths/register src/perf-regression.ts",
     "migrate": "DECAMELIZE=false ../../../run.sh env-cmd tsx ../../migration-utils",
     "test": "concurrently --kill-others-on-fail --names stock,classic,postgrejs,postgres \"yarn test-stock\" \"yarn test-classic\" \"yarn test-postgrejs\" \"yarn test-postgres\"",
     "test-stock": "TEST_VARIANT=stock DATABASE_URL=postgres://joist:local@localhost/joist_stock JOIST_DRIVER=pg ../../../run.sh jest --runInBand --logHeapUsage",

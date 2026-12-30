@@ -18,13 +18,21 @@ export abstract class AbstractRelationImpl<T, U> extends AbstractPropertyImpl<T>
   abstract get isLoaded(): boolean;
 
   /** Whether this relation is preloaded. */
-  abstract get isPreloaded(): boolean;
+  get isPreloaded(): boolean {
+    return false;
+  }
 
   /** Loads the other side of this relation. */
   abstract load(opts?: { forceReload?: boolean }): Promise<any>;
 
-  /** Whether the relation from the preload cache, if preloaded. */
-  abstract preload(): void;
+  /**
+   * Populates this relation from preloaded data in memory.
+   *
+   * Throws by default because `isPreloaded` defaults to `false`; subclasses that support preloading override it.
+   */
+  preload(): void {
+    throw new Error("Not implemented");
+  }
 
   abstract get get(): U | undefined;
 
@@ -37,12 +45,12 @@ export abstract class AbstractRelationImpl<T, U> extends AbstractPropertyImpl<T>
    * - `em.flush` loads all `author.books`
    * - Unsets their `book.author` to let their validation rules know
    */
-  abstract cleanupOnEntityDeleted(): Promise<void>;
+  async cleanupOnEntityDeleted(): Promise<void> {}
 
   /**
    * Called to cascade deletes into the relation if it has cascade behavior enabled.  This function is called twice,
    * once on the initial `EntityManager.delete` call in a potentially unloaded state, then again from a `beforeDelete`
    * hook after the relation is fully loaded.
    */
-  abstract maybeCascadeDelete(): void;
+  maybeCascadeDelete(): void {}
 }

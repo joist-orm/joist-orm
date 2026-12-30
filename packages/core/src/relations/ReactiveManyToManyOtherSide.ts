@@ -118,10 +118,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     throw new Error(`ReactiveManyToManyOtherSide ${this.entity}.${this.fieldName} cannot be set via opts`);
   }
 
-  maybeCascadeDelete(): void {
-    // Don't cascade - the controlling side handles this
-  }
-
   async cleanupOnEntityDeleted(): Promise<void> {
     this._resetCache();
     this.#isLoaded = false;

@@ -196,22 +196,9 @@ export class CustomCollection<T extends Entity, U extends Entity>
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return false;
-  }
-
-  preload(): void {
-    throw new Error("Not implemented");
-  }
-
   setFromOpts(values: U[]): void {
     this.set(values);
   }
-
-  // these callbacks should be no-ops as they ought to be handled by the underlying relations
-  maybeCascadeDelete(): void {}
-
-  async cleanupOnEntityDeleted(): Promise<void> {}
 
   get fieldName(): string {
     return this.#opts.fieldName ?? "custom";

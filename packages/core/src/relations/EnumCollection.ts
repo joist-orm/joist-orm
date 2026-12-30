@@ -212,10 +212,6 @@ export class EnumCollectionImpl<T extends Entity, E>
     for (const code of codes ?? []) this.add(code);
   }
 
-  maybeCascadeDelete(): void {
-    // The join table FK cascades on the db side, so there's nothing to cascade in memory.
-  }
-
   async cleanupOnEntityDeleted(): Promise<void> {
     // The db cascade-deletes our join rows, so just drop any pending in-memory changes for us.
     this._joinRows.removeAllFor(this.columnName, this.entity);

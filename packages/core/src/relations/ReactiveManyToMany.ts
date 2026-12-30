@@ -241,7 +241,7 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   }
 
   /** Returns the stored membership without deriving or queuing join-row changes. */
-  current(): readonly U[] {
+  get storedMembers(): readonly U[] {
     return (
       this.#loaded ??
       (getEmInternalApi(this.entity.em).joinRows(this).getOthers(this.columnName, this.entity) as readonly U[])

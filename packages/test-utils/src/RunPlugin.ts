@@ -373,7 +373,7 @@ function processJoinRows(
         // in order from there.  Removals are fine since they'll modify the array in place and the correct order will
         // be preserved.
         // A reactive collection's getter can derive again; mirroring must use its stored value instead.
-        entities = [...(oldM2m instanceof ReactiveManyToManyImpl ? oldM2m.current() : oldM2m.getWithDeleted)];
+        entities = [...(oldM2m instanceof ReactiveManyToManyImpl ? oldM2m.storedMembers : oldM2m.getWithDeleted)];
       } else if (newEntity.isNewEntity || getInstanceData(oldEntity).isOrWasNew) {
         // Newly-created mirrored entities have no membership from before this run. Factory-created entities
         // can also have an unloaded reactive inverse; their index contains all membership since creation.

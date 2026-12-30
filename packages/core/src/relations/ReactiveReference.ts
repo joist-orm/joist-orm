@@ -334,10 +334,6 @@ export class ReactiveReferenceImpl<
     this.#cacheVersion = -1;
   }
 
-  current(opts?: { withDeleted?: boolean }): U | DbId | N {
-    return this._current(opts?.withDeleted === true);
-  }
-
   /** Returns the target's ID, or `undefined` if the reference is unset or the target has no ID yet. */
   get idMaybe(): IdOf<U> | undefined {
     ensureNotDeleted(this.entity, "pending");

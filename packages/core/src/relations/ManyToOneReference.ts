@@ -213,10 +213,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 
-  current(opts?: { withDeleted?: boolean }): U | DbId | N {
-    return this._current(opts?.withDeleted === true);
-  }
-
   /** Returns the target's `DbId`, or `undefined` if the reference is unset or the target has no ID yet. */
   get idDbMaybe(): DbId | undefined {
     return maybeResolveToDbId(this._current(false));

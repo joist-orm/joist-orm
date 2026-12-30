@@ -32,6 +32,34 @@ describe("OneToManyLargeCollection", () => {
     expect(await pg1.critics.includes(c1)).toEqual(false);
   });
 
+  it("keeps the new owner when a caller reassigns a child to another owner", async () => {
+    // Given two publisher groups and a critic in the first group
+    const em = newEntityManager();
+    const pg1 = newPublisherGroup(em);
+    const pg2 = newPublisherGroup(em);
+    const c1 = newCritic(em, { group: pg1 });
+    // When the caller moves the critic directly to the second group
+    c1.group.set(pg2);
+    // Then the critic points to the second group and only the second group includes it
+    expect(c1.group.get).toEqual(pg2);
+    expect(await pg1.critics.includes(c1)).toEqual(false);
+    expect(await pg2.critics.includes(c1)).toEqual(true);
+  });
+
+  it("deletes a child without loading its large-collection owner", async () => {
+    // Given a persisted critic in an unloaded publisher group
+    await insertPublisherGroup({ name: "pg1" });
+    await insertCritic({ name: "c1", group_id: 1 });
+    const em = newEntityManager();
+    const c1 = await em.load(Critic, "c:1");
+    // When the caller deletes the critic and flushes
+    em.delete(c1);
+    await em.flush();
+    // Then Joist deletes the critic without loading its publisher group
+    expect(em.entities).toEqual([c1]);
+    expect(await select("critics")).toEqual([]);
+  });
+
   it("cannot be a load hint", async () => {
     // @ts-expect-error
     const hint: LoadHint<PublisherGroup> = { critics: {} };

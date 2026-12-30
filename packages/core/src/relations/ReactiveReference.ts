@@ -1,24 +1,11 @@
-import { getDbId } from "src/BaseEntity.ts";
+import { ensureNotDeleted, getDbId } from "src/BaseEntity.ts";
 import type { CacheManager } from "src/CacheManager.ts";
 import { requireCacheTargetId } from "src/CacheTargets.ts";
-import { type Entity } from "src/Entity.ts";
-import type { IdOf } from "src/EntityManager.ts";
+import { type Entity, isEntity } from "src/Entity.ts";
+import { type IdOf, type TaggedId, getEmInternalApi } from "src/EntityManager.ts";
+import { type EntityMetadata, type ManyToOneField, getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField, getFieldByMetadata, isFieldSet, setField } from "src/fields.ts";
-import {
-  type DbId,
-  type EntityMetadata,
-  type ManyToOneField,
-  type TaggedId,
-  dbIdToIdOf,
-  ensureNotDeleted,
-  fail,
-  getEmInternalApi,
-  getMetadata,
-  isEntity,
-  keyToTaggedId,
-  maybeResolveToDbId,
-  sameEntityOrDbId,
-} from "src/index.ts";
+import { type DbId, dbIdToIdOf, keyToTaggedId, maybeResolveToDbId, sameEntityOrDbId } from "src/keys.ts";
 import { type LoadHint, isLoadedForRecalc } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {
@@ -35,6 +22,7 @@ import { type ReferenceN, unloaded } from "src/relations/ReferenceSymbols.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleTarget, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
 import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
+import { fail } from "src/utils.ts";
 
 export interface ReactiveReference<T extends Entity, U extends Entity, N extends never | undefined> extends Reference<
   T,

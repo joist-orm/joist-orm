@@ -1,6 +1,8 @@
+import { ensureNotDeleted } from "src/BaseEntity.ts";
 import { type Entity } from "src/Entity.ts";
+import { getEmInternalApi } from "src/EntityManager.ts";
+import { type ManyToOneField, getMetadata } from "src/EntityMetadata.ts";
 import { checkBeforeGetField } from "src/fields.ts";
-import { type ManyToOneField, ensureNotDeleted, getEmInternalApi, getMetadata } from "src/index.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
 import { lazyField } from "src/newEntity.ts";
 import {

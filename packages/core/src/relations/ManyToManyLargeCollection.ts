@@ -129,13 +129,17 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity>
   add(other: U, percolated = false): void {
     this.#locallyRemoved?.delete(other);
     (this.#locallyAdded ??= new Set()).add(other);
-    (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
+    if (!percolated) {
+      (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
+    }
   }
 
   remove(other: U, percolated = false): void {
     this.#locallyAdded?.delete(other);
     (this.#locallyRemoved ??= new Set()).add(other);
-    (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).remove(this.entity, true);
+    if (!percolated) {
+      (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).remove(this.entity, true);
+    }
   }
 
   get hasBeenSet(): boolean {

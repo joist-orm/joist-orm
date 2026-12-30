@@ -28,9 +28,9 @@ import {
   VisibleMembersCache,
   checkVisibleMutation,
   filterVisible,
-  replaceVisible,
+  reconstructFullNewValue,
 } from "src/relations/relationVisibility.ts";
-import { EMPTY_FROZEN, fail, remove } from "src/utils.ts";
+import { EMPTY_FROZEN, fail } from "src/utils.ts";
 
 /** An alias for creating `ManyToManyCollection`s. */
 export function hasManyToMany<T extends Entity, U extends Entity>(): Collection<T, U> {
@@ -239,15 +239,12 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
         const added = getEmInternalApi(this.entity.em).joinRows(this).addedFor(this, this.entity) as U[];
         if (added.length > 0) {
           // Never mutate `preloaded`, which may be `EMPTY_FROZEN` or an already-frozen array.
-          let merged: U[] | undefined;
-          for (const e of added) {
-            if (!(merged ?? dbEntities).includes(e)) {
-              (merged ??= [...dbEntities]).push(e);
-            }
-          }
-          // Copy `merged` via spread so V8 allocates an exact-sized array without `.push()` slack
-          // before `_buildView` freezes it in place.
-          if (merged) dbEntities = [...merged];
+          // We skip allocating a new array when `dbEntities` already contains every entity in `added`.
+          // Otherwise, `[...merged]` creates an exact-sized array with no extra slots before `_buildView`
+          // freezes it in place.
+          const merged = new Set(dbEntities);
+          for (const e of added) merged.add(e);
+          if (merged.size > dbEntities.length) dbEntities = [...merged];
         }
       }
       this._applyLoad(dbEntities);
@@ -388,24 +385,31 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     const added = this.#extra?.added;
     const removed = this.#extra?.removed;
     if (added || removed) {
-      const loaded = [...dbEntities];
+      const dbSet = new Set(dbEntities);
+      const prepended: U[] = [];
       if (added) {
         for (const e of added) {
-          if (!loaded.includes(e)) {
-            loaded.unshift(e);
+          if (!dbSet.has(e)) {
+            prepended.push(e);
             this._registerJoinRowAdd(e);
           }
         }
+        // When a caller adds entities before loading, we place those entities ahead of `dbEntities`
+        // in reverse order. `prepended.reverse()` keeps that order in O(n) time instead of calling
+        // `unshift` on every item.
+        // I.e. if a caller calls `add(t3)` then `add(t4)` before loading `[t1, t2]`, `#loaded` becomes
+        // `[t4, t3, t1, t2]`.
+        prepended.reverse();
       }
+      // `_addMember` and `_removeMember` keep `added` and `removed` disjoint, so `removed` can only match `dbSet`.
       if (removed) {
         for (const e of removed) {
-          remove(loaded, e);
+          dbSet.delete(e);
           this._registerJoinRowRemove(e);
         }
       }
-      // Copy `loaded` via spread to trim growth slack before `_buildView` freezes it; see `preload`.
       this.#flags |= IS_LOADED;
-      this.#loaded = loaded.length === 0 ? EMPTY_FROZEN : [...loaded];
+      this.#loaded = prepended.length === 0 && dbSet.size === 0 ? EMPTY_FROZEN : [...prepended, ...dbSet];
       this._clearEdits();
     } else {
       this.#flags |= IS_LOADED;
@@ -573,7 +577,7 @@ class PluginManyToManyCollection<T extends Entity, U extends Entity> extends Man
   }
 
   override set(values: readonly U[]): void {
-    super.set(replaceVisible(this.entity, this.fieldName, values, () => super.getWithDeleted) as readonly U[]);
+    super.set(reconstructFullNewValue(this.entity, this.fieldName, values, () => super.getWithDeleted) as readonly U[]);
   }
 
   override add(other: U, percolated = false): void {

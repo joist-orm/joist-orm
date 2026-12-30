@@ -26,7 +26,7 @@ import { mapEntities, selectCollectionView } from "src/relations/collectionViews
 import { isCascadeDelete } from "src/relations/isCascadeDelete.ts";
 import { type ManyToOneReferenceImpl } from "src/relations/ManyToOneReference.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
-import { VisibleMembersCache, filterVisible, replaceVisible } from "src/relations/relationVisibility.ts";
+import { VisibleMembersCache, filterVisible, reconstructFullNewValue } from "src/relations/relationVisibility.ts";
 import { runInTrustedContext } from "src/trusted.ts";
 import { EMPTY_FROZEN, compareValues } from "src/utils.ts";
 
@@ -608,7 +608,7 @@ class PluginOneToManyCollection<T extends Entity, U extends Entity> extends OneT
   }
 
   override set(values: readonly U[]): void {
-    super.set(replaceVisible(this.entity, this.fieldName, values, () => super.getWithDeleted) as readonly U[]);
+    super.set(reconstructFullNewValue(this.entity, this.fieldName, values, () => super.getWithDeleted) as readonly U[]);
   }
 
   protected override _resetCache(): void {

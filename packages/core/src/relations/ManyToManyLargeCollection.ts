@@ -9,7 +9,6 @@ import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
 import { type LargeCollection } from "src/relations/LargeCollection.ts";
 import type { RelationT, RelationU } from "src/relations/RelationSymbols.ts";
 import { checkVisibleMutation, filterVisible } from "src/relations/relationVisibility.ts";
-import { remove } from "src/utils.ts";
 
 /**
  * The opts for one `ManyToManyLargeCollection` field on one entity type, i.e. `Book.tags`.
@@ -63,9 +62,9 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity>
   declare [RelationU]: U;
 
   readonly #opts: ManyToManyLargeCollectionOpts<T, U>;
-  // Allocate these arrays on the first edit so unmodified collections don't retain empty arrays.
-  #locallyAdded: U[] | undefined;
-  #locallyRemoved: U[] | undefined;
+  // Allocate these sets on the first edit so unmodified collections don't retain empty sets.
+  #locallyAdded: Set<U> | undefined;
+  #locallyRemoved: Set<U> | undefined;
 
   constructor(entity: T, opts: ManyToManyLargeCollectionOpts<T, U>) {
     super(entity);
@@ -81,16 +80,13 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity>
     const otherId = toDbId(this.otherMeta, id);
     if (otherId === undefined) return undefined;
 
-    // locallyAdded is never authoritative b/c we never become fully loaded (unlike OneToManyCollection),
-    // so we can probe our local collection, but if we don't find anything, we still have to query
-    const localAdd = this.#locallyAdded?.find((u) => getDbId(u) === otherId);
-    if (localAdd) {
-      return localAdd;
-    }
-
-    const localRemove = this.#locallyRemoved?.find((u) => getDbId(u) === otherId);
-    if (localRemove) {
-      return undefined;
+    // Check local edits in O(1) via the identity map before querying the join table.
+    if (this.#locallyAdded || this.#locallyRemoved) {
+      const other = getEmInternalApi(this.entity.em).getEntityByDbId<U>(this.otherMeta, otherId);
+      if (other !== undefined) {
+        if (this.#locallyAdded?.has(other)) return other;
+        if (this.#locallyRemoved?.has(other)) return undefined;
+      }
     }
 
     const ownerId = getDbId(this.entity);
@@ -109,13 +105,11 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity>
   }
 
   async includes(other: U): Promise<boolean> {
-    const localAdd = this.#locallyAdded?.includes(other);
-    if (localAdd) {
+    if (this.#locallyAdded?.has(other)) {
       return true;
     }
 
-    const localRemove = this.#locallyRemoved?.includes(other);
-    if (localRemove) {
+    if (this.#locallyRemoved?.has(other)) {
       return false;
     }
 
@@ -133,20 +127,14 @@ export class ManyToManyLargeCollection<T extends Entity, U extends Entity>
   }
 
   add(other: U, percolated = false): void {
-    if (this.#locallyRemoved) remove(this.#locallyRemoved, other);
-    const added = (this.#locallyAdded ??= []);
-    if (!added.includes(other)) {
-      added.push(other);
-    }
+    this.#locallyRemoved?.delete(other);
+    (this.#locallyAdded ??= new Set()).add(other);
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).add(this.entity, true);
   }
 
   remove(other: U, percolated = false): void {
-    if (this.#locallyAdded) remove(this.#locallyAdded, other);
-    const removed = (this.#locallyRemoved ??= []);
-    if (!removed.includes(other)) {
-      removed.push(other);
-    }
+    this.#locallyAdded?.delete(other);
+    (this.#locallyRemoved ??= new Set()).add(other);
     (other[this.otherFieldName] as any as ManyToManyCollection<U, T>).remove(this.entity, true);
   }
 

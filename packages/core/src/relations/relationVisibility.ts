@@ -112,8 +112,14 @@ export function checkVisiblePropertyValue<V>(entity: Entity, field: string, plug
   return value;
 }
 
-/** Replaces the public membership while retaining invisible members in canonical state. */
-export function replaceVisible<U extends Entity>(
+/**
+ * Builds the full collection value for `super.set`, keeping existing members the caller cannot see.
+ *
+ * I.e. suppose `book.tags` has `[fiction, sciFi, secretTag]` and a caller cannot see `secretTag`.
+ * When they call `book.tags.set([fiction])`, we return `[fiction, secretTag]` so `super.set` drops
+ * `sciFi` without deleting `secretTag`.
+ */
+export function reconstructFullNewValue<U extends Entity>(
   entity: Entity,
   field: string,
   values: readonly U[],
@@ -124,7 +130,13 @@ export function replaceVisible<U extends Entity>(
   plugins.beforeSetField(entity, field, values);
   if (isInTrustedContext()) return values;
   for (const value of values) checkVisibleTarget(entity, field, value);
-  return [...values, ...current().filter((value) => !plugins.canViewEntity(value) && !values.includes(value))];
+  const valuesSet = new Set(values);
+  const hidden: U[] = [];
+  for (const value of current()) {
+    // Check `valuesSet` first so we skip calling `canViewEntity` again for kept members.
+    if (!valuesSet.has(value) && !plugins.canViewEntity(value)) hidden.push(value);
+  }
+  return hidden.length === 0 ? values : [...values, ...hidden];
 }
 
 /** Checks explicit join edits, leaving inverse percolation to canonical bookkeeping. */

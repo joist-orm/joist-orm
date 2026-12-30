@@ -242,6 +242,14 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     }
   }
 
+  /**
+   * Returns the collection's backing array or `Set` directly (zero-copy) without sorting, filtering deleted rows,
+   * running visibility hooks, or freezing a view, or `undefined` when unloaded.
+   */
+  get loadedMembers(): readonly U[] | ReadonlySet<U> | undefined {
+    return this.isLoaded ? this.#loaded : undefined;
+  }
+
   /** Copies another EM's `source` collection into this collection's state. */
   import(source: OneToManyCollection<T, U>, findEntity: (e: U) => U): void {
     const srcExtra = source.#extra;

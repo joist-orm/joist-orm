@@ -102,6 +102,34 @@ describe("em.populate", () => {
     expect(pub.authors.get[1].books.get.length).toEqual(2);
   });
 
+  it("populates through an ordered one-to-many without sorting or instantiating sort-key fields", async () => {
+    // Given a publisher with two authors whose numberOfBooks values are in reverse order
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "a1", publisher_id: 1, number_of_books: 2 });
+    await insertAuthor({ first_name: "a2", publisher_id: 1, number_of_books: 1 });
+    await insertBook({ title: "b1a", author_id: 1 });
+    await insertBook({ title: "b1b", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 2 });
+    const em = newEntityManager();
+    const pub = await em.load(Publisher, "p:1");
+    // When the caller populates the publisher's authors and their books
+    const loadedPub = await em.populate(pub, { authors: "books" });
+    // Then em.populate leaves pub.authors unsorted, unfrozen, and without instantiating author.numberOfBooks
+    const loadedAuthors = (loadedPub.authors as any).loadedMembers as any[];
+    expect(Object.isFrozen(loadedAuthors)).toBe(false);
+    expect(loadedAuthors.map((a) => a.__relations?.numberOfBooks)).toEqual([undefined, undefined]);
+    // When the caller populates the already-loaded hint a second time
+    await em.populate(pub, { authors: "books" });
+    // Then isLoadedForPopulate also skips building a view or instantiating author.numberOfBooks
+    expect(Object.isFrozen((loadedPub.authors as any).loadedMembers)).toBe(false);
+    expect(loadedAuthors.map((a) => a.__relations?.numberOfBooks)).toEqual([undefined, undefined]);
+    // When the caller adds a third author (switching backing storage to a Set) and populates again
+    newAuthor(em, { firstName: "a3", publisher: loadedPub });
+    await em.populate(pub, { authors: "books" });
+    // Then pub.authors.get still returns all three authors in numberOfBooks order
+    expect(loadedPub.authors.get.map((a) => a.firstName)).toEqual(["a3", "a2", "a1"]);
+  });
+
   it("can populate one-to-many with nested keys as an array", async () => {
     await insertPublisher({ name: "p1" });
     await insertAuthor({ first_name: "a1", publisher_id: 1 });

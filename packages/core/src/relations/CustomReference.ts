@@ -132,18 +132,6 @@ export class CustomReference<T extends Entity, U extends Entity, N extends never
     return fail(`CustomReference cannot resolve 'id'`);
   }
 
-  get idMaybe(): IdOf<U> | undefined {
-    return fail(`CustomReference cannot resolve 'idMaybe'`);
-  }
-
-  get idUntagged(): string {
-    return fail(`CustomReference cannot resolve 'idUntagged'`);
-  }
-
-  get idUntaggedMaybe(): string | undefined {
-    return fail(`CustomReference cannot resolve 'idUntaggedMaybe'`);
-  }
-
   get idTaggedMaybe(): TaggedId | undefined {
     return fail(`CustomReference cannot resolve 'idTaggedMaybe'`);
   }

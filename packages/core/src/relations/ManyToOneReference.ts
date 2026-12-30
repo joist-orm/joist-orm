@@ -191,11 +191,11 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   // Internal API
 
   get isPreloaded(): boolean {
-    return !!this.maybeFindEntity();
+    return !!this._maybeFindEntity();
   }
 
   preload(): void {
-    this.#value = this.maybeFindEntity();
+    this.#value = this._maybeFindEntity();
   }
 
   /** RunPlugin clears the old target before copying the foreign key from another EntityManager. */
@@ -214,11 +214,6 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
   /** Returns the target's `DbId`, or `undefined` if the reference is unset or the target has no ID yet. */
   get idDbMaybe(): DbId | undefined {
     return maybeResolveToDbId(this._current(false));
-  }
-
-  /** Finds the target in memory even when the reference hasn't loaded it yet. */
-  maybeFindEntity(): U | undefined {
-    return this._lookup(this._current(false));
   }
 
   setFromOpts(other: U | IdOf<U> | N): void {
@@ -311,6 +306,11 @@ export class ManyToOneReferenceImpl<T extends Entity, U extends Entity, N extend
     if (current === undefined) return undefined;
     // Another query may add the target to the identity map before the next read.
     return this._lookup(current) ?? unloaded;
+  }
+
+  /** Finds the target in memory even when the reference hasn't loaded it yet. */
+  private _maybeFindEntity(): U | undefined {
+    return this._lookup(this._current(false));
   }
 
   /** Returns the target if it is already in memory, or `undefined` otherwise. */

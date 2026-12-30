@@ -84,7 +84,6 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
 
   readonly #field: PolymorphicField;
   #value: U | undefined | typeof unloaded;
-  #hasBeenSet = false;
 
   constructor(entity: T, field: PolymorphicField) {
     super(entity);
@@ -150,18 +149,25 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this.setImpl(other);
   }
 
+  /**
+   * Returns whether a caller assigned this reference on a new entity, including an explicit
+   * `undefined`, so defaults skip it. Always returns `true` on persisted entities.
+   */
   get hasBeenSet(): boolean {
-    return this.#hasBeenSet;
+    const instanceData = getInstanceData(this.entity);
+    // `readField` leaves unset fields out of `data` on new entities,
+    // so `data` holds `this.fieldName` only after a caller sets the field.
+    return !instanceData.isNewEntity || this.fieldName in instanceData.data;
   }
 
   // Internal API
 
   get isPreloaded(): boolean {
-    return !!this.maybeFindEntity();
+    return !!this._maybeFindEntity();
   }
 
   preload(): void {
-    this._markLoaded(this.maybeFindEntity());
+    this._markLoaded(this._maybeFindEntity());
   }
 
   unload(): void {
@@ -173,23 +179,12 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     this.#value = value === unloaded || value === undefined ? value : findEntity(value);
   }
 
-  /** Finds the target in memory even when the reference hasn't loaded it yet. */
-  maybeFindEntity(): U | undefined {
-    const current = this._current(true);
-    if (current === undefined || isEntity(current)) return current;
-    return getEmInternalApi(this.entity.em).getEntity<U>(current);
-  }
-
   setFromOpts(other: U): void {
     this.setImpl(other);
   }
 
   setImpl(other: U | N): void {
-    this.#hasBeenSet = true;
-
-    if (sameEntity(other, this._current(true))) {
-      return;
-    }
+    ensureNotDeleted(this.entity, "pending");
 
     if (
       other !== undefined &&
@@ -202,12 +197,8 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
       fail(`${other} cannot be set as '${this.fieldName}' on ${this.entity}`);
     }
 
-    // we may not be loaded yet, but our previous entity might already be in the UoW
-    const previousLoaded = this.#value === unloaded ? this.maybeFindEntity() : this.#value;
-
-    ensureNotDeleted(this.entity, "pending");
-
     // Keep the entity when its tagged id cannot distinguish between sibling subtypes.
+    let storedValue: U | TaggedId | N = other;
     if (isEntity(other)) {
       const otherMeta = getMetadata(other);
       const hasComponentsWithSameBaseType =
@@ -217,15 +208,15 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
             component.otherMetadata().baseType === otherMeta.baseType &&
             !(other instanceof component.otherMetadata().cstr),
         );
-      setField(
-        this.entity,
-        this.fieldName,
-        other.isNewEntity || hasComponentsWithSameBaseType ? other : other.idTagged,
-      );
-    } else {
-      setField(this.entity, this.fieldName, other);
+      storedValue = other.isNewEntity || hasComponentsWithSameBaseType ? other : other.idTagged;
     }
 
+    const current = this._current(true);
+    const changed = setField(this.entity, this.fieldName, storedValue);
+    if (!changed) return;
+
+    // Resolve the previous target before overwriting `#value`, in case it was already in the UoW.
+    const previousLoaded = this.#value === unloaded ? this._lookup(current) : this.#value;
     this.#value = typeof other === "string" ? unloaded : other;
 
     // If had an existing value, remove us from its collection
@@ -251,7 +242,7 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
     if (!this._isCascadeDelete) return;
     // Cascade only to a target already in memory; `em.flush` loads unloaded ones
     // (see `AbstractRelationImpl.maybeCascadeDelete`).
-    const other = this.maybeFindEntity();
+    const other = this._maybeFindEntity();
     if (other) this.entity.em.delete(other);
   }
 
@@ -287,12 +278,23 @@ export class PolymorphicReferenceImpl<T extends Entity, U extends Entity, N exte
   /** Resolves a parent already in memory, or throws if the caller still needs to load it. */
   private _loadedValue(): U | N {
     if (this.#value === unloaded) {
-      const existing = this.maybeFindEntity();
+      const existing = this._maybeFindEntity();
       if (existing === undefined) throw new Error(`${this.entity}.${this.fieldName} was not loaded`);
       this._markLoaded(existing);
       return existing;
     }
     return this.#value as U | N;
+  }
+
+  /** Finds the target in memory even when the reference hasn't loaded it yet. */
+  private _maybeFindEntity(): U | undefined {
+    return this._lookup(this._current(true));
+  }
+
+  /** Returns the target if it is already in memory, or `undefined` otherwise. */
+  private _lookup(current: U | TaggedId | undefined): U | undefined {
+    if (current === undefined || isEntity(current)) return current;
+    return getEmInternalApi(this.entity.em).getEntity<U>(current);
   }
 
   /** Returns the tagged ID, the entity itself for a new or ambiguous target, or `undefined` if unset. */

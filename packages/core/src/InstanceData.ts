@@ -170,6 +170,11 @@ export class InstanceData {
   #writes: WriteState | undefined = undefined;
   /** The zero-based order this entity was registered with its EntityManager. */
   entityIndex: number = -1;
+  /**
+   * The zero-based position of this entity within its root type's list in `IdentityMap`, or `-1` before
+   * `IdentityMap` registers it.
+   */
+  indexInType: number = -1;
 
   /** Whether our entity should flush regardless of any other changes. */
   get isTouched(): boolean {

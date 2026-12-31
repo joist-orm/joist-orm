@@ -180,6 +180,21 @@ describe("em.populate", () => {
     expect(b2.author.get.firstName).toEqual("a1");
   });
 
+  it("rejects entities from a different EntityManager", async () => {
+    // Given Ann loaded in one EntityManager and Bob loaded in another at the same type index
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ title: "Bob's book", author_id: 2 });
+    const em1 = newEntityManager();
+    const em2 = newEntityManager();
+    const ann = await em1.load(Author, "a:1");
+    const bob = await em2.load(Author, "a:2");
+    // When the caller populates Bob through Ann's EntityManager
+    // Then em1 rejects the foreign entity and leaves Ann's books unloaded
+    await expect(em1.populate(bob, "books")).rejects.toThrow("Author:2 belongs to a different EntityManager");
+    expect(ann.books.isLoaded).toBe(false);
+  });
+
   it("batches across separate populate calls", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });

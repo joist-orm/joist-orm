@@ -103,6 +103,7 @@ import {
 } from "src/index.ts";
 import { IndexManager } from "src/IndexManager.ts";
 import { isDeleted, stateOf } from "src/InstanceData.ts";
+import { EntityRelationStore } from "src/loading/EntityRelationStore.ts";
 import {
   type LoadHint,
   type Loaded,
@@ -391,9 +392,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   // Set while regular (pre-flush) validation rules run, so `em.find*` can fail fast (see #assertFindAllowed)
   #findRestricted: boolean = false;
   readonly #pendingPercolate = new PendingPercolateMap();
-  // The outer key is a field name and the inner key is the owning entity, i.e. `books` -> `a1` -> `[b1, b2]`.
-  // An EntityManager may load thousands of authors but only a few relations, so this order creates fewer inner maps.
-  #preloadedRelations: Map<string, Map<EntityW, readonly unknown[]>> = new Map();
+  readonly #preloadedRelations = new EntityRelationStore();
   /**
    * Tracks cascade deletes.
    *
@@ -1807,7 +1806,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // I'm tempted to throw an error here, because at least internal callers should ideally pre-check
     // that `list > 0` and `Object.keys(hint).length > 0` before calling `populate`, just as an optimization.
     // But since it's a public API, we should just early exit.
-    const list = filterPopulateEntities(entityOrList);
+    const list = filterPopulateEntities(this, entityOrList);
     if (list.length === 0) {
       return;
     }
@@ -2167,7 +2166,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // just-flushed rows, instead of stale results cached earlier in this same flush.
         this.#dataloaders = {};
         this.#batchLoaders = {};
-        this.#preloadedRelations = new Map();
+        this.#preloadedRelations.clear();
         try {
           // `isValidating` keeps derived-field reads from creating (now-unflushable) dirty state.
           this.#isValidating = true;
@@ -2387,7 +2386,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // Reset the find/preload caches b/c data will have changed in the db
         this.#dataloaders = {};
         this.#batchLoaders = {};
-        this.#preloadedRelations = new Map();
+        this.#preloadedRelations.clear();
       }
 
       // Fixup the `deleted` field on entities that were created then immediately deleted
@@ -2492,7 +2491,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     this.#isRefreshing = true;
     this.#dataloaders = {};
     this.#batchLoaders = {};
-    this.#preloadedRelations = new Map();
+    this.#preloadedRelations.clear();
     try {
       const deepLoad = param && "deepLoad" in param && param.deepLoad;
       let todo: EntityW[] =
@@ -2575,9 +2574,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
     } finally {
       this.#isRefreshing = false;
-      // `takePreloadedRelation` leaves entries cached during `em.refresh`. Clear the map here so they cannot
-      // leak or serve stale rows to later loads.
-      this.#preloadedRelations = new Map();
+      // `takePreloadedRelation` leaves entries cached during `em.refresh`. Clear `#preloadedRelations` here so
+      // stale entries cannot leak into later loads.
+      this.#preloadedRelations.clear();
     }
   }
 
@@ -3444,7 +3443,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    */
   #doRegister(entity: Entity, meta?: EntityMetadata): void {
     meta ??= getMetadata(entity);
-    getInstanceData(entity).entityIndex = this.#identityMap.register(meta, entity);
+    this.#identityMap.register(meta, entity, getInstanceData(entity));
     if (this.#identityMap.entities.length >= this.entityLimit) {
       const topTypes = this.#identityMap
         .entityGroups()
@@ -3667,35 +3666,22 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if not cached. */
-    getPreloadedRelation<U>(entity: EntityW, fieldName: string): readonly U[] | undefined {
-      return this.#em.#preloadedRelations.get(fieldName)?.get(entity) as readonly U[] | undefined;
+    getPreloadedRelation<U extends EntityW = EntityW>(entity: EntityW, fieldName: string): readonly U[] | undefined {
+      return this.#em.#preloadedRelations.get<U>(entity, fieldName);
     }
 
     /**
      * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
      * Removes the cache entry after reading unless `em.refresh` is active.
      */
-    takePreloadedRelation<U>(entity: EntityW, fieldName: string): readonly U[] | undefined {
-      const map = this.#em.#preloadedRelations.get(fieldName);
-      if (!map) return undefined;
-      const children = map.get(entity) as readonly U[] | undefined;
+    takePreloadedRelation<U extends EntityW = EntityW>(entity: EntityW, fieldName: string): readonly U[] | undefined {
       // Keep entries during `em.refresh` so built-in relations can reuse them when custom relations force-reload.
-      // Leave empty inner maps in place because recursive loaders set and take one entity per step.
-      // Deleting empty maps would make `setPreloadedRelation` allocate a new `Map` per entity.
-      if (children !== undefined && !this.#em.#isRefreshing) {
-        map.delete(entity);
-      }
-      return children;
+      return this.#em.#preloadedRelations.take<U>(entity, fieldName, this.#em.#isRefreshing);
     }
 
     /** Stores the preloaded children for `entity[fieldName]` in the preload cache. */
-    setPreloadedRelation<U>(entity: EntityW, fieldName: string, children: readonly U[]): void {
-      let map = this.#em.#preloadedRelations.get(fieldName);
-      if (!map) {
-        map = new Map();
-        this.#em.#preloadedRelations.set(fieldName, map);
-      }
-      map.set(entity, children);
+    setPreloadedRelation(entity: EntityW, fieldName: string, children: readonly EntityW[]): void {
+      this.#em.#preloadedRelations.set(entity, fieldName, children);
     }
 
     get isValidating() {
@@ -3725,7 +3711,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     clearPreloadedRelations() {
-      this.#em.#preloadedRelations = new Map();
+      this.#em.#preloadedRelations.clear();
     }
 
     setIsRefreshing(isRefreshing: boolean) {
@@ -3908,14 +3894,14 @@ export interface EntityManagerInternalApi {
   pendingLazyFields: Set<LazyFieldImpl<any, any>>;
 
   /** Returns the preloaded children for `entity[fieldName]`, or `undefined` if the relation is not preloaded. */
-  getPreloadedRelation<U>(entity: Entity, fieldName: string): readonly U[] | undefined;
+  getPreloadedRelation<U extends Entity = Entity>(entity: Entity, fieldName: string): readonly U[] | undefined;
   /**
    * Returns the preloaded children for `entity[fieldName]`, or `undefined` when not preloaded.
    * Removes the cache entry after reading unless `em.refresh` is active.
    */
-  takePreloadedRelation<U>(entity: Entity, fieldName: string): readonly U[] | undefined;
+  takePreloadedRelation<U extends Entity = Entity>(entity: Entity, fieldName: string): readonly U[] | undefined;
   /** Preloads `entity[fieldName]`. The collection keeps the `children` array, so don't change it afterwards. */
-  setPreloadedRelation<U>(entity: Entity, fieldName: string, children: readonly U[]): void;
+  setPreloadedRelation(entity: Entity, fieldName: string, children: readonly Entity[]): void;
 
   hooks: Hooks;
   rm: ReactionsManager;
@@ -4538,17 +4524,25 @@ export function isDefined<T extends any>(param: T | undefined | null): param is 
  * may call `getWithDeleted` and expect relations to be loaded.
  */
 function filterPopulateEntities<T extends EntityW>(
+  em: EntityManager,
   entityOrList: T | readonly (T | undefined)[] | undefined,
 ): readonly T[] {
   if (!Array.isArray(entityOrList)) {
     if (entityOrList === undefined) return EMPTY_FROZEN;
     const entity = entityOrList as T;
+    // Reject entities from another EntityManager before `EntityRelationStore` indexes them by `indexInType`,
+    // which is local to each EntityManager and would otherwise collide with this manager's own entities.
+    if (entity.em !== em) throw new Error(`${entity} belongs to a different EntityManager`);
     return getInstanceData(entity).isDeletedAndFlushed ? EMPTY_FROZEN : [entity];
   }
   let filtered: T[] | undefined;
   for (let i = 0; i < entityOrList.length; i++) {
     const e = entityOrList[i];
-    if (e === undefined || getInstanceData(e).isDeletedAndFlushed) {
+    if (e === undefined) {
+      filtered ??= entityOrList.slice(0, i) as T[];
+    } else if (e.em !== em) {
+      throw new Error(`${e} belongs to a different EntityManager`);
+    } else if (getInstanceData(e).isDeletedAndFlushed) {
       filtered ??= entityOrList.slice(0, i) as T[];
     } else if (filtered !== undefined) {
       filtered.push(e);

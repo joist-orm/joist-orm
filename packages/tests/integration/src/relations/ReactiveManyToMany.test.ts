@@ -874,6 +874,55 @@ describe("ReactiveManyToMany", () => {
     // Then the remaining review comes first, and the deleted reviews follow in their original order
     expect(author.bestReviews.getWithDeleted).toMatchEntity([middle, first, last]);
   });
+
+  it.each(["all", "entity", "deepLoad"] as const)(
+    "reloads members without queuing pending changes when another EntityManager adds one (refresh: %s)",
+    async (mode) => {
+      // Given an author with one non-qualifying review saved to the database
+      const em = newEntityManager();
+      const author = newAuthor(em, { books: [{ reviews: [{ rating: 1 }] }] });
+      await em.flush();
+      expect(author.bestReviews.get).toEqual([]);
+      // And another EntityManager adds a five-star review and flushes the join row
+      const em2 = newEntityManager();
+      const a2 = await em2.load(Author, author.id);
+      newBook(em2, { author: a2, reviews: [{ rating: 5 }] });
+      await em2.flush();
+      // When the first EntityManager refreshes
+      if (mode === "all") await em.refresh();
+      else if (mode === "entity") await em.refresh(author);
+      else await em.refresh({ deepLoad: true });
+      // Then bestReviews includes the new five-star review and leaves no pending changes
+      expect(author.bestReviews.get).toMatchEntity([{ rating: 5 }]);
+      expect(em.pendingChanges).toEqual([]);
+    },
+  );
+
+  it("keeps canonical join rows clean on refresh when a visibility plugin hides a qualifying member", async () => {
+    // Given an author with one non-qualifying review in the database
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 1 });
+    // And an EntityManager with a visibility plugin that hides that review loads the author
+    const em = newEntityManager();
+    class HideReview extends Plugin {
+      canViewEntity(entity: Entity): boolean {
+        return !(entity instanceof BookReview && entity.id === "br:1");
+      }
+    }
+    em.addPlugin(new HideReview());
+    const author = await em.load(Author, "a:1", { books: "reviews", bestReviews: {} });
+    // And another EntityManager raises the review rating to five and flushes the join row
+    const em2 = newEntityManager();
+    const r2 = await em2.load(BookReview, "br:1");
+    r2.rating = 5;
+    await em2.flush();
+    // When the first EntityManager refreshes
+    await em.refresh();
+    // Then untrusted reads still hide the review, and Joist keeps the join row clean with no pending changes
+    expect(author.bestReviews.get).toEqual([]);
+    expect(em.pendingChanges).toEqual([]);
+  });
 });
 
 function entitiesSorted(em: EntityManager): Entity[] {

@@ -92,13 +92,7 @@ export class EnumCollectionImpl<T extends Entity, E>
 
   async load(opts?: { forceReload?: boolean }): Promise<readonly E[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (
-      !this.isLoaded ||
-      // TODO Clean up in em.refresh pass
-      (opts?.forceReload &&
-        !this.entity.isNewEntity &&
-        !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
-    ) {
+    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
       const loadPromise = (this.#loadPromise ??= enumCollectionBatchLoader(this.entity.em, this)
         .load(this.entity)
         .then(() => this.preload())
@@ -188,8 +182,6 @@ export class EnumCollectionImpl<T extends Entity, E>
     const api = getEmInternalApi(this.entity.em);
     api.cacheManager.invalidateForceReload(this);
     this.#isLoaded = true;
-    // TODO Clean up in em.refresh pass
-    api.markRefreshed(this.entity, this.fieldName);
     api.cacheManager.onAnyLoad();
   }
 

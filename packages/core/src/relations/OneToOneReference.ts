@@ -117,12 +117,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<U | undefined> {
     ensureNotDeleted(this.entity, "pending");
-    if (
-      (!this.isLoaded ||
-        // TODO Clean up in em.refresh pass
-        (opts?.forceReload && !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))) &&
-      !this.entity.isNewEntity
-    ) {
+    if ((!this.isLoaded || opts?.forceReload) && !this.entity.isNewEntity) {
       try {
         await oneToOneBatchLoader(
           this.entity.em,
@@ -204,8 +199,6 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     const api = getEmInternalApi(this.entity.em);
     api.cacheManager.invalidateForceReload(this);
     this.#value = values[0];
-    // TODO Clean up in em.refresh pass
-    api.markRefreshed(this.entity, this.fieldName);
     api.cacheManager.onAnyLoad();
   }
 

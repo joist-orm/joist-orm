@@ -214,8 +214,6 @@ export class RelationDeliveryBatch {
       return;
     }
     const hadEntry = this.#store.set(entity, fieldName, rows);
-    // TODO Clean up in em.refresh pass
-    this.#api.markRefreshed(entity, fieldName);
     this.#stored = true;
     // A flushed new entity (`isOrWasNew`) started with an empty loaded relation and no stored entry.
     // Treat it as already loaded so `onBatchRelationLoad` invalidates caches that read the empty relation.

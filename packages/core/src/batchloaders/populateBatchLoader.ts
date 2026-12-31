@@ -286,10 +286,7 @@ function loadReverseRelation(
   for (let i = 0; i < entities.length; i++) {
     const entity = entities[i];
     if (getInstanceData(entity).isNewEntity) continue;
-    // TODO Clean up in em.refresh pass
-    if (api.loadedRelations.isLoaded(entity, step.key) && (!forceReload || api.isRefreshed(entity, step.key))) {
-      continue;
-    }
+    if (!forceReload && api.loadedRelations.isLoaded(entity, step.key)) continue;
     if (m2mColumnName !== undefined) (m2mKeys ??= []).push({ columnName: m2mColumnName, entity });
     else (parents ??= []).push(entity);
   }

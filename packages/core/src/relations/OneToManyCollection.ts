@@ -90,13 +90,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (
-      !this.isLoaded ||
-      // TODO Clean up in em.refresh pass
-      (opts?.forceReload &&
-        !this.entity.isNewEntity &&
-        !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
-    ) {
+    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
       const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this.meta, this.#field)
         .load(this.entity)
         .finally(() => {
@@ -245,8 +239,6 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
     // Call it before `_applyLoad` sets `IS_LOADED`.
     api.cacheManager.invalidateForceReload(this);
     this._applyLoad(values);
-    // TODO Clean up in em.refresh pass
-    api.markRefreshed(this.entity, this.fieldName);
     api.cacheManager.onAnyLoad();
   }
 

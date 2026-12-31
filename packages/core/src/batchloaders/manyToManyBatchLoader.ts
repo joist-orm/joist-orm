@@ -57,13 +57,7 @@ async function loadBatch<U extends Entity>(
         };
       }),
     },
-    // Id-less join tables have no surrogate id to order by, so order by the FK columns instead.
-    orderBys: collection.hasJoinTableId
-      ? [{ alias, column: "id", order: "ASC" }]
-      : [
-          { alias, column: collection.columnName, order: "ASC" },
-          { alias, column: collection.otherColumnName, order: "ASC" },
-        ],
+    orderBys: joinTableOrderBy(collection, alias),
   };
 
   const rows = await api.executeFind(
@@ -108,4 +102,14 @@ async function loadBatch<U extends Entity>(
   }
   thisDelivery?.finish();
   otherDelivery?.finish();
+}
+
+/** Id-less join tables use both FK columns for stable ordering. */
+export function joinTableOrderBy(collection: ManyToManyLike, alias: string): ParsedFindQuery["orderBys"] {
+  return collection.hasJoinTableId
+    ? [{ alias, column: "id", order: "ASC" }]
+    : [
+        { alias, column: collection.columnName, order: "ASC" },
+        { alias, column: collection.otherColumnName, order: "ASC" },
+      ];
 }

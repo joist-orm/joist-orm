@@ -67,7 +67,7 @@ export type CompiledM2oStep = {
 
 /**
  * Specialized step for an `o2m` field. Carries `ownerMeta` and `field` so `populateBatchLoader` calls
- * `oneToManyBatchLoader` without instantiating wrappers.
+ * `reverseFkBatchLoader` without instantiating wrappers.
  */
 export type CompiledO2mStep = {
   readonly kind: "o2m";
@@ -86,7 +86,7 @@ export type CompiledO2mStep = {
 
 /**
  * Specialized step for an `o2o` field. Carries `ownerMeta` and `field` so `populateBatchLoader` calls
- * `oneToOneBatchLoader` without instantiating wrappers.
+ * `reverseFkBatchLoader` without instantiating wrappers.
  */
 export type CompiledO2oStep = {
   readonly kind: "o2o";

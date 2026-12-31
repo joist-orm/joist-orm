@@ -4,7 +4,12 @@ import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
 import { type DbId } from "src/keys.ts";
 import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
-import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
+import {
+  type ParsedFindQuery,
+  type ParsedTable,
+  addTablePerClassJoinsAndClassTag,
+} from "src/queries/find/QueryParser.ts";
+import type { ParsedExpressionCondition } from "src/queries/parsedConditions.ts";
 import { abbreviation, maybeDedupe } from "src/utils.ts";
 
 export const loadOperation = "load";
@@ -25,17 +30,13 @@ export function loadBatchLoader(
     const keys = maybeDedupe(loads);
 
     const alias = abbreviation(meta.tableName);
-    const query = {
-      selects: meta.hasLazyColumns ? lazyExcludedSelects(meta, alias) : [`"${alias}".*`],
-      tables: [{ alias, join: "primary", table: meta.tableName }],
-      condition: {
-        kind: "exp",
-        op: "and",
-        conditions: [{ kind: "column", alias, column: "id", dbType: meta.idDbType, cond: { kind: "in", value: keys } }],
-      },
-      orderBys: [{ alias, column: "id", order: "ASC" }],
-    } satisfies ParsedFindQuery;
-    addTablePerClassJoinsAndClassTag(query, meta, alias, true);
+    const query = buildEntityLoadQuery(meta, [{ alias, join: "primary", table: meta.tableName }], {
+      kind: "column",
+      alias,
+      column: "id",
+      dbType: meta.idDbType,
+      cond: { kind: "in", value: keys },
+    });
     const api = getEmInternalApi(em);
     const rowData = await api.executeFindRowData(meta, loadOperation, query, {});
     api.hydrateAndFinalize(meta.cstr, rowData, {
@@ -57,4 +58,22 @@ export function loadBatchLoader(
       },
     });
   });
+}
+
+/** Apply the same lazy-column projection and CTI joins to direct and nested entity loads. */
+export function buildEntityLoadQuery(
+  meta: EntityMetadata,
+  tables: ParsedTable[],
+  condition: ParsedExpressionCondition,
+  orderById = true,
+): ParsedFindQuery {
+  const alias = tables[0].alias;
+  const query: ParsedFindQuery = {
+    selects: meta.hasLazyColumns ? lazyExcludedSelects(meta, alias) : [`"${alias}".*`],
+    tables,
+    condition: { kind: "exp", op: "and", conditions: [condition] },
+    orderBys: orderById ? [{ alias, column: "id", order: "ASC" }] : [],
+  };
+  addTablePerClassJoinsAndClassTag(query, meta, alias, true);
+  return query;
 }

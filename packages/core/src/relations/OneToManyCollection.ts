@@ -1,5 +1,5 @@
 import { getDbId } from "src/BaseEntity.ts";
-import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
+import { reverseFkBatchLoader } from "src/batchloaders/reverseFkBatchLoader.ts";
 import { requireCacheTargetId } from "src/CacheTargets.ts";
 import { oneToManyFindDataLoader } from "src/dataloaders/oneToManyFindDataLoader.ts";
 import { hasVisibilityHook, sameEntityForField } from "src/EntityManager.ts";
@@ -91,7 +91,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
-      const loadPromise = (this._getExtra().loadPromise ??= oneToManyBatchLoader(this.entity.em, this.meta, this.#field)
+      const loadPromise = (this._getExtra().loadPromise ??= reverseFkBatchLoader(this.entity.em, this.meta, this.#field)
         .load(this.entity)
         .finally(() => {
           if (this.#extra?.loadPromise === loadPromise) {

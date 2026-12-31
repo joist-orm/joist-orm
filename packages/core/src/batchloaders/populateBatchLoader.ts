@@ -2,8 +2,7 @@ import { getDbId, getForeignKeyDbId, getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { type ManyToManyBatchKey, manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
-import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
-import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
+import { reverseFkBatchLoader } from "src/batchloaders/reverseFkBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, getBaseMeta } from "src/EntityMetadata.ts";
@@ -35,9 +34,8 @@ export const populateOperation = "populate";
  * `em.populate` for its own dependencies. Concurrent calls with different hints still coalesce overlapping SQL
  * queries at the relation batchloaders.
  *
- * I.e. `em.populate(a1, "books")` and `em.populate(a2, { books: "reviews" })` run in separate populate batches, but
- * both hit the same `oneToManyBatchLoader` tick. Joist loads both authors in one `books` query, and only `a2`'s
- * books go on to load `reviews`.
+ * I.e. two hints can share a first-hop query in `reverseFkBatchLoader` even when only one requests a second hop.
+ * Joist loads the second hop only for the first-hop children of that caller.
  */
 export function populateBatchLoader(
   em: EntityManager,
@@ -313,10 +311,7 @@ function loadReverseRelation(
   if (step.kind === "m2m") {
     if (m2mKeys !== undefined) promises.push(manyToManyBatchLoader(em, step.m2mMeta).loadAll(m2mKeys));
   } else if (parents !== undefined) {
-    const loader =
-      step.kind === "o2m"
-        ? oneToManyBatchLoader(em, step.ownerMeta, step.field)
-        : oneToOneBatchLoader(em, step.ownerMeta, step.field);
+    const loader = reverseFkBatchLoader(em, step.ownerMeta, step.field);
     const firstHopPromise = loader.loadAll(parents);
     // Queue nested SQL-join queries alongside this load for `parents` (the persisted roots that have not loaded
     // this relation yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached

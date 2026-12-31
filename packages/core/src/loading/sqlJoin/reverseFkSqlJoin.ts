@@ -1,14 +1,16 @@
-import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
+import { getDbId } from "src/BaseEntity.ts";
 import type { BatchLoader } from "src/batchloaders/BatchLoader.ts";
-import { oneToManyLoadOperation, trimList } from "src/batchloaders/oneToManyBatchLoader.ts";
-import { oneToOneLoadOperation } from "src/batchloaders/oneToOneBatchLoader.ts";
+import { buildEntityLoadQuery } from "src/batchloaders/loadBatchLoader.ts";
+import {
+  groupChildrenByOwner,
+  oneToManyLoadOperation,
+  oneToOneLoadOperation,
+} from "src/batchloaders/reverseFkBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import type { DbId } from "src/keys.ts";
 import type { SqlJoinReverseFkQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
 import { buildJoinTables, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
-import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
-import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
 import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
 
 /** Batches a nested `o2m` or `o2o` SQL-join query and returns a `DeliverFn` closing over the grouped children. */
@@ -21,41 +23,15 @@ export function sqlJoinReverseFkBatchLoader(
     const isO2m = relQuery.kind === "o2m";
     const targetMeta = field.otherMetadata();
     const alias = abbreviation(targetMeta.tableName);
-    const other = targetMeta.allFields[field.otherFieldName];
-
     const { tables, rootFilter } = buildJoinTables(relQuery.path, alias, keys);
-    const query: ParsedFindQuery = {
-      selects: targetMeta.hasLazyColumns ? lazyExcludedSelects(targetMeta, alias) : [`"${alias}".*`],
-      tables,
-      condition: { kind: "exp", op: "and", conditions: [rootFilter] },
-      orderBys: isO2m ? [{ alias, column: "id", order: "ASC" }] : [],
-    };
-    addTablePerClassJoinsAndClassTag(query, targetMeta, alias, true);
+    const query = buildEntityLoadQuery(targetMeta, tables, rootFilter, isO2m);
 
     const api = getEmInternalApi(em);
     const operation = isO2m ? oneToManyLoadOperation : oneToOneLoadOperation;
     const rowData = await api.executeFindRowData(targetMeta, operation, query, {});
     const children = api.hydrateAndFinalize(targetMeta.cstr, rowData);
-    if (children.length === 0) {
-      return (parents, collectChildren) => deliverReverseFkQuery(api, relQuery, undefined, parents, collectChildren);
-    }
-
-    const isPoly = other.kind === "poly";
-    const byParentId = new Map<DbId, Entity[]>();
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      const ownerDbId = getForeignKeyDbId(child, ownerMeta, field.otherFieldName, field.otherColumnName, isPoly);
-      if (ownerDbId === undefined) continue;
-      if (isO2m) {
-        const list = byParentId.get(ownerDbId);
-        if (list !== undefined) list.push(child);
-        else byParentId.set(ownerDbId, [child]);
-      } else {
-        byParentId.set(ownerDbId, [child]);
-      }
-    }
-    if (isO2m) byParentId.forEach(trimList);
-    return (parents, collectChildren) => deliverReverseFkQuery(api, relQuery, byParentId, parents, collectChildren);
+    const byParentId = groupChildrenByOwner(children, ownerMeta, field);
+    return (parents, collected) => deliverReverseFkQuery(api, relQuery, byParentId, parents, collected);
   });
 }
 

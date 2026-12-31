@@ -1,6 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import type { BatchLoader } from "src/batchloaders/BatchLoader.ts";
-import { manyToManyLoadOperation } from "src/batchloaders/manyToManyBatchLoader.ts";
+import { joinTableOrderBy, manyToManyLoadOperation } from "src/batchloaders/manyToManyBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import type { JoinRows } from "src/flush/JoinRows.ts";
@@ -24,12 +24,7 @@ export function sqlJoinM2mBatchLoader(
       selects: [`"${alias}".*`],
       tables,
       condition: { kind: "exp", op: "and", conditions: [rootFilter] },
-      orderBys: m2mMeta.hasJoinTableId
-        ? [{ alias, column: "id", order: "ASC" }]
-        : [
-            { alias, column: m2mMeta.columnName, order: "ASC" },
-            { alias, column: m2mMeta.otherColumnName, order: "ASC" },
-          ],
+      orderBys: joinTableOrderBy(m2mMeta, alias),
     };
 
     const api = getEmInternalApi(em);

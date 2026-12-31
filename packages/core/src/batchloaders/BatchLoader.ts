@@ -4,7 +4,7 @@
  * Single-hop loaders deliver results through a side channel (such as `loadedRelations.startDelivery` or
  * `em.hydrate`) and leave `R` as `void`.
  *
- * Parallel SQL-join loaders (`sqlJoinBatchLoader.ts`) use a non-void `R` because their parent entities do not
+ * Parallel SQL-join loaders (`loading/sqlJoin/`) use a non-void `R` because their parent entities do not
  * exist in memory yet when the nested query finishes. I.e. for `em.populate(authors, { books: "reviews" })`,
  * the `reviews` query receives `authorIds` and can resolve before `books` hydrates the `Book` parents. The
  * loader returns a `DeliverFn` callback so `deliverSqlJoinLoad` can deliver the reviews once `books` resolves,

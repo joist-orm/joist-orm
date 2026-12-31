@@ -87,6 +87,12 @@ jobs:
         if: matrix.bun
         run: bash scripts/ci-cpu-report.sh tests-bun -- yarn workspace joist-tests-bun run test
 
+      # Check the allocation, retained-heap, and SQL query budgets on Node 26 only.
+      # V8 changes how it allocates memory between Node majors, so other majors would fail the Node 26 budgets.
+      - name: Check performance budgets
+        if: matrix.name == 'node-26'
+        run: yarn --cwd packages/tests/integration perf-check
+
       # JUnit results and CPU reports, so failed and slow runs can be debugged
       - name: Upload test artifacts
         if: ${{ !cancelled() }}

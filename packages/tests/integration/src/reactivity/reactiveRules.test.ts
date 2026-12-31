@@ -14,7 +14,7 @@ import {
   newSmallPublisher,
   newTag,
 } from "src/entities";
-import { insertAuthor, insertBook, insertBookToTag, insertTag, select } from "src/entities/inserts";
+import { insertAuthor, insertBook, insertBookReview, insertBookToTag, insertTag, select } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 const sm = expect.stringMatching;
@@ -842,6 +842,57 @@ describe("reactiveRules", () => {
         { id: 3, mentor_names: "a2, a4" },
         { id: 4, mentor_names: null },
       ]);
+    });
+
+    it("recalculates only live books' reviews without allocating wrappers for populated o2m hops", async () => {
+      // Given Ann has a live book with two reviews and a soft-deleted book with one review, and we populate them
+      const graduated = new Date();
+      await insertAuthor({ first_name: "Ann", age: 25, graduated, number_of_public_reviews: 2 });
+      await insertBook({ author_id: 1, title: "Live" });
+      await insertBook({ author_id: 1, title: "Deleted", deleted_at: new Date() });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true });
+      await insertBookReview({ book_id: 1, rating: 4, is_public: true });
+      await insertBookReview({ book_id: 2, rating: 3, is_public: true });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", { books: { reviews: "comment" } });
+      const liveBook = await em.load(Book, "b:1");
+      const r1 = await em.load(BookReview, "br:1");
+      const r2 = await em.load(BookReview, "br:2");
+      const r3 = await em.load(BookReview, "br:3");
+      // When the caller changes Ann's graduated date to another valid date and flushes
+      // Ann's reviews stay public, so `numberOfPublicReviews` does not run and instantiate `author.books`.
+      author.graduated = new Date(graduated.getTime() + 1000);
+      await em.flush();
+      // Then Joist recalculates the live book's reviews, skips the soft-deleted book's review,
+      // and leaves the `books` and `reviews` wrappers unallocated.
+      expect(r1.transientFields.numberOfIsPublicCalcs).toBe(1);
+      expect(r2.transientFields.numberOfIsPublicCalcs).toBe(1);
+      expect(r3.transientFields.numberOfIsPublicCalcs).toBe(0);
+      expect((author as any).__relations?.books).toBeUndefined();
+      expect((liveBook as any).__relations?.reviews).toBeUndefined();
+    });
+
+    it("recalculates reviews without calling .get when an o2m wrapper already exists", async () => {
+      // Given Ann has a populated book with two reviews and an instantiated `reviews` wrapper
+      const graduated = new Date();
+      await insertAuthor({ first_name: "Ann", age: 25, graduated, number_of_public_reviews: 2 });
+      await insertBook({ author_id: 1, title: "Live" });
+      await insertBookReview({ book_id: 1, rating: 5, is_public: true });
+      await insertBookReview({ book_id: 1, rating: 4, is_public: true });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", { books: { reviews: "comment" } });
+      const liveBook = await em.load(Book, "b:1", "reviews");
+      const r1 = await em.load(BookReview, "br:1");
+      const r2 = await em.load(BookReview, "br:2");
+      const getSpy = jest.spyOn(liveBook.reviews, "get", "get");
+      // When the caller changes Ann's graduated date to another valid date and flushes
+      // Ann's reviews stay public, so `numberOfPublicReviews` does not run and call `liveBook.reviews.get`.
+      author.graduated = new Date(graduated.getTime() + 1000);
+      await em.flush();
+      // Then Joist recalculates both reviews without calling `reviews.get` to sort or freeze a view
+      expect(r1.transientFields.numberOfIsPublicCalcs).toBe(1);
+      expect(r2.transientFields.numberOfIsPublicCalcs).toBe(1);
+      expect(getSpy).not.toHaveBeenCalled();
     });
   });
 

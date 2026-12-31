@@ -4,7 +4,6 @@ import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { type ManyToManyBatchKey, manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
-import { queueSqlJoinLoad } from "src/batchloaders/sqlJoinBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, getBaseMeta } from "src/EntityMetadata.ts";
@@ -20,6 +19,7 @@ import {
   compileHintPlan,
 } from "src/loading/CompiledHintPlan.ts";
 import { type LoadHint, isUnloadedM2o, m2oNotPeekable, peekCompiledM2o } from "src/loading/loadHints.ts";
+import { queueSqlJoinLoad } from "src/loading/sqlJoin/sqlJoinLoader.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { hasBeforeGetField } from "src/PluginManager.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";

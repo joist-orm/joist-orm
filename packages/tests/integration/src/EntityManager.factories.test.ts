@@ -862,7 +862,7 @@ describe("EntityManager.factories", () => {
     expect(a.latestComments.get[0].parent.get).toBe(a);
   });
 
-  it("refreshes newly created entities", async () => {
+  it("deeply loads externally added children when refreshing flushed factory entities", async () => {
     const em = newEntityManager();
     // Given an author with a book and a review
     const a = newAuthor(em, { books: [{ reviews: [{ rating: 1 }] }] });
@@ -871,13 +871,13 @@ describe("EntityManager.factories", () => {
     const em2 = newEntityManager();
     newBook(em2, { author: await em2.load(Author, "a:1"), reviews: [{ rating: 2 }] });
     await em2.flush();
-    // When our original em refreshes
+    // When our original em refreshes with deepLoad
     resetQueryCount();
     await em.refresh({ deepLoad: true });
     // Then both books are deeply loaded
     expect(a.books.get[0].reviews.get[0].rating).toBe(1);
     expect(a.books.get[1].reviews.get[0].rating).toBe(2);
-    expect(queries.length).toBe(47);
+    expect(queries.length).toBe(37);
   });
 
   it("uniquely assigns name fields", async () => {

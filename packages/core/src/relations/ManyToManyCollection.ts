@@ -85,13 +85,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (
-      !this.isLoaded ||
-      // TODO Clean up in em.refresh pass
-      (opts?.forceReload &&
-        !this.entity.isNewEntity &&
-        !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
-    ) {
+    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
       const loadPromise = (this._getExtra().loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
         .load({
           columnName: this.columnName,
@@ -250,8 +244,6 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     }
     this._applyLoad(dbEntities);
     this._resetCache();
-    // TODO Clean up in em.refresh pass
-    api.markRefreshed(this.entity, this.fieldName);
     api.cacheManager.onAnyLoad();
   }
 

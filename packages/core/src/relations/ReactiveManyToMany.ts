@@ -149,14 +149,21 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
   async loadStored(opts?: { withDeleted?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
     if (this.entity.isNewEntity) return this.recalc(opts);
-    if (!this.isLoaded) {
+    if (!this.isLoaded) await this.loadJoinRows();
+    return this._doGet(opts?.withDeleted === true);
+  }
+
+  /** Loads the persisted join-table rows without reading `.get` or recalculating our reactive hint. */
+  async loadJoinRows(forceReload = false): Promise<void> {
+    ensureNotDeleted(this.entity, "pending");
+    if (this.entity.isNewEntity) return;
+    if (!this.#isJoinTableLoaded || forceReload) {
       await (this.#loadStoredPromise ??= this._loadFromJoinTable()
         .then((loaded) => this._markLoaded(loaded))
         .finally(() => {
           this.#loadStoredPromise = undefined;
         }));
     }
-    return this._doGet(opts?.withDeleted === true);
   }
 
   /** Whether `.get` will return fresh (non-stale) members, so a downstream derived field can recalculate from us. */

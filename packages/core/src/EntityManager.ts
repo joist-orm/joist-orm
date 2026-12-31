@@ -40,8 +40,6 @@ import { checkReadDrift, versionKey } from "src/flush/ReadDrift.ts";
 import { type JoinRowTodo, Todo, combineJoinRows, createTodos, getTodo } from "src/flush/Todo.ts";
 import { IdentityMap } from "src/IdentityMap.ts";
 import {
-  CustomCollection,
-  CustomReference,
   type DbId,
   type DeepPartialOrNull,
   type EntityHook,
@@ -151,12 +149,12 @@ import {
 import { type SqlFragment, renderQuery, renderSql, renderStatement } from "src/queries/sql/renderSql.ts";
 import { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
 import { followReverseHint } from "src/reactivity/reactiveHints.ts";
+import { refreshEntities } from "src/refresh.ts";
 import { type AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { AsyncPropertyImpl } from "src/relations/AsyncProperty.ts";
 import { type Collection } from "src/relations/Collection.ts";
 import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } from "src/relations/index.ts";
 import { type LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
-import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCollection.ts";
 import { isDbIdReference } from "src/relations/Reference.ts";
 import { PojoRowData, type RowData } from "src/RowData.ts";
@@ -431,10 +429,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** Track `a#1`, `a#2`, etc indexes for `em.create`-d entities. */
   #createCounter: Map<string, number> | undefined = undefined;
   private __api: EntityManagerInternalApi;
-  // TODO Clean up in em.refresh pass
-  // Records each `(entity, fieldName)` relation after `em.refresh` reloads it, so custom relations
-  // and later deep-load passes skip duplicate `forceReload` queries. It is `undefined` outside `em.refresh`.
-  #refreshedRelations: Map<EntityW, Set<string>> | undefined;
+  #isRefreshing = false;
   mode: EntityManagerMode = "writes";
 
   constructor(ctx: C, opts: EntityManagerOpts<TX>);
@@ -2491,91 +2486,16 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   async refresh(entity: EntityW): Promise<void>;
   async refresh(entities: ReadonlyArray<EntityW>): Promise<void>;
   async refresh(param?: EntityW | ReadonlyArray<EntityW> | { deepLoad?: boolean }): Promise<void> {
-    this.#refreshedRelations = new Map();
+    this.#isRefreshing = true;
     this.#dataloaders = {};
     this.#batchLoaders = {};
     try {
-      const deepLoad = param && "deepLoad" in param && param.deepLoad;
-      let todo: EntityW[] =
-        param === undefined
-          ? [...this.#identityMap.entities]
-          : Array.isArray(param)
-            ? [...param]
-            : isEntity(param)
-              ? [param]
-              : [...this.#identityMap.entities];
-      const done = new Set<EntityW>();
-      while (todo.length > 0) {
-        const copy = todo;
-        copy.forEach((e) => done.add(e));
-        todo = [];
-
-        // `em.populate` can load an m2o target without instantiating the m2o reference object.
-        // Call `getRelations` *before* refreshing each entity's row from the database so it
-        // forcefully instantiates uncreated m2os and checks `isLoaded` against the pre-refresh FKs.
-        // Otherwise, if `em.populate(b1, "author")` loaded `a1` without creating `b1.author` and
-        // another process updated `author_id` to an unloaded `a2`, refreshing `b1`'s row first would
-        // make `b1.author.isLoaded` return false and skip loading `a2`.
-        const entitiesToRefresh = copy
-          .filter((e) => getDbId(e) !== undefined && !e.isDeletedEntity)
-          .map((entity) => ({
-            entity,
-            relations: getRelations(entity).filter((r) => deepLoad || r.isLoaded),
-          }));
-        await Promise.all(
-          entitiesToRefresh.map((entry) => {
-            const { entity } = entry;
-            const dbId = getDbId(entity)!;
-            const loader = loadBatchLoader(this, getMetadata(entity), true);
-            return loader.load(dbId).catch(function refresh(err) {
-              throw appendStack(err, new Error());
-            });
-          }),
-        );
-
-        // Then refresh any loaded relations (the loadBatchLoader only hydrates the entity
-        // data, it doesn't get each relation into a loaded state.)
-        const [custom, builtin] = partition(
-          entitiesToRefresh.filter((entry) => !isDeleted(entry.entity)).flatMap((entry) => entry.relations),
-          isCustomRelation,
-        );
-        // Call `.load` on builtin relations first, because if we hit an already-loaded custom relation
-        // first, it will call `.get` internally, and might access built-in relations that we've not had a
-        // chance to `.load()` yet.
-        await Promise.all(
-          builtin.map((r) => {
-            // If the relation is already loaded, we need to go through .load({ forceReload }), otherwise
-            // use preload to avoid the promise.
-            if (r.isPreloaded && !r.isLoaded) {
-              r.preload();
-              return undefined;
-            } else {
-              return r.load({ forceReload: true });
-            }
-          }),
-        );
-        await Promise.all(custom.map((r) => r.load({ forceReload: true })));
-
-        // If deep loading, get all entity/entities in the relation and push them on the list
-        if (deepLoad) {
-          todo.push(
-            // We skip recursing into CustomCollections and CustomReferences and PersistedAsyncReferencesImpl for two reasons:
-            // 1. It can be tricky to ensure `{ forceReload: true }` is passed all the way through their custom load
-            // implementations, and so it's easy to have `.get` accidentally come across a not-yet-loaded collection, and
-            // 2. Any custom load functions should use the underlying o2m/m2o/etc relations anyway, so if we crawl/refresh
-            // those, then when the user calls `.get` on custom collections/references, they should be talking to always-loaded
-            // relations, w/o us having to tackle the tricky bookkeeping problem passing `forceReload` all through their
-            // custom load function + any other collections they call.
-            ...builtin
-              .filter((r) => "get" in r)
-              .map((r) => (r as any).get)
-              .flatMap((value) => (Array.isArray(value) ? value : [value]))
-              .filter((value) => isEntity(value) && !done.has(value as Entity)),
-          );
-        }
-      }
+      const deepLoad = Boolean(param && "deepLoad" in param && param.deepLoad);
+      const refreshAll = param === undefined || (!Array.isArray(param) && !isEntity(param));
+      const initialEntities = refreshAll ? this.#identityMap.entities : Array.isArray(param) ? param : [param];
+      await refreshEntities(this, initialEntities, { deepLoad, refreshAll });
     } finally {
-      this.#refreshedRelations = undefined;
+      this.#isRefreshing = false;
     }
   }
 
@@ -3348,7 +3268,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   get isRefreshing() {
-    return this.#refreshedRelations !== undefined;
+    return this.#isRefreshing;
   }
 
   get isFlushing() {
@@ -3709,26 +3629,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     get preparedFindCache() {
       return this.#em.#preparedFindCache;
     }
-
-    setIsRefreshing(isRefreshing: boolean) {
-      this.#em.#refreshedRelations = isRefreshing ? (this.#em.#refreshedRelations ?? new Map()) : undefined;
-    }
-
-    // TODO Clean up in em.refresh pass
-    isRefreshed(entity: EntityW, fieldName: string): boolean {
-      return this.#em.#refreshedRelations?.get(entity)?.has(fieldName) ?? false;
-    }
-
-    markRefreshed(entity: EntityW, fieldName: string): void {
-      const refreshed = this.#em.#refreshedRelations;
-      if (refreshed === undefined) return;
-      let fields = refreshed.get(entity);
-      if (fields === undefined) {
-        fields = new Set();
-        refreshed.set(entity, fields);
-      }
-      fields.add(fieldName);
-    }
   };
 }
 
@@ -3929,15 +3829,6 @@ export interface EntityManagerInternalApi {
   unmarkMaybePending(entity: EntityW): void;
   hasAnyDeletes(): boolean;
   pendingDeleteIds(type: MaybeAbstractEntityConstructor<Entity>): readonly IdType[];
-  setIsRefreshing(isRefreshing: boolean): void;
-  // TODO Clean up in em.refresh pass
-  /** Returns whether the current `em.refresh` call already reloaded `entity[fieldName]`. */
-  isRefreshed(entity: Entity, fieldName: string): boolean;
-  /**
-   * Marks `entity[fieldName]` as reloaded in the current `em.refresh` call so later `forceReload` calls
-   * skip it. Does nothing outside `em.refresh`.
-   */
-  markRefreshed(entity: Entity, fieldName: string): void;
 }
 
 export function getEmInternalApi(em: EntityManager): EntityManagerInternalApi {
@@ -4572,17 +4463,6 @@ function getCascadeDeleteRelations(entity: Entity): AbstractRelationImpl<any, an
   return getBaseAndSelfMetas(getMetadata(entity)).flatMap((meta) => {
     return meta.config.__data.cascadeDeleteFields.map((fieldName) => (entity as any)[fieldName]);
   });
-}
-
-function isCustomRelation(r: AbstractRelationImpl<any, any>): boolean {
-  return (
-    r instanceof CustomCollection ||
-    r instanceof CustomReference ||
-    r instanceof ReactiveReferenceImpl ||
-    // Recursive collections also walk other relations. Refreshing them alongside an in-flight
-    // mentor reference can cache the old ancestor path even after the new mentors arrive.
-    isReadOnlyCollection(r)
-  );
 }
 
 /**

@@ -1,5 +1,5 @@
 import { insertAuthor, insertAuthorToBestReview, insertBook, insertBookReview } from "src/entities/inserts";
-import { newEntityManager } from "src/testEm";
+import { newEntityManager, queries, resetQueryCount } from "src/testEm";
 
 import { Author, Book, BookReview, newAuthor, newBook } from "../entities";
 
@@ -98,6 +98,45 @@ describe("hasManyDerived", () => {
     await em.refresh(author);
 
     expect(author.reviewedBooks.get.length).toEqual(1);
+  });
+
+  it("reloads reviews on an already-loaded book when refreshing only the author", async () => {
+    // Given an author with one unreviewed book already loaded through reviewedBooks
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "reviewedBooks");
+    expect(author.reviewedBooks.get).toEqual([]);
+    // And another process adds a review for that book
+    await insertBookReview({ rating: 5, book_id: 1 });
+    // When we refresh only the author
+    await em.refresh(author);
+    // Then reviewedBooks includes the newly reviewed book
+    expect(author.reviewedBooks.get).toMatchEntity([{ title: "Draft" }]);
+  });
+
+  it("reloads a derived collection without querying the built-in relations twice on a whole-EM refresh", async () => {
+    // Given an author with one unreviewed book already loaded through reviewedBooks
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "Draft", author_id: 1 });
+    const em = newEntityManager();
+    const author = await em.load(Author, "a:1", "reviewedBooks");
+    expect(author.reviewedBooks.get).toEqual([]);
+    // And another process adds a review for that book
+    await insertBookReview({ rating: 5, book_id: 1 });
+    // When we refresh the entire EntityManager
+    resetQueryCount();
+    await em.refresh();
+    // Then reviewedBooks includes the book, and the EntityManager queries authors, books, and book_reviews once each
+    expect(author.reviewedBooks.get).toMatchEntity([{ title: "Draft" }]);
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT "a".* FROM authors AS a WHERE a.id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+       "SELECT "b".* FROM books AS b WHERE b.id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "br".* FROM book_reviews AS br WHERE br.book_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
+     ]
+    `);
   });
 
   it("in tests can be called before and after flush", async () => {

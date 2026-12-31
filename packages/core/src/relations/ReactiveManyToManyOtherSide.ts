@@ -60,11 +60,7 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (
-      !this.#isLoaded ||
-      // TODO Clean up in em.refresh pass
-      (opts?.forceReload && !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
-    ) {
+    if (!this.#isLoaded || opts?.forceReload) {
       await (this.#loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
         .load({ columnName: this.columnName, entity: this.entity })
         .finally(() => {
@@ -96,8 +92,6 @@ export class ReactiveManyToManyOtherSideImpl<T extends Entity, U extends Entity>
     const api = getEmInternalApi(this.entity.em);
     api.cacheManager.invalidateForceReload(this);
     this.#isLoaded = true;
-    // TODO Clean up in em.refresh pass
-    api.markRefreshed(this.entity, this.fieldName);
     api.cacheManager.onAnyLoad();
   }
 

@@ -2,8 +2,8 @@ import { getDbId, getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { loadOperation } from "src/batchloaders/loadBatchLoader.ts";
 import { manyToManyLoadOperation } from "src/batchloaders/manyToManyBatchLoader.ts";
-import { oneToManyBatchLoader, oneToManyLoadOperation, trimList } from "src/batchloaders/oneToManyBatchLoader.ts";
-import { oneToOneBatchLoader, oneToOneLoadOperation } from "src/batchloaders/oneToOneBatchLoader.ts";
+import { oneToManyLoadOperation, trimList } from "src/batchloaders/oneToManyBatchLoader.ts";
+import { oneToOneLoadOperation } from "src/batchloaders/oneToOneBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata } from "src/EntityMetadata.ts";
@@ -12,6 +12,7 @@ import { type DbId } from "src/keys.ts";
 import {
   type SqlJoinEntityQuery,
   type SqlJoinM2mQuery,
+  type SqlJoinM2oRootQuery,
   type SqlJoinPlan,
   type SqlJoinQuery,
   type SqlJoinReverseFkQuery,
@@ -24,7 +25,7 @@ import {
 } from "src/queries/find/QueryParser.ts";
 import { type ColumnCondition } from "src/queries/parsedConditions.ts";
 import { kqDot } from "src/queries/sql/keywords.ts";
-import { EMPTY_FROZEN, abbreviation, maybeDedupe } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation, assertNever, fail, maybeDedupe } from "src/utils.ts";
 
 // SQL-join loaders use a dedicated `BatchLoader` operation so their `DbId`-keyed batches never collide with
 // single-hop `o2m-load`, `o2o-load`, `m2m-load`, or `load` loaders. Overlapping hints in the same tick still
@@ -42,35 +43,26 @@ const sqlJoinBatchOperation = "sql-join";
 type DeliverFn = (parents: readonly Entity[], collectChildren: boolean) => readonly Entity[] | Promise<void> | void;
 
 /**
- * Queues every query in `plan` in parallel for `parents` and pushes the resulting promise(s) onto `promises`.
- *
- * Runs `plan.queries[0]` via the standard single-hop batchloader (so it still batches with standalone loads)
- * and runs indices `1..N` in parallel using the parents' `DbId`s.
+ * Queues `plan`'s nested queries (`queries[1..N]`) in parallel alongside the caller's `firstHopPromise` using
+ * `rootDbIds`, and pushes the resulting promise(s) onto `promises`.
  *
  * When `plan.queries[0].hasChildren` is true (there are nested `o2m`/`o2o`/`m2m` queries to deliver), waits for
- * all queries in `plan` to resolve, then calls `collectFirstHopChildren()` to read the loaded first-hop entities
- * and delivers nested relations into `#loadedRelations`, existing wrappers, and `JoinRows` before `promises`
- * settles. When `plan.queries[0].hasChildren` is false (only `entity` leaves), pushes each promise straight onto
- * `promises` because entities hydrate directly into `IdentityMap` with no parent delivery step.
+ * `firstHopPromise` and all nested queries to resolve, then calls `collectFirstHopChildren()` to read the loaded
+ * first-hop entities and delivers nested relations into `#loadedRelations`, existing wrappers, and `JoinRows`
+ * before `promises` settles. When `plan.queries[0].hasChildren` is false (only `entity` leaves), pushes each
+ * promise straight onto `promises` because entities hydrate directly into `IdentityMap` with no delivery step.
  */
 export function queueSqlJoinLoad(
   em: EntityManager,
   api: EntityManagerInternalApi,
   plan: SqlJoinPlan,
-  parents: readonly Entity[],
+  rootDbIds: DbId[],
+  firstHopPromise: Promise<void>,
   collectFirstHopChildren: () => readonly Entity[],
   promises: Promise<unknown>[],
 ): void {
   const { queries } = plan;
-  const firstHop = queries[0] as SqlJoinReverseFkQuery;
-  const firstHopLoader =
-    firstHop.step.kind === "o2m"
-      ? oneToManyBatchLoader(em, firstHop.step.ownerMeta, firstHop.step.field)
-      : oneToOneBatchLoader(em, firstHop.step.ownerMeta, firstHop.step.field);
-  const firstHopPromise = firstHopLoader.loadAll(parents);
-
-  const rootDbIds = new Array<DbId>(parents.length);
-  for (let i = 0; i < parents.length; i++) rootDbIds[i] = getDbId(parents[i])!;
+  const firstHop = queries[0] as SqlJoinM2oRootQuery | SqlJoinReverseFkQuery;
 
   if (!firstHop.hasChildren) {
     promises.push(firstHopPromise);
@@ -265,6 +257,8 @@ function getSqlJoinBatchLoader(
     case "o2m":
     case "o2o":
       return sqlJoinReverseFkBatchLoader(em, plan, query);
+    case "m2o":
+      return fail("Root m2o queries run via loadBatchLoader, not getSqlJoinBatchLoader");
   }
 }
 
@@ -380,18 +374,26 @@ function resolveParentTable(
   plan: SqlJoinPlan,
   queryIndex: number,
 ): { tableName: string; fkColumn: string; nextParentIndex: number | undefined } {
-  const parent = plan.queries[queryIndex] as SqlJoinReverseFkQuery | SqlJoinM2mQuery;
-  return parent.kind === "m2m"
-    ? {
-        tableName: parent.step.m2mMeta.joinTableName,
-        fkColumn: parent.step.m2mMeta.columnName,
-        nextParentIndex: parent.parentQueryIndex,
-      }
-    : {
-        tableName: parent.step.field.otherMetadata().tableName,
-        fkColumn: parent.step.field.otherColumnName,
-        nextParentIndex: parent.parentQueryIndex,
-      };
+  const parent = plan.queries[queryIndex];
+  if (parent.kind === "m2o") {
+    return { tableName: parent.step.otherMeta.tableName, fkColumn: "id", nextParentIndex: undefined };
+  } else if (parent.kind === "m2m") {
+    return {
+      tableName: parent.step.m2mMeta.joinTableName,
+      fkColumn: parent.step.m2mMeta.columnName,
+      nextParentIndex: parent.parentQueryIndex,
+    };
+  } else if (parent.kind === "o2m" || parent.kind === "o2o") {
+    return {
+      tableName: parent.step.field.otherMetadata().tableName,
+      fkColumn: parent.step.field.otherColumnName,
+      nextParentIndex: parent.parentQueryIndex,
+    };
+  } else if (parent.kind === "entity") {
+    return fail("Entity queries cannot be parents in SqlJoinPlan");
+  } else {
+    return assertNever(parent.kind);
+  }
 }
 
 /**
@@ -416,6 +418,11 @@ function appendParentJoins(
   let curFk = childFk;
   let aliasIndex = nextAliasIndex;
   while (true) {
+    // Under a root `m2o` step (`queries[0].kind === "m2o"`), `keys` are already the first-hop table's
+    // own IDs, so filter `curAlias.curFk = ANY($1)` directly instead of joining that table on its primary key.
+    if (idx === 0 && plan.queries[0].kind === "m2o") {
+      return buildRootFilter(curAlias, curFk, plan.rootIdDbType, keys);
+    }
     const alias = `_sj${aliasIndex++}`;
     const parent = resolveParentTable(plan, idx);
     tables.push({

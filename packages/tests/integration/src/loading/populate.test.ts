@@ -577,6 +577,46 @@ describe("em.populate", () => {
     );
   });
 
+  it("populates a same-named relation across unrelated entity types in one list", async () => {
+    // Given an author and a book that each have their own comment
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertComment({ text: "on author", parent_author_id: 1 });
+    await insertComment({ text: "on book", parent_book_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    const book = await em.load(Book, "b:1");
+    // When the caller populates "comments" on the mixed [ann, book] list
+    const [loadedAnn, loadedBook] = (await em.populate([ann, book] as any, "comments")) as [any, any];
+    // Then each entity receives only its own comment
+    expect(loadedAnn.comments.get.map((c: any) => c.text)).toEqual(["on author"]);
+    expect(loadedBook.comments.get.map((c: any) => c.text)).toEqual(["on book"]);
+  });
+
+  it("queries duplicate root entities once while preserving every slot in the result", async () => {
+    // Given an author with one book
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1");
+    const bookIdsQueried: unknown[] = [];
+    em.addPlugin(
+      new (class extends Plugin {
+        beforeFind(_meta: any, _op: any, query: any) {
+          if (query.tables[0].table === "books") {
+            bookIdsQueried.push(query.condition.conditions[0].cond.value);
+          }
+        }
+      })(),
+    );
+    // When the caller populates a list containing Ann twice
+    const [first, second] = await em.populate([ann, ann], { books: "comments" });
+    // Then the result keeps Ann in both slots with her book loaded, and the books query passes her id once
+    expect(first).toBe(ann);
+    expect(second).toBe(ann);
+    expect(first.books.get.map((b) => b.title)).toEqual(["b1"]);
+    expect(bookIdsQueried).toEqual([[1]]);
+  });
   it("doesn't deadlock on recursive properties", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertAuthor({ first_name: "a2", mentor_id: 1 });

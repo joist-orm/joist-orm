@@ -153,7 +153,6 @@ import { followReverseHint } from "src/reactivity/reactiveHints.ts";
 import { type AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { AsyncPropertyImpl } from "src/relations/AsyncProperty.ts";
 import { type Collection } from "src/relations/Collection.ts";
-import { AsyncMethodPopulateSecret } from "src/relations/hasAsyncMethod.ts";
 import { ManyToOneReferenceImpl, OneToOneReferenceImpl, ReactiveReferenceImpl } from "src/relations/index.ts";
 import { type LazyFieldImpl, type lazyColumnLoadOperation } from "src/relations/LazyField.ts";
 import { isReadOnlyCollection } from "src/relations/ReadOnlyCollection.ts";
@@ -165,6 +164,7 @@ import { isInTrustedContext, runInTrustedContext } from "src/trusted.ts";
 import { type OptsOf, type OrderOf, type TypeMap } from "src/typeMap.ts";
 import { upsert } from "src/upsert.ts";
 import {
+  EMPTY_FROZEN,
   type MaybePromise,
   assertNever,
   fail,
@@ -1804,17 +1804,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const { hint: hintOpt, ...opts } =
       typeof hintOrOpts === "object" && "hint" in hintOrOpts ? hintOrOpts : { hint: hintOrOpts };
 
-    // Tell `AsyncMethodImpl.load` to not invoke its function
-    (opts as any)[AsyncMethodPopulateSecret] = true;
-
     // I'm tempted to throw an error here, because at least internal callers should ideally pre-check
     // that `list > 0` and `Object.keys(hint).length > 0` before calling `populate`, just as an optimization.
     // But since it's a public API, we should just early exit.
-    const list = toArray(entityOrList).filter((e) => {
-      // Check `isDeletedAndFlushed` so that pending-delete entities are still populated,
-      // because their hooks might do `getWithDeleted` calls and expect them to be loaded.
-      return e !== undefined && !getInstanceData(e).isDeletedAndFlushed;
-    });
+    const list = filterPopulateEntities(entityOrList);
     if (list.length === 0) {
       return;
     }
@@ -1828,7 +1821,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const meta = getMetadata(list[0]);
 
     const loader = populateBatchLoader(this, meta, hintOpt, opts);
-    await loader.load({ entities: list, hint: hintOpt }).catch(function populate(err: any) {
+    await (list.length === 1 ? loader.load(list[0]) : loader.loadAll(list)).catch(function populate(err: any) {
       throw appendStack(err, new Error());
     });
   }
@@ -4536,6 +4529,32 @@ function adaptHint<T extends Entity>(hint: LoadHint<T> | undefined): NestedLoadH
 
 export function isDefined<T extends any>(param: T | undefined | null): param is T {
   return param !== null && param !== undefined;
+}
+
+/**
+ * Returns the entities to populate, reusing an input array without copying when every element is kept.
+ *
+ * Drops `undefined` entries and `isDeletedAndFlushed` entities, keeping pending deletes because their hooks
+ * may call `getWithDeleted` and expect relations to be loaded.
+ */
+function filterPopulateEntities<T extends EntityW>(
+  entityOrList: T | readonly (T | undefined)[] | undefined,
+): readonly T[] {
+  if (!Array.isArray(entityOrList)) {
+    if (entityOrList === undefined) return EMPTY_FROZEN;
+    const entity = entityOrList as T;
+    return getInstanceData(entity).isDeletedAndFlushed ? EMPTY_FROZEN : [entity];
+  }
+  let filtered: T[] | undefined;
+  for (let i = 0; i < entityOrList.length; i++) {
+    const e = entityOrList[i];
+    if (e === undefined || getInstanceData(e).isDeletedAndFlushed) {
+      filtered ??= entityOrList.slice(0, i) as T[];
+    } else if (filtered !== undefined) {
+      filtered.push(e);
+    }
+  }
+  return filtered ?? (entityOrList as readonly T[]);
 }
 
 function getCascadeDeleteRelations(entity: Entity): AbstractRelationImpl<any, any>[] {

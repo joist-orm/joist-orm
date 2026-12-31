@@ -11,7 +11,7 @@ import {
   type ReactiveHint,
   convertToLoadHint,
 } from "src/reactivity/reactiveHints.ts";
-import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
+import { AbstractPropertyImpl, type PopulateLoadable } from "src/relations/AbstractPropertyImpl.ts";
 import { PropertyT } from "src/relations/PropertySymbols.ts";
 import { RecursiveCycleError } from "src/relations/RecursiveCycleError.ts";
 import { checkVisiblePropertyValue, hasReactiveReadHook } from "src/relations/relationVisibility.ts";
@@ -112,7 +112,7 @@ export function hasReactiveProperty<T extends Entity, const H extends ReactiveHi
 /** Loads dependencies and caches `.get` values for `hasProperty` and `hasReactiveProperty`. */
 export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, V>
   extends AbstractPropertyImpl<T>
-  implements Property<T, V>
+  implements Property<T, V>, PopulateLoadable
 {
   declare [PropertyT]: T;
 
@@ -155,10 +155,12 @@ export abstract class BasePropertyImpl<T extends Entity, H extends LoadHint<T>, 
 
   // Internal API
 
-  /**
-   * Loads this property's dependencies without running its callback. `em.populate` uses this so a caller computes
-   * the value only when reading `.get`.
-   */
+  /** Loads this property's dependencies without running its callback (see `PopulateLoadable`). */
+  loadForPopulate(opts?: { forceReload?: boolean }): Promise<void> {
+    return this.loadDependencies(opts?.forceReload);
+  }
+
+  /** Loads this property's dependencies without running its callback. */
   async loadDependencies(forceReload?: boolean): Promise<void> {
     if (forceReload) this._resetCache();
     await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload });

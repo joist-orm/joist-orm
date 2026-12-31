@@ -7,8 +7,8 @@ import { type LoadHint, isLoaded } from "src/loading/loadHints.ts";
 import { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import { type LazyRelation, lazyField } from "src/newEntity.ts";
 import { type Reacted, type ReactiveHint, convertToLoadHint } from "src/reactivity/reactiveHints.ts";
-import { AbstractPropertyImpl } from "src/relations/AbstractPropertyImpl.ts";
-import { type AsyncMethod, type AsyncMethodM, AsyncMethodPopulateSecret } from "src/relations/hasAsyncMethod.ts";
+import { AbstractPropertyImpl, type PopulateLoadable } from "src/relations/AbstractPropertyImpl.ts";
+import type { AsyncMethod, AsyncMethodM } from "src/relations/hasAsyncMethod.ts";
 
 /**
  * The opts for one reactive method on one entity type, i.e. `Author.booksWithTitle`.
@@ -25,7 +25,7 @@ interface ReactiveAsyncMethodOpts<T extends Entity, H extends ReactiveHint<T>, A
   readonly lazy: LazyRelation<T>;
 }
 
-// Sentinel `#cacheVersion` set by `load({ forceReload: true })` so the next read calls `onInvalidate`
+// Sentinel `#cacheVersion` set by `loadForPopulate({ forceReload: true })` so the next read calls `onInvalidate`
 // even when `loadHint` had no relations whose reload bumped `CacheManager`'s version counter.
 const FORCE_INVALIDATE = -2;
 
@@ -51,7 +51,7 @@ export function hasReactiveAsyncMethod<T extends Entity, const H extends Reactiv
 
 export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>, A extends unknown[], V>
   extends AbstractPropertyImpl<T>
-  implements AsyncMethod<T, A, V>
+  implements AsyncMethod<T, A, V>, PopulateLoadable
 {
   // `declare` avoids a slot on every instance. It also keeps CommonJS from reading `AsyncMethodM` too early, because
   // `hasAsyncMethod.ts` imports us (through `loadHints.ts`) before it creates the symbol.
@@ -70,27 +70,10 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
     this.#opts = opts;
   }
 
-  /** Loads dependencies without invoking the calculation when called by populate. */
+  /** Loads the dependencies and runs the method. */
   async load(...args: A): Promise<V> {
-    // Only populate passes the secret. A method argument can also have a `forceReload` property.
-    const first = args[0];
-    const isPopulate = first !== null && typeof first === "object" && AsyncMethodPopulateSecret in first;
-    if (isPopulate && "forceReload" in first && first.forceReload) {
-      try {
-        await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload: true });
-      } finally {
-        // Even a failed reload can replace some dependencies. Clear `#hintLoaded`, and mark a previously cached
-        // method for lazy `onInvalidate` on its next read or call.
-        this.#hintLoaded = undefined;
-        if (this.#cacheVersion !== -1) this.#cacheVersion = FORCE_INVALIDATE;
-      }
-    } else if (!this.isLoaded) {
-      await (this.#loadPromise ??= this.entity.em.populate(this.entity, this.loadHint).finally(() => {
-        this.#loadPromise = undefined;
-        this.#hintLoaded = undefined;
-      }));
-    }
-    return isPopulate ? (undefined as V) : this.call(...args);
+    await this.loadForPopulate();
+    return this.call(...args);
   }
 
   get isLoaded(): boolean {
@@ -125,6 +108,25 @@ export class ReactiveAsyncMethodImpl<T extends Entity, H extends ReactiveHint<T>
   }
 
   // Internal API
+
+  /** Loads this method's dependencies without calling its function (see `PopulateLoadable`). */
+  async loadForPopulate(opts?: { forceReload?: boolean }): Promise<void> {
+    if (opts?.forceReload) {
+      try {
+        await this.entity.em.populate(this.entity, { hint: this.loadHint, forceReload: true });
+      } finally {
+        // Even a failed reload can replace some dependencies. Clear `#hintLoaded`, and mark a previously cached
+        // method for lazy `onInvalidate` on its next read or call.
+        this.#hintLoaded = undefined;
+        if (this.#cacheVersion !== -1) this.#cacheVersion = FORCE_INVALIDATE;
+      }
+    } else if (!this.isLoaded) {
+      await (this.#loadPromise ??= this.entity.em.populate(this.entity, this.loadHint).finally(() => {
+        this.#loadPromise = undefined;
+        this.#hintLoaded = undefined;
+      }));
+    }
+  }
 
   get fieldName(): string {
     return this.#opts.fieldName;

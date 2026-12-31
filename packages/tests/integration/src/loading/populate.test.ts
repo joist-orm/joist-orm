@@ -1091,6 +1091,40 @@ describe("em.populate", () => {
     expect((em as any).__api.joinRows({ joinTableName: "books_to_tags" }).size).toEqual(1);
   });
 
+  it("preserves cached tags when concurrent populate calls share a query", async () => {
+    // Given Ann and Bob each have a book
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 2 });
+    const em = newEntityManager();
+    const [ann, bob] = await em.find(Author, {});
+    // And only Ann's book has its empty tags loaded
+    const b1 = await em.load(Book, "b:1", "tags");
+    // And another transaction tags both books
+    await insertTag({ name: "red" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    await insertBookToTag({ book_id: 2, tag_id: 1 });
+    resetQueryCount();
+    // When two different hints share the books_to_tags query
+    const [, loadedBob] = await Promise.all([
+      em.populate(ann, { books: "tags" }),
+      em.populate(bob, { books: ["tags", "reviews"] }),
+    ]);
+    // Then Ann's book keeps its cached empty tags, and Joist records the red tag only for Bob's book in JoinRows
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "btt".* FROM books_to_tags AS btt JOIN books AS _sj0 ON btt.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY btt.id ASC",
+       "SELECT "t".* FROM tags AS t WHERE EXISTS (SELECT 1 FROM books_to_tags AS _sj0 JOIN books AS _sj1 ON _sj0.book_id = _sj1.id WHERE _sj0.tag_id = t.id AND _sj1.author_id = ANY($1)) ORDER BY t.id ASC LIMIT $2",
+       "SELECT "br".* FROM book_reviews AS br JOIN books AS _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
+     ]
+    `);
+    expect(b1.tags.get).toEqual([]);
+    expect(loadedBob.books.get[0].tags.get.map((t) => t.name)).toEqual(["red"]);
+    expect((em as any).__api.joinRows({ joinTableName: "books_to_tags" }).size).toEqual(1);
+  });
+
   it("reuses SQL-join results across overlapping sibling hints regardless of key order", async () => {
     // Given Ann has a current draft book already in memory (with reviews unloaded) and a review in Postgres
     await insertAuthor({ first_name: "Ann" });

@@ -188,8 +188,8 @@ export async function toJSON<T extends Entity, const H extends JsonHint<T>>(
   const entity = Array.isArray(entityOrList) ? entityOrList[0] : entityOrList;
   // Trusted callers (i.e. hooks building an audit snapshot) see everything, like any other read
   const plugins = isInTrustedContext() ? undefined : getEmInternalApi(entity.em).pluginManager;
-  // Populate runs trusted, so it is safe to load fields the caller cannot read; copyToPayload only emits fields that pass
-  // the access checks. Using one full-hint populate also lets the join preloader fetch the whole tree at once.
+  // `em.populate` runs in a trusted context, so it can safely load hidden fields. `copyToPayload` emits only the
+  // fields that pass the access checks.
   const loadHint = convertToLoadHint(getMetadata(entity), hint as any, true);
   await entity.em.populate(entityOrList, loadHint);
   const normHint = normalizeHint(hint as any);

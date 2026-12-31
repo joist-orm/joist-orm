@@ -1,4 +1,4 @@
-import { Driver, JsonAggregatePreloader } from "joist-orm";
+import { Driver } from "joist-orm";
 import { createKnex } from "joist-orm/knex";
 import { PostgresDriver } from "joist-orm/pg";
 import { PostgreJsDriver } from "joist-orm/postgrejs";
@@ -40,14 +40,12 @@ export class PostgresTestDriver implements TestDriver {
   readonly postgreJsPool: Pool | undefined;
   readonly postgresSql: Sql | undefined;
 
-  constructor(isPreloadingEnabled: boolean) {
+  constructor() {
     // Fixture helpers and explicit pg-protocol tests keep their own pg connection.
     // All entity operations use the selected driver below.
     this.pool = new pg.Pool(newPgConnectionConfig());
     this.knex = createKnex(this.pool).on("query", (e: any) => recordQuery(e.sql));
-    const preloadPlugin = isPreloadingEnabled ? new JsonAggregatePreloader() : undefined;
     const opts = {
-      preloadPlugin,
       onQuery: (sql: string) => recordQuery(sql),
     };
     if (process.env.JOIST_DRIVER === "postgrejs") {

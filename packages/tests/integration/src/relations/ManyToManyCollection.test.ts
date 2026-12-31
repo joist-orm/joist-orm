@@ -983,7 +983,7 @@ describe("ManyToManyCollection", () => {
     const em1 = newEntityManager();
     const book1 = await em1.load(Book, "b:1");
     const lazyTags = await book1.tags.load();
-    // And separately via the populate-hint (JSON-aggregate preloader) path
+    // And separately via `em.load` with a populate hint
     const em2 = newEntityManager();
     const book2 = await em2.load(Book, "b:1", "tags");
     const populatedTags = book2.tags.get;

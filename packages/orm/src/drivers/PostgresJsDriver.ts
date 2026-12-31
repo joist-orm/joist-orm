@@ -5,7 +5,6 @@ import {
   type IdAssigner,
   type JoinRowTodo,
   type ParsedFindQuery,
-  type PreloadPlugin,
   SequenceIdAssigner,
   type Todo,
   buildRawQuery,
@@ -24,8 +23,6 @@ import { type Write, buildWrites, failIfRolledBack, finishWrites, toPgParams } f
 
 export interface PostgresJsDriverOpts {
   idAssigner?: IdAssigner;
-  /** Sets a default `PreloadPlugin` for any `EntityManager` that uses this driver. */
-  preloadPlugin?: PreloadPlugin;
   /** Receives each SQL string before the driver sends it to postgres.js. */
   onQuery?: (sql: string) => void;
   /**
@@ -40,7 +37,6 @@ export interface PostgresJsDriverOpts {
 /** Runs Joist queries against PostgreSQL through a postgres.js (`postgres` v4) pool. */
 export class PostgresJsDriver implements Driver<ReservedSql> {
   readonly #idAssigner: IdAssigner;
-  readonly #preloadPlugin: PreloadPlugin | undefined;
   readonly #prepare: boolean;
   readonly #parameterCtor: Function;
   private readonly onQuery: PostgresJsDriverOpts["onQuery"];
@@ -56,7 +52,6 @@ export class PostgresJsDriver implements Driver<ReservedSql> {
   ) {
     failIfQueryTimeout(sql);
     this.onQuery = opts?.onQuery;
-    this.#preloadPlugin = opts?.preloadPlugin;
     this.#prepare = opts?.preparedStatements !== false && sql.options.prepare !== false;
     // postgres.js does not export its `Parameter` class, so capture its constructor to recognize `sql.typed(...)` values.
     this.#parameterCtor = sql.typed(null, 0).constructor;
@@ -183,10 +178,6 @@ export class PostgresJsDriver implements Driver<ReservedSql> {
       client.release();
     }
     return result;
-  }
-
-  get defaultPlugins() {
-    return { preloadPlugin: this.#preloadPlugin };
   }
 
   /** Logs and runs `sql` on `txn`, or on the pool when `txn` is undefined. */

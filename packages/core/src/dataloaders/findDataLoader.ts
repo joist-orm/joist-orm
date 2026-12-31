@@ -11,9 +11,6 @@ import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
 import { equal, equalArrays } from "src/fields.ts";
-import { buildHintTree } from "src/loading/HintTree.ts";
-import type { LoadHint } from "src/loading/loadHints.ts";
-import { hintKey } from "src/normalizeHints.ts";
 import type {
   FindFilter,
   FindJoinOptions,
@@ -43,7 +40,6 @@ export function findDataLoader<T extends Entity>(
   where: FindFilter<T>,
   parseOpts: FindParseOptions<T>,
   findOpts: FindJoinOptions & FindPaginationOptions,
-  hint: LoadHint<T> | undefined,
 ): Promise<T[]> {
   if ("limit" in findOpts || "offset" in findOpts) {
     throw new Error("Cannot use limit/offset with findDataLoader");
@@ -59,12 +55,7 @@ export function findDataLoader<T extends Entity>(
   return em
     .getLoader<FindBatchEntry, T[]>(
       findOperation,
-      // It's unlikely we'll have simultaneous em.finds with the same WHERE clause structure
-      // but lots of different load hints, and it'd be complicated to implement the preloading
-      // in a way that doesn't naively over-fetch data (which our loadDataLoader does prevent,
-      // but it's simpler b/c it's given exact ids to load), so for now just include the load
-      // hint in the batch key.
-      `${entry.prepared.batchKey}-${hintKey(hint)}`,
+      entry.prepared.batchKey,
       async (entries) => {
         // We're guaranteed that these queries all have the same structure
         const { prepared, bindings } = entries[0];
@@ -74,13 +65,8 @@ export function findDataLoader<T extends Entity>(
 
         // Don't bother with the CTE if there's only 1 query (or each query has exactly the same filter values)
         if (entries.length === 1) {
-          // Maybe add preload joins
-          const { preloader } = api;
-          const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
           const rowData = await api.executePreparedFindRowData(meta, findOperation, query, findSettings, undefined);
-          const entities = api.hydrateAndFinalize(type, rowData, {
-            sidecars: (entities) => preloadHydrator?.(rowData, entities),
-          });
+          const entities = api.hydrateAndFinalize(type, rowData);
           return [filterDeletedEntities(em, entities)];
         }
 
@@ -93,17 +79,9 @@ export function findDataLoader<T extends Entity>(
         // WHERE a.first_name = _find.arg0 OR a.last_name = _find.arg1
         // GROUP BY a.id
 
-        // Build the list of 'arg1', 'arg2', ... strings
-        const { preloader } = api;
-        const preloadJoins = preloader && hint && preloader.getPreloadJoins(meta, buildHintTree(hint), query);
-
-        // Without preload joins, we can use buildCandidateBatchQuery with computeConstantBindings.
-        // With preload joins, the JSON-building expressions need the original query structure.
-        let batchedQuery = !preloadJoins?.length
-          ? buildCandidateBatchQuery(query, entries, computeConstantBindings(entries))
-          : undefined;
-        // If merging returned undefined, the query shape was unsupported. Fall back to the regular
-        // CROSS JOIN / GROUP BY strategy, also used when preload joins prevented merging above.
+        let batchedQuery = buildCandidateBatchQuery(query, entries, computeConstantBindings(entries));
+        // When `buildCandidateBatchQuery` does not support this query shape, it returns `undefined`; fall back to
+        // `CROSS JOIN` / `GROUP BY`.
         if (batchedQuery === undefined) {
           const args = collectAndReplaceArgs(query, entries);
           const argsColumns: OpColumn[] = [{ columnName: "tag", dbType: "int" }, ...args.map((a) => a.column)];
@@ -114,16 +92,6 @@ export function findDataLoader<T extends Entity>(
             tables: [{ join: "cross", table: "_find", alias: "_find" }, ...query.tables],
             ctes: [buildUnnestCte("_find", argsColumns, columnValues), ...(query.ctes ?? [])],
           };
-          if (preloadJoins) {
-            batchedQuery.selects.push(
-              ...preloadJoins.flatMap((j) =>
-                // Because we 'group by primary.id' to collapse the "a1 matched multiple finds" into
-                // a single row, we also need to pick just the first value of each preload column
-                j.selects.map((s) => `(array_agg(${s.value}))[1] AS ${s.as}`),
-              ),
-            );
-            batchedQuery.tables.push(...preloadJoins.map((j) => j.join));
-          }
 
           // Because we want to use `array_agg(tag)`, add `GROUP BY`s to the values we're selecting
           batchedQuery.groupBys = buildGroupBys(batchedQuery.selects);
@@ -149,7 +117,6 @@ export function findDataLoader<T extends Entity>(
         const results = entries.map(() => [] as T[]);
         api.hydrateAndFinalize(type, rowData, {
           sidecars: (entities) => {
-            preloadJoins?.forEach((j) => j.hydrator(rowData, entities));
             // Put each row into the tagged query it matched
             for (let i = 0; i < entities.length; i++) {
               const entity = entities[i];

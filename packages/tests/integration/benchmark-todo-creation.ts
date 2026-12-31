@@ -270,7 +270,6 @@ function newEntityManager(): EntityManager {
 /** Implements only the driver surface needed for in-memory entity creation. */
 function noopDriver(): EntityManager["driver"] {
   return {
-    defaultPlugins: [],
     assignNewIds: async function assignNewIds(): Promise<void> {},
     executeFind: async function executeFind(): Promise<unknown[]> {
       return [];

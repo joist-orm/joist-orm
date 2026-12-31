@@ -156,7 +156,7 @@ export interface ParsedCteClause {
 }
 
 /**
- * Creates `LATERAL JOIN`s, currently used by `findCount` and JSON preloading.
+ * Creates `LATERAL JOIN`s, used by batched paginated, count, and ID finds.
  */
 export interface LateralJoinTable {
   join: "lateral";

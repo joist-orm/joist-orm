@@ -33,7 +33,6 @@ To run tests in this project:
 ## Debugging
 
 - `packages/tests/integration/src/testEm.ts` has a `console.log(sql)` in `recordQuery` that can be uncommented to log all SQL queries during tests
-- Use `PLUGINS=` (empty) to disable the join-preloading plugin when running tests
 
 ## Important Notes
 

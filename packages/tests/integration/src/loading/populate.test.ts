@@ -13,13 +13,14 @@ import { Author, Book, Publisher, SmallPublisher, newAuthor, newBook, newPublish
 import {
   insertAuthor,
   insertBook,
+  insertBookReview,
   insertComment,
   insertLargePublisher,
   insertPublisher,
   insertSmallPublisher,
   update,
 } from "src/entities/inserts";
-import { isPreloadingEnabled, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
+import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("em.populate", () => {
   it("can populate many-to-one", async () => {
@@ -104,7 +105,7 @@ describe("em.populate", () => {
     const asyncPub = await em.load(Publisher, "1");
     resetQueryCount();
     const pub = await em.populate(asyncPub, { authors: "books" });
-    expect(numberOfQueries).toEqual(isPreloadingEnabled ? 1 : 2);
+    expect(numberOfQueries).toEqual(2);
     expect(pub.authors.get.length).toEqual(2);
     expect(pub.authors.get[0].books.get.length).toEqual(2);
     expect(pub.authors.get[1].books.get.length).toEqual(2);
@@ -151,7 +152,7 @@ describe("em.populate", () => {
     const asyncPub = await em.load(Publisher, "1");
     resetQueryCount();
     const pub = await em.populate(asyncPub, { authors: ["books", "publisher"] });
-    expect(numberOfQueries).toEqual(isPreloadingEnabled ? 1 : 2);
+    expect(numberOfQueries).toEqual(2);
     expect(pub.authors.get.length).toEqual(2);
     expect(pub.authors.get[0].books.get.length).toEqual(2);
     expect(pub.authors.get[0].publisher.get!.id).toEqual("p:1");
@@ -198,6 +199,31 @@ describe("em.populate", () => {
     expect(numberOfQueries).toEqual(1);
   });
 
+  it("does not over-fetch when concurrent populate calls use overlapping hints", async () => {
+    // Given two authors who each have a book, review, and review comment
+    await insertAuthor({ first_name: "a1" });
+    await insertBook({ author_id: 1, title: "b1" });
+    await insertBookReview({ book_id: 1, rating: 1 });
+    await insertComment({ text: "c1", parent_book_review_id: 1 });
+    await insertAuthor({ first_name: "a2" });
+    await insertBook({ author_id: 2, title: "b2" });
+    await insertBookReview({ book_id: 2, rating: 1 });
+    await insertComment({ text: "c2", parent_book_review_id: 2 });
+    const em = newEntityManager();
+    const [a1, a2] = await em.find(Author, {});
+    resetQueryCount();
+    // When one caller populates through review comments and a concurrent caller stops at reviews
+    const [l1, l2] = await Promise.all([
+      em.populate(a1, { books: { reviews: "comment" } }),
+      em.populate(a2, { books: { reviews: {} } }),
+    ]);
+    // Then the shared hops batch together (3 queries total) and only a1 loads its review comment
+    expect(numberOfQueries).toEqual(3);
+    expect(l1.books.get[0].reviews.get[0].comment.isLoaded).toBe(true);
+    expect(l1.books.get[0].reviews.get[0].comment.get?.text).toBe("c1");
+    expect(l2.books.get[0].reviews.get[0].comment.isLoaded).toBe(false);
+  });
+
   it("can populate from a find call", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertAuthor({ first_name: "a2" });
@@ -208,7 +234,7 @@ describe("em.populate", () => {
     const books = await em.find(Book, {}, { populate: "author" });
     expect(books[0].author.get.firstName).toEqual("a1");
     expect(books[1].author.get.firstName).toEqual("a2");
-    expect(numberOfQueries).toEqual(isPreloadingEnabled ? 1 : 2);
+    expect(numberOfQueries).toEqual(2);
   });
 
   it("does not break when populating through null relations  ", async () => {

@@ -9,7 +9,6 @@ import { toDbId } from "src/keys.ts";
 import type { New } from "src/loading/loadHints.ts";
 import { isAllSqlPaths } from "src/loading/loadLens.ts";
 import { FactoryInitialValue } from "src/newTestInstance.ts";
-import { partitionHint } from "src/preloading/partitionHint.ts";
 import { buildWhereClause } from "src/queries/renderConditions.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { AsyncReactiveFieldImpl } from "src/relations/AsyncReactiveField.ts";
@@ -25,7 +24,7 @@ import { ReactiveFieldImpl } from "src/relations/ReactiveField.ts";
 import { type OptsOf } from "src/typeMap.ts";
 import { fail } from "src/utils.ts";
 
-export const testing = { isAllSqlPaths, getDefaultDependencies, partitionHint };
+export const testing = { isAllSqlPaths, getDefaultDependencies };
 export const internals = { buildWhereClause };
 export { newPgConnectionConfig } from "joist-utils";
 export { AliasAssigner } from "src/queries/sql/AliasAssigner.ts";
@@ -129,7 +128,6 @@ export {
   type ExprInput,
 } from "src/queries/sql/expressions/expression.ts";
 export { skipCondition } from "src/queries/skipCondition.ts";
-export type { EntityOrId, HintNode } from "src/loading/HintTree.ts";
 export { InstanceData } from "src/InstanceData.ts";
 export { type JoinColumnValue, type JoinRow, JoinRowOperation, type ManyToManyLike } from "src/flush/JoinRows.ts";
 export type * from "src/flush/PendingChanges.ts";
@@ -245,8 +243,6 @@ export {
 } from "src/newTestInstance.ts";
 export { deepNormalizeHint, normalizeHint } from "src/normalizeHints.ts";
 export { ImmutableEntitiesPlugin } from "src/plugins/ImmutableEntitiesPlugin.ts";
-export type { JoinResult, PreloadHydrator, PreloadPlugin } from "src/plugins/PreloadPlugin.ts";
-export { JsonAggregatePreloader } from "src/preloading/JsonAggregatePreloader.ts";
 // `em.query`'s query surface; the parse pipeline (SubqueryHandle, parseRootQuery, Plan) stays internal
 export {
   type CheckScope,

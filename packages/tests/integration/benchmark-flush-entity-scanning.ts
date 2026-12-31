@@ -175,7 +175,6 @@ async function runFlush(context: ScenarioContext, skipValidation: boolean): Prom
 /** Wraps the real driver but disables transaction, id assignment, and DB writes. */
 function noopDriver(driver: EntityManager["driver"]): EntityManager["driver"] {
   return {
-    defaultPlugins: driver.defaultPlugins,
     assignNewIds: async function assignNewIds(): Promise<void> {},
     executeFind: async function executeFind(): Promise<unknown[]> {
       return [];

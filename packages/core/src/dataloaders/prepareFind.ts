@@ -174,8 +174,8 @@ export function prepareFindForBatch(
 /**
  * Clones `query` and fills its column conditions from `bindings`.
  *
- * Loaders call this once per batch before mutating the query for preloading, `_find` args, or
- * count/id selects. That keeps the cached `PreparedFind.query` untouched across batches.
+ * Loaders call this once per batch before mutating the query for `_find` args or count/id selects.
+ * That keeps the cached `PreparedFind.query` untouched across batches.
  */
 export function cloneQueryWithBindings(query: ParsedFindQuery, bindings: readonly any[]): ParsedFindQuery {
   const clone = cloneQuery(query);

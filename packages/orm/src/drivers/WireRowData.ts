@@ -192,8 +192,8 @@ export class WireRowData implements RowData {
    *
    * The copy re-copies every retained byte, so it only pays off when it buys back a meaningful
    * fraction of the payload: we compact when the dropped rows hold more than 20% of the payload
-   * bytes, and otherwise just trim, accepting the (bounded) leftover bytes. Called once after
-   * hydration + sidecar reads (`_tags`, preload aggregates) are complete; retained entities keep
+   * bytes, and otherwise just trim, accepting the (bounded) leftover bytes. `hydrateAndFinalize`
+   * calls this once after hydrating rows and reading sidecars (`_tags`). Retained entities keep
    * their original `rowIndex`, and un-compacted unretained rows simply remain readable-but-unused.
    */
   finalize(): void {

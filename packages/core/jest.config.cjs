@@ -12,7 +12,7 @@ module.exports = {
       "jest-junit",
       {
         outputDirectory: "../../artifacts",
-        outputName: `junit-orm-${process.env.PLUGINS ?? "stock"}.xml`,
+        outputName: "junit-orm.xml",
         usePathForSuiteName: "true",
       },
     ],

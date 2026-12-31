@@ -13,9 +13,6 @@ import {
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import { getMetadata } from "src/EntityMetadata.ts";
-import { buildHintTree } from "src/loading/HintTree.ts";
-import type { LoadHint } from "src/loading/loadHints.ts";
-import { hintKey } from "src/normalizeHints.ts";
 import type {
   FindFilter,
   FindJoinOptions,
@@ -32,14 +29,13 @@ export function findPaginatedDataLoader<T extends Entity>(
   where: FindFilter<T>,
   parseOpts: FindParseOptions<T>,
   findOpts: FindJoinOptions & FindPaginationOptions,
-  hint: LoadHint<T> | undefined,
 ): Promise<T[]> {
   const meta = getMetadata(type);
   const entry = prepareFindFromFilter(em, meta, findOperation, where, parseOpts, findOpts);
   if (!entry) return Promise.resolve([]);
 
   const { findSettings } = entry.prepared;
-  const batchKey = [entry.prepared.batchKey, hintKey(hint), findSettings.limit, findSettings.offset].join("-");
+  const batchKey = [entry.prepared.batchKey, findSettings.limit, findSettings.offset].join("-");
 
   return em
     .getLoader<FindBatchEntry, T[]>(
@@ -53,17 +49,10 @@ export function findPaginatedDataLoader<T extends Entity>(
 
         if (entries.length === 1) {
           // Skip batching & just execute the query as-is
-          const { preloader } = api;
-          const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
           const rowData = await api.executePreparedFindRowData(meta, findOperation, query, findSettings, false);
-          const entities = api.hydrateAndFinalize(type, rowData, {
-            sidecars: (entities) => preloadHydrator?.(rowData, entities),
-          });
+          const entities = api.hydrateAndFinalize(type, rowData);
           return [filterDeletedEntities(em, entities)];
         }
-
-        const { preloader } = api;
-        const preloadHydrator = preloader && hint && preloader.addPreloading(meta, buildHintTree(hint), query);
 
         // Now craft the actual batched query
         const args = collectAndReplaceArgs(query, entries);
@@ -96,7 +85,6 @@ export function findPaginatedDataLoader<T extends Entity>(
         const results = entries.map(() => [] as T[]);
         api.hydrateAndFinalize(type, rowData, {
           sidecars: (entities) => {
-            preloadHydrator?.(rowData, entities);
             // Read tags before compaction drops rows already present in the identity map.
             for (let i = 0; i < entities.length; i++) {
               const entity = entities[i];

@@ -34,7 +34,7 @@ import {
   update,
 } from "src/entities/inserts";
 import { jan1, jan2 } from "src/testDates";
-import { isPreloadingEnabled, knex, newEntityManager, numberOfQueries, queries, resetQueryCount } from "src/testEm";
+import { knex, newEntityManager, numberOfQueries, queries, resetQueryCount } from "src/testEm";
 import { twoOf } from "src/utils";
 
 import {
@@ -547,7 +547,7 @@ describe("EntityManager", () => {
     expect(b1.author.get.firstName).toEqual("a2");
   });
 
-  it("refresh an entity with a loaded m2m collection", async () => {
+  it("refreshes an entity with a loaded m2m collection", async () => {
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
     await insertTag({ name: "t1" });
@@ -568,8 +568,7 @@ describe("EntityManager", () => {
     await em.refresh(b1);
     // Then we have the new data
     expect(b1).toMatchEntity({ tags: [{ name: "t1" }, { name: "t3" }] });
-    // 1 because preloading fetch Book.author + Book.prequel + Book.tags all at once
-    expect(queries.length).toBe(isPreloadingEnabled ? 2 : 4);
+    expect(queries.length).toBe(4);
   });
 
   it("refresh an entity with a loaded PersistedAsyncReference", async () => {

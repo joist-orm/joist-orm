@@ -30,7 +30,7 @@ export function visitConditions(query: ParsedFindQuery, visitor: Visitor): void 
   while (todo.length > 0) {
     const query = todo.pop()!;
     if (query.condition) visitFilter(query.condition, visitor);
-    // Recurse into lateral subqueries (used by batching/preloading, not EXISTS rewrite)
+    // Recurse into lateral subqueries (used by batched finds, not EXISTS rewrite)
     for (const table of query.tables) {
       if (table.join === "lateral") {
         todo.push(table.query);

@@ -62,9 +62,6 @@ export class Column {
   mapFromDb(value: unknown): unknown {
     return this.codec.mapFromDb(value);
   }
-  mapFromJsonAgg(value: any): any {
-    return this.codec.mapFromJsonAgg(value);
-  }
 }
 
 export type ColumnDescriptors = Record<string, Column>;

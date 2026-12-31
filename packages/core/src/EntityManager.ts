@@ -119,7 +119,6 @@ import type { EntityMetrics } from "src/metrics/EntityMetrics.ts";
 import { newEntity } from "src/newEntity.ts";
 import { resetFactoryCreated } from "src/newTestInstance.ts";
 import { PluginManager } from "src/PluginManager.ts";
-import { type PreloadPlugin } from "src/plugins/PreloadPlugin.ts";
 import { isSelectAllFilter } from "src/queries/find/scopes.ts";
 import { AliasAssigner } from "src/queries/sql/AliasAssigner.ts";
 import {
@@ -284,10 +283,9 @@ export interface TimestampFields {
   deletedAt: string | undefined;
 }
 
-export type EntityManagerOpts<TX = unknown> = (
+export type EntityManagerOpts<TX = unknown> =
   | { driver: Driver<TX>; em?: undefined }
-  | { driver?: undefined; em: EntityManager<any, any, any> }
-) & { preloadPlugin?: PreloadPlugin };
+  | { driver?: undefined; em: EntityManager<any, any, any> };
 
 export interface FlushOptions {
   /** Skip all validations, including reactive validations, when flushing */
@@ -426,7 +424,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   // Hooks persist across flushes, so a forced hook keeps requiring a transaction on each flush.
   #forceTransaction = false;
   #readSet = new Set<EntityW>();
-  readonly #preloader: PreloadPlugin | undefined;
   #fieldLogger: FieldLogger = noopFieldLogger;
   #metrics: EntityMetrics | undefined;
   #cacheManager = new CacheManager();
@@ -445,7 +442,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     ) as EntityManagerOpts<TX>;
     this.ctx = ctx;
     this.driver = opts.driver ?? opts.em!.driver;
-    this.#preloader = opts.preloadPlugin ?? (opts.em ? opts.em.#preloader : this.driver.defaultPlugins.preloadPlugin);
 
     const pluginManager = new PluginManager(this, () => {
       this.#hasVisibilityHook = true;
@@ -557,8 +553,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const { parseOpts, findOpts } = splitFindOptions(normalized.options);
     const result = await (
       hasPaginationSettings(findOpts)
-        ? findPaginatedDataLoader(this, type, normalized.where, parseOpts, findOpts, populate)
-        : findDataLoader(this, type, normalized.where, parseOpts, findOpts, populate)
+        ? findPaginatedDataLoader(this, type, normalized.where, parseOpts, findOpts)
+        : findDataLoader(this, type, normalized.where, parseOpts, findOpts)
     ).catch(function find(err) {
       throw appendStack(err, new Error());
     });
@@ -1453,11 +1449,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     let entity = this.#identityMap.getByDbId(meta, dbId) as T | undefined;
     if (!entity) {
       const loader = loadBatchLoader(this, meta);
-      await (hint && this.__api.preloader ? loader.load({ dbIds: [dbId], hint }) : loader.load(dbId)).catch(
-        function load(err) {
-          throw appendStack(err, new Error());
-        },
-      );
+      await loader.load(dbId).catch(function load(err) {
+        throw appendStack(err, new Error());
+      });
       entity = this.#identityMap.getByDbId(meta, dbId) as T | undefined;
     }
     if (!entity) {
@@ -1519,7 +1513,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     if (idsToLoad) {
-      await this.#loadMissing(meta, loaded, entities, idsToLoad, positionsToLoad!, hint);
+      await this.#loadMissing(meta, loaded, entities, idsToLoad, positionsToLoad!);
     }
     const loadedEntities = entities as T[];
     if (hint) {
@@ -1573,14 +1567,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     entities: (T | undefined)[],
     idsToLoad: DbId[],
     positionsToLoad: number[],
-    hint?: LoadHint<T>,
   ): Promise<void> {
     const loader = loadBatchLoader(this, meta);
-    await (hint && this.__api.preloader ? loader.load({ dbIds: idsToLoad, hint }) : loader.loadAll(idsToLoad)).catch(
-      function loadAll(err) {
-        throw appendStack(err, new Error());
-      },
-    );
+    await loader.loadAll(idsToLoad).catch(function loadAll(err) {
+      throw appendStack(err, new Error());
+    });
     let idsNotFound: string[] | undefined;
     for (let j = 0; j < positionsToLoad.length; j++) {
       const entity = loaded.get(idsToLoad[j]) as T | undefined;
@@ -1645,11 +1636,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     if (idsToLoad) {
       const loader = loadBatchLoader(this, meta);
-      await (hint && this.__api.preloader ? loader.load({ dbIds: idsToLoad, hint }) : loader.loadAll(idsToLoad)).catch(
-        function loadAllIfExists(err) {
-          throw appendStack(err, new Error());
-        },
-      );
+      await loader.loadAll(idsToLoad).catch(function loadAllIfExists(err) {
+        throw appendStack(err, new Error());
+      });
       // Fill in whichever missed ids actually exist, then compact out the not-founds
       for (let j = 0; j < positionsToLoad!.length; j++) {
         maybeEntities[positionsToLoad![j]] = loaded.get(idsToLoad[j]) as T | undefined;
@@ -1838,29 +1827,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     const meta = getMetadata(list[0]);
 
-    const preloader = this.__api.preloader;
-    if (preloader) {
-      // If we can preload, prevent promise deadlocking by one large-batch preload populate (which can't have
-      // intra dependencies), then a 2nd small-batch non-preload populate.
-      const [preload, non] = preloader.partitionHint(meta, hintOpt);
-      if (preload) {
-        const loader = populateBatchLoader(this, meta, preload, "preload", opts);
-        await loader.load({ entities: list, hint: preload }).catch(function populate(err: any) {
-          throw appendStack(err, new Error());
-        });
-      }
-      if (non) {
-        const loader = populateBatchLoader(this, meta, non, "intermixed", opts);
-        await loader.load({ entities: list, hint: non }).catch(function populate(err: any) {
-          throw appendStack(err, new Error());
-        });
-      }
-    } else {
-      const loader = populateBatchLoader(this, meta, hintOpt, "intermixed", opts);
-      await loader.load({ entities: list, hint: hintOpt }).catch(function populate(err: any) {
-        throw appendStack(err, new Error());
-      });
-    }
+    const loader = populateBatchLoader(this, meta, hintOpt, opts);
+    await loader.load({ entities: list, hint: hintOpt }).catch(function populate(err: any) {
+      throw appendStack(err, new Error());
+    });
   }
 
   // For debugging EntityManager.populate.test.ts's "can be huge"
@@ -2547,7 +2517,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         todo = [];
 
         // `em.populate` can load an m2o target without instantiating the m2o reference object.
-        // Call `getRelationEntries` *before* refreshing each entity's row from the database so it
+        // Call `getRelations` *before* refreshing each entity's row from the database so it
         // forcefully instantiates uncreated m2os and checks `isLoaded` against the pre-refresh FKs.
         // Otherwise, if `em.populate(b1, "author")` loaded `a1` without creating `b1.author` and
         // another process updated `author_id` to an unloaded `a2`, refreshing `b1`'s row first would
@@ -2556,19 +2526,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           .filter((e) => getDbId(e) !== undefined && !e.isDeletedEntity)
           .map((entity) => ({
             entity,
-            relations: getRelationEntries(entity).filter((entry) => deepLoad || entry[1].isLoaded),
+            relations: getRelations(entity).filter((r) => deepLoad || r.isLoaded),
           }));
-        const hasPreloader = this.__api.preloader !== undefined;
         await Promise.all(
           entitiesToRefresh.map((entry) => {
-            const { entity, relations } = entry;
+            const { entity } = entry;
             const dbId = getDbId(entity)!;
             const loader = loadBatchLoader(this, getMetadata(entity), true);
-            // Pass loaded/all relation names as a hint only when the preloader can inject JOINs
-            const load = hasPreloader
-              ? loader.load({ dbIds: [dbId], hint: relations.map((rel) => rel[0]) })
-              : loader.load(dbId);
-            return load.catch(function refresh(err) {
+            return loader.load(dbId).catch(function refresh(err) {
               throw appendStack(err, new Error());
             });
           }),
@@ -2577,9 +2542,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // Then refresh any loaded relations (the loadBatchLoader only hydrates the entity
         // data, it doesn't get each relation into a loaded state.)
         const [custom, builtin] = partition(
-          entitiesToRefresh
-            .filter((entry) => !isDeleted(entry.entity))
-            .flatMap((entry) => entry.relations.map((rel) => rel[1])),
+          entitiesToRefresh.filter((entry) => !isDeleted(entry.entity)).flatMap((entry) => entry.relations),
           isCustomRelation,
         );
         // Call `.load` on builtin relations first, because if we hit an already-loaded custom relation
@@ -3679,13 +3642,6 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return (meta.baseType ? entities.filter((entity) => entity instanceof type) : entities) as unknown as T[];
     }
 
-    get preloader() {
-      // JSON-aggregate hydration cannot supply per-target afterFind metadata. Relation-access
-      // plugins that need those rows must use the ordinary batch loaders instead.
-      const needsTargetRows = this.#em.#hasVisibilityHook && this.pluginManager.hasHook("afterFind");
-      return needsTargetRows ? undefined : this.#em.#preloader;
-    }
-
     markMaybePending(entity: EntityW): void {
       this.#em.#maybePendingFlushEntities.add(entity);
     }
@@ -3883,9 +3839,9 @@ export interface EntityManagerInternalApi {
   /**
    * Hydrates a query's `RowData`, runs any sidecar reads, and always calls `finalize`.
    *
-   * Loaders read non-entity columns (preload aggregates, `_tags`, found-id checks) inside
-   * `sidecars` so those reads run before `finalize` drops unretained rows. It still calls
-   * `finalize` to release unretained buffers if hydration or `sidecars` throws.
+   * Loaders read extra columns (such as `_tags`) and check returned `id`s inside `sidecars` before `finalize` drops
+   * unretained rows. If `hydrateFromRowData` or `sidecars` throws, `hydrateAndFinalize` still calls `finalize` to
+   * release unretained buffers.
    */
   hydrateAndFinalize<T extends Entity>(
     type: MaybeAbstractEntityConstructor<T>,
@@ -3971,7 +3927,6 @@ export interface EntityManagerInternalApi {
   hooks: Hooks;
   rm: ReactionsManager;
   indexManager: IndexManager;
-  preloader: PreloadPlugin | undefined;
   isValidating: boolean;
   checkWritesAllowed: () => void;
   isMerging: (entity: Entity) => boolean;

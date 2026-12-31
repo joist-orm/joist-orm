@@ -9,14 +9,13 @@
     "directory": "packages/tests/integration"
   },
   "scripts": {
-    "benchmark-field-access": "DATABASE_URL=postgres://joist:local@localhost/joist_stock PLUGINS= ../../../run.sh node --expose-gc --import tsx -r tsconfig-paths/register benchmark-field-access.ts",
+    "benchmark-field-access": "DATABASE_URL=postgres://joist:local@localhost/joist_stock ../../../run.sh node --expose-gc --import tsx -r tsconfig-paths/register benchmark-field-access.ts",
     "migrate": "DECAMELIZE=false ../../../run.sh env-cmd tsx ../../migration-utils",
-    "test": "concurrently --kill-others-on-fail --names stock,classic,postgrejs,postgres,preloading \"yarn test-stock\" \"yarn test-classic\" \"yarn test-postgrejs\" \"yarn test-postgres\" \"yarn test-preloading\"",
-    "test-stock": "TEST_VARIANT=stock DATABASE_URL=postgres://joist:local@localhost/joist_stock JOIST_DRIVER=pg PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
-    "test-classic": "TEST_VARIANT=classic DATABASE_URL=postgres://joist:local@localhost/joist_classic JOIST_DRIVER=pg JOIST_ROW_DATA=0 PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
-    "test-postgrejs": "TEST_VARIANT=postgrejs DATABASE_URL=postgres://joist:local@localhost/joist_postgrejs JOIST_DRIVER=postgrejs PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
-    "test-postgres": "TEST_VARIANT=postgres DATABASE_URL=postgres://joist:local@localhost/joist_postgres JOIST_DRIVER=postgres PLUGINS= ../../../run.sh jest --runInBand --logHeapUsage",
-    "test-preloading": "TEST_VARIANT=preloading DATABASE_URL=postgres://joist:local@localhost/joist_preloading JOIST_DRIVER=pg PLUGINS=join-preloading ../../../run.sh jest --runInBand --logHeapUsage",
+    "test": "concurrently --kill-others-on-fail --names stock,classic,postgrejs,postgres \"yarn test-stock\" \"yarn test-classic\" \"yarn test-postgrejs\" \"yarn test-postgres\"",
+    "test-stock": "TEST_VARIANT=stock DATABASE_URL=postgres://joist:local@localhost/joist_stock JOIST_DRIVER=pg ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-classic": "TEST_VARIANT=classic DATABASE_URL=postgres://joist:local@localhost/joist_classic JOIST_DRIVER=pg JOIST_ROW_DATA=0 ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-postgrejs": "TEST_VARIANT=postgrejs DATABASE_URL=postgres://joist:local@localhost/joist_postgrejs JOIST_DRIVER=postgrejs ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-postgres": "TEST_VARIANT=postgres DATABASE_URL=postgres://joist:local@localhost/joist_postgres JOIST_DRIVER=postgres ../../../run.sh jest --runInBand --logHeapUsage",
     "codegen": "../../../run.sh env-cmd tsx ../../codegen && graphql-codegen --config graphql-codegen.mjs",
     "docker:up": "docker compose up -d db",
     "docker:reset": "docker compose exec db ./reset.sh"

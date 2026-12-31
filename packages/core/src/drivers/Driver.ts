@@ -1,6 +1,5 @@
 import { type EntityManager } from "src/EntityManager.ts";
 import type { JoinRowTodo, Todo } from "src/flush/Todo.ts";
-import { type PreloadPlugin } from "src/plugins/PreloadPlugin.ts";
 import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { type RowData } from "src/RowData.ts";
 
@@ -75,9 +74,6 @@ export interface Driver<TX = unknown> {
     joinRows: Record<string, JoinRowTodo>,
     commit?: boolean,
   ): Promise<void>;
-
-  /** Allows the driver to opt `EntityManager`s into plugins it has enabled/supported by default. */
-  defaultPlugins: { preloadPlugin?: PreloadPlugin };
 }
 
 /** Raw rows and the database command's affected-row count for mutations or selected-row count for reads. */

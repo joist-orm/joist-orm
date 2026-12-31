@@ -9,7 +9,6 @@ import {
   type JoinRowTodo,
   type ParsedFindQuery,
   PojoRowData,
-  type PreloadPlugin,
   type RowData,
   type RuntimeConfig,
   SequenceIdAssigner,
@@ -33,8 +32,6 @@ import { WireRowData } from "./WireRowData.ts";
 
 export interface PostgresDriverOpts {
   idAssigner?: IdAssigner;
-  /** Sets a default `PreloadPlugin` for any `EntityManager` that uses this driver. */
-  preloadPlugin?: PreloadPlugin;
   /** Observes SQL before submission; node-pg does not expose a query event. */
   onQuery?: (sql: string) => void;
   /**
@@ -63,7 +60,6 @@ export interface PostgresDriverOpts {
 export class PostgresDriver implements Driver<pg.PoolClient> {
   #databaseBinaryParsers: Promise<void> | undefined;
   readonly #idAssigner: IdAssigner;
-  readonly #preloadPlugin: PreloadPlugin | undefined;
   /** Undefined if the `preparedStatements` option is off. */
   readonly #statementNames: StatementNames | undefined;
   private readonly onQuery: PostgresDriverOpts["onQuery"];
@@ -77,7 +73,6 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
   ) {
     failIfQueryTimeout(pool);
     this.onQuery = opts?.onQuery;
-    this.#preloadPlugin = opts?.preloadPlugin;
     this.#statementNames = opts?.preparedStatements === false ? undefined : new StatementNames();
 
     // Sequences assign IDs before bulk insertion, including mutually dependent new entities.
@@ -220,10 +215,6 @@ export class PostgresDriver implements Driver<pg.PoolClient> {
     const results: DriverQueryResult[] = [];
     for (const result of sent) results.push(await result);
     return results;
-  }
-
-  get defaultPlugins() {
-    return { preloadPlugin: this.#preloadPlugin };
   }
 
   /** Decodes immutable pg-protocol rows, falling back only for known unsupported clients. */

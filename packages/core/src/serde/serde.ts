@@ -38,13 +38,6 @@ export interface ScalarCodec {
   mapToDbValue?(value: unknown): unknown;
   /** Converts a driver value to its domain value, including the codec's null/default handling. */
   mapFromDb(value: unknown): unknown;
-  /**
-   * Converts a json_agg cell to a driver-row value, not a domain value.
-   *
-   * Lazy field hydration subsequently calls mapFromDb. I.e. Date codecs reconstruct a Date
-   * from the JSON string, while Temporal codecs retain the driver's string representation.
-   */
-  mapFromJsonAgg(value: any): any;
   /** Reconstructs a driver value from a domain value, not a SQL binding. */
   mapToRow(value: any): any;
 }
@@ -146,16 +139,6 @@ export class CustomSerdeAdapter implements ScalarCodec {
         : this.mapper.fromDb(dbValue)
       : undefined;
   }
-
-  mapFromJsonAgg(value: any): any {
-    // Assume the database JSON value matches the ResultSet value
-    return value;
-    // return value === null
-    //   ? value
-    //   : this.isArray
-    //     ? value.map((value: any) => this.mapper.fromDb(value))
-    //     : this.mapper.fromDb(value);
-  }
 }
 
 /**
@@ -208,10 +191,6 @@ export class PrimitiveSerde implements ScalarCodec {
   mapFromDb(value: unknown): unknown {
     return maybeNullToUndefined(value);
   }
-
-  mapFromJsonAgg(value: any): any {
-    return value;
-  }
 }
 
 export class DateSerde extends PrimitiveSerde implements TimestampCodec<Date> {
@@ -225,11 +204,6 @@ export class DateSerde extends PrimitiveSerde implements TimestampCodec<Date> {
   /** Accept the caller's date as-is. */
   mapFromNow(now: Date): Date {
     return now;
-  }
-
-  mapFromJsonAgg(value: any): any {
-    if (value === null) return value;
-    return new Date(value);
   }
 
   /**
@@ -324,10 +298,6 @@ export class BigIntSerde implements ScalarCodec {
     }
     return dbValue ? BigInt(dbValue) : dbValue;
   }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : this.isArray ? this.mapFromDb(value) : BigInt(value);
-  }
 }
 
 /**
@@ -375,10 +345,6 @@ export class DecimalToNumberSerde implements ScalarCodec {
       return dbValue.map((element: string | number | null) => (element === null ? null : Number(element)));
     }
     return dbValue !== undefined ? Number(dbValue) : dbValue;
-  }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : this.isArray ? this.mapFromDb(value) : Number(value);
   }
 }
 
@@ -446,13 +412,6 @@ export class KeySerde implements ScalarCodec {
   mapFromDb(value: unknown): DbId | undefined {
     return value === null ? undefined : (value as DbId | undefined);
   }
-
-  mapFromJsonAgg(value: any): any {
-    if (value === null || value === undefined) return value;
-    // Postgres `json_agg` emits `bigint` keys as JSON numbers, not strings. We convert non-`int`
-    // keys to strings to match canonical `DbId`s (`uuid` and `text` are already strings).
-    return this.meta.idDbType === "int" ? value : String(value);
-  }
 }
 
 export class EnumFieldSerde implements ScalarCodec {
@@ -486,10 +445,6 @@ export class EnumFieldSerde implements ScalarCodec {
   /** Converts a stored enum id to its enum code. */
   mapFromDb(value: unknown): unknown {
     return this.enumObject.findById(value)?.code;
-  }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : value;
   }
 }
 
@@ -531,10 +486,6 @@ export class EnumArrayFieldSerde implements ScalarCodec {
   /** Converts stored enum ids to codes, defaulting an unset entity field to an empty array. */
   mapFromDb(value: unknown): unknown[] {
     return (value as readonly unknown[] | null | undefined)?.map((id) => this.enumObject.findById(id).code) || [];
-  }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : value;
   }
 }
 
@@ -578,10 +529,6 @@ export class SuperstructSerde implements ScalarCodec {
     if (dbValue) this.assert(dbValue, this.superstruct);
     return dbValue;
   }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : value;
-  }
 }
 
 export class JsonSerde implements ScalarCodec {
@@ -618,10 +565,6 @@ export class JsonSerde implements ScalarCodec {
   mapFromDb(value: unknown): unknown {
     return maybeNullToUndefined(value);
   }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : value;
-  }
 }
 
 /**
@@ -654,11 +597,6 @@ export class VectorSerde implements ScalarCodec {
   /** Parses the text literal, and passes through arrays already decoded by the binary row path. */
   mapFromDb(value: unknown): unknown {
     return typeof value === "string" ? JSON.parse(value) : maybeNullToUndefined(value);
-  }
-
-  /** `to_json(vector)` falls back to the text literal, i.e. the same value as a driver row. */
-  mapFromJsonAgg(value: any): any {
-    return value;
   }
 }
 
@@ -696,10 +634,6 @@ export class ZodSerde implements ScalarCodec {
   mapFromDb(value: unknown): unknown {
     const dbValue = maybeNullToUndefined(value);
     return dbValue ? this.zodSchema.parse(dbValue) : dbValue;
-  }
-
-  mapFromJsonAgg(value: any): any {
-    return value === null ? value : value;
   }
 }
 

@@ -57,6 +57,11 @@ export type CompiledM2oStep = {
   /** False when the field sets `assertUnchanged`, so callers read through `getField` for read-drift checks. */
   readonly canPeek: boolean;
   readonly nested: CompiledHintPlan | undefined;
+  /**
+   * SQL-join plan that loads nested SQL relations in parallel with this step, or `undefined` when ineligible
+   * (see `compileM2oSqlJoinPlan`).
+   */
+  sqlJoinPlan: SqlJoinPlan | undefined;
 };
 
 /**
@@ -130,7 +135,27 @@ export type CompiledHintStep =
   | CompiledM2mStep
   | CompiledOtherStep;
 
-/** SQL-join query for an `o2m` or `o2o` relation in a `SqlJoinPlan`. */
+/**
+ * First-hop query at index `0` of a `SqlJoinPlan` for an `m2o` step (e.g. `author` in
+ * `em.populate(books, { author: { books: "reviews" } })`).
+ *
+ * Because each already-loaded `Book` holds `author_id` in memory, nested queries (`queries[1..N]`) run in
+ * parallel with `authors` using those `author_id` values directly as `$1`, without joining back to `books`.
+ */
+export type SqlJoinM2oRootQuery = {
+  readonly kind: "m2o";
+  readonly parentQueryIndex: undefined;
+  readonly step: CompiledM2oStep;
+  /** True when a later `o2m`, `o2o`, or `m2m` query in `SqlJoinPlan.queries` uses this query as its parent. */
+  hasChildren: boolean;
+};
+
+/**
+ * SQL-join query for an `o2m` or `o2o` relation in a `SqlJoinPlan`.
+ *
+ * When `parentQueryIndex === 0` under a root `m2o` step (`queries[0].kind === "m2o"`), the query filters
+ * the child table directly without an intermediate `INNER JOIN`.
+ */
 export type SqlJoinReverseFkQuery = {
   readonly kind: "o2m" | "o2o";
   /**
@@ -151,7 +176,12 @@ export type SqlJoinReverseFkQuery = {
   hasChildren: boolean;
 };
 
-/** SQL-join query for a nested `m2m` relation whose join table joins back to the root IDs. */
+/**
+ * SQL-join query for a nested `m2m` relation whose join table filters or joins back to the root IDs.
+ *
+ * When `parentQueryIndex === 0` under a root `m2o` step (`queries[0].kind === "m2o"`), the query filters
+ * the join table directly without an intermediate `INNER JOIN`.
+ */
 export type SqlJoinM2mQuery = {
   readonly kind: "m2m";
   /** Index of the parent query in `SqlJoinPlan.queries`. */
@@ -191,16 +221,18 @@ export type SqlJoinEntityQuery = {
 };
 
 /** One query node in a `SqlJoinPlan` tree. */
-export type SqlJoinQuery = SqlJoinReverseFkQuery | SqlJoinM2mQuery | SqlJoinEntityQuery;
+export type SqlJoinQuery = SqlJoinM2oRootQuery | SqlJoinReverseFkQuery | SqlJoinM2mQuery | SqlJoinEntityQuery;
 
 /**
- * Precompiled SQL-join plan for an `o2m` or `o2o` step.
+ * Precompiled SQL-join plan for an `m2o`, `o2m`, or `o2o` step.
  *
- * `queueSqlJoinLoad` fires all `queries` (`0..N`) simultaneously in parallel using the root IDs:
- * - Index `0` is the first-hop step (`books` in `Author -> books -> reviews`), which runs via the normal
- *   single-hop batchloader so it still batches with standalone loads.
- * - Indices `1..N` are nested `o2m`/`o2o`/`m2m` relation queries (which join back to index `0`) and leaf
- *   `entity` queries (which pre-hydrate `m2o` and `m2m` targets into `IdentityMap` via `WHERE EXISTS`).
+ * `queueSqlJoinLoad` fires nested queries (`1..N`) in parallel alongside index `0`'s single-hop load using the
+ * root IDs:
+ * - Index `0` is the first-hop step (`books` in `Author -> books -> reviews`, or `author` in
+ *   `Book -> author -> books`), which runs via the normal single-hop batchloader so it still batches with
+ *   standalone loads.
+ * - Indices `1..N` are nested `o2m`/`o2o`/`m2m` relation queries (which filter or join back to index `0`) and
+ *   leaf `entity` queries (which pre-hydrate `m2o` and `m2m` targets into `IdentityMap` via `WHERE EXISTS`).
  *
  * `queries` is ordered parent-before-child (`parentQueryIndex < queryIndex`) for result delivery after the
  * queries return, not for SQL execution: `deliverSqlJoinLoad` walks `queries[1..N]` in one forward pass, and
@@ -210,7 +242,10 @@ export type SqlJoinQuery = SqlJoinReverseFkQuery | SqlJoinM2mQuery | SqlJoinEnti
  * from memory and loading any skipped or deeper steps (such as hints nested under an `m2o`/`m2m` target) per hop.
  */
 export type SqlJoinPlan = {
-  /** Postgres column type for the root entity's `id` column (e.g. `"int"` or `"uuid"`). */
+  /**
+   * Postgres column type for `$1` in this plan's queries (e.g. `"int"` or `"uuid"`).
+   * Matches the target's `id` for an `m2o` step, or the owner's `id` for an `o2m`/`o2o` step.
+   */
   readonly rootIdDbType: string;
   readonly queries: readonly SqlJoinQuery[];
 };
@@ -345,14 +380,17 @@ function compileStep(
   // instead of SQL batch loaders, so they fall through to `"other"`.
   if (field !== undefined && meta !== undefined && otherMeta !== undefined) {
     if (field.kind === "m2o" && !field.derived) {
-      return {
+      const step: CompiledM2oStep = {
         kind: "m2o",
         key,
         columnName: field.serde.columns[0].columnName,
         otherMeta,
         canPeek: !field.assertUnchanged,
         nested,
+        sqlJoinPlan: undefined,
       };
+      if (nested !== undefined) step.sqlJoinPlan = compileM2oSqlJoinPlan(step, nested);
+      return step;
     }
     if (field.kind === "o2m") {
       const ownerMeta = getMetadataForField(meta, key);
@@ -418,9 +456,33 @@ function isEmptyHint(hint: unknown): boolean {
   return typeof hint === "object" && hint !== null && !hasAnyKey(hint);
 }
 
-// `collectSqlJoinQueries` caps the intermediate `INNER JOIN` chain at 3 tables (4 hops from the root) so
-// deep hints avoid wide multi-way joins. Deeper steps load naturally when `populateCompiledLayer` walks them.
+// `collectSqlJoinQueries` caps the intermediate `INNER JOIN` chain at 3 tables (4 hops past the plan's root
+// IDs) so deep hints avoid wide multi-way joins. Deeper steps load naturally when `populateCompiledLayer` walks them.
 const MAX_SQL_JOIN_HOPS = 3;
+
+/**
+ * Compiles a parallel SQL-join plan for an `m2o` `firstHopStep` (whose FK target IDs are already in memory on the
+ * entities being populated) and its `nested` subtree.
+ *
+ * I.e. for `em.populate(books, { author: { publisher: {}, books: "reviews" } })`, `queries[0]` is `author`
+ * (loaded via `loadBatchLoader(em, Author).loadAll(authorIds)`), `queries[1]` is `publishers` (`WHERE EXISTS
+ * (SELECT 1 FROM authors _sj0 WHERE _sj0.publisher_id = p.id AND _sj0.id = ANY($1))`), `queries[2]` is `books`
+ * (`WHERE b.author_id = ANY($1)`), and `queries[3]` is `book_reviews` (`JOIN books _sj0 ...`).
+ *
+ * Returns `undefined` when `targetMeta` is an STI subtype or `nested` has zero eligible SQL-join steps.
+ */
+function compileM2oSqlJoinPlan(firstHopStep: CompiledM2oStep, nested: CompiledHintPlan): SqlJoinPlan | undefined {
+  const targetMeta = firstHopStep.otherMeta;
+  // Skip STI subtypes because SQL-join queries omit the STI discriminator filter (see `eligibleReverseFkTargetMeta`).
+  if (targetMeta.stiDiscriminatorValue !== undefined) return undefined;
+  const firstHopQuery: SqlJoinM2oRootQuery = {
+    kind: "m2o",
+    parentQueryIndex: undefined,
+    step: firstHopStep,
+    hasChildren: false,
+  };
+  return buildSqlJoinPlan(targetMeta.idDbType, firstHopQuery, targetMeta, undefined, 0, "", nested);
+}
 
 /**
  * Compiles a parallel SQL-join plan for `firstHopStep` and its `nested` subtree.
@@ -438,7 +500,6 @@ function compileSqlJoinPlan(
 ): SqlJoinPlan | undefined {
   const childMeta = eligibleReverseFkTargetMeta(firstHopStep.field);
   if (childMeta === undefined) return undefined;
-
   const firstHopQuery: SqlJoinReverseFkQuery = {
     kind: firstHopStep.kind,
     parentQueryIndex: undefined,
@@ -447,19 +508,42 @@ function compileSqlJoinPlan(
     batchKey: "",
     hasChildren: false,
   };
-  const queries: SqlJoinQuery[] = [firstHopQuery];
-  const rootChainKey = `${childMeta.tableName}.${firstHopStep.field.otherColumnName}`;
-  firstHopQuery.hasChildren = collectSqlJoinQueries(
-    0,
+  return buildSqlJoinPlan(
+    firstHopStep.ownerMeta.idDbType,
+    firstHopQuery,
     childMeta,
     firstHopStep.field.otherFieldName,
     1,
-    rootChainKey,
+    `${childMeta.tableName}.${firstHopStep.field.otherColumnName}`,
+    nested,
+  );
+}
+
+/**
+ * Builds a `SqlJoinPlan` for `nested` rooted at `firstHopQuery`, or returns `undefined` when `nested` has no
+ * eligible SQL-join steps.
+ */
+function buildSqlJoinPlan(
+  rootIdDbType: string,
+  firstHopQuery: SqlJoinM2oRootQuery | SqlJoinReverseFkQuery,
+  firstHopMeta: EntityMetadata,
+  parentBackRefKey: string | undefined,
+  initialDepth: number,
+  initialChainKey: string,
+  nested: CompiledHintPlan,
+): SqlJoinPlan | undefined {
+  const queries: SqlJoinQuery[] = [firstHopQuery];
+  firstHopQuery.hasChildren = collectSqlJoinQueries(
+    0,
+    firstHopMeta,
+    parentBackRefKey,
+    initialDepth,
+    initialChainKey,
     nested,
     queries,
   );
   if (queries.length === 1) return undefined;
-  return { rootIdDbType: firstHopStep.ownerMeta.idDbType, queries };
+  return { rootIdDbType, queries };
 }
 
 /**
@@ -496,7 +580,7 @@ function eligibleReverseFkTargetMeta(field: OneToManyField | OneToOneField): Ent
 function collectSqlJoinQueries(
   parentQueryIndex: number,
   parentMeta: EntityMetadata,
-  parentBackRefKey: string,
+  parentBackRefKey: string | undefined,
   depth: number,
   parentChainKey: string,
   plan: CompiledHintPlan,
@@ -530,7 +614,8 @@ function collectSqlJoinQueries(
       addedChildForParent = true;
 
       if (step.nested !== undefined && depth < MAX_SQL_JOIN_HOPS) {
-        const childChainKey = `${parentChainKey}>${targetMeta.tableName}.${step.field.otherColumnName}`;
+        const segment = `${targetMeta.tableName}.${step.field.otherColumnName}`;
+        const childChainKey = parentChainKey === "" ? segment : `${parentChainKey}>${segment}`;
         query.hasChildren = collectSqlJoinQueries(
           queryIndex,
           targetMeta,
@@ -554,7 +639,8 @@ function collectSqlJoinQueries(
       ) {
         continue;
       }
-      const batchKey = `exists:${step.otherMeta.type}:${step.columnName}|${parentChainKey}`;
+      const entityChainKey = parentChainKey === "" ? `${parentMeta.tableName}.id` : parentChainKey;
+      const batchKey = `exists:${step.otherMeta.type}:${step.columnName}|${entityChainKey}`;
       queries.push({
         kind: "entity",
         parentQueryIndex,
@@ -575,12 +661,14 @@ function collectSqlJoinQueries(
       // second round trip. STI targets fall back to `JoinRows.loadRows` because `buildExistsTargetQuery` omits
       // the discriminator filter.
       if (otherMeta.stiDiscriminatorValue === undefined) {
+        const segment = `${m2mMeta.joinTableName}.${m2mMeta.columnName}`;
+        const entityChainKey = parentChainKey === "" ? segment : `${parentChainKey}>${segment}`;
         queries.push({
           kind: "entity",
           parentQueryIndex: m2mQueryIndex,
           targetMeta: otherMeta,
           fkColumn: m2mMeta.otherColumnName,
-          batchKey: `exists:${otherMeta.type}:${m2mMeta.otherColumnName}|${parentChainKey}>${m2mMeta.joinTableName}.${m2mMeta.columnName}`,
+          batchKey: `exists:${otherMeta.type}:${m2mMeta.otherColumnName}|${entityChainKey}`,
         });
       }
     }

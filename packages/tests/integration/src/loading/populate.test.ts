@@ -1092,20 +1092,20 @@ describe("em.populate", () => {
   });
 
   it("reuses SQL-join results across overlapping sibling hints regardless of key order", async () => {
-    // Given Ann has a current draft book with a review
+    // Given Ann has a current draft book already in memory (with reviews unloaded) and a review in Postgres
     await insertAuthor({ first_name: "Ann" });
     await insertBook({ title: "Draft", author_id: 1 });
     await update("authors", { id: 1, current_draft_book_id: 1 });
     await insertBookReview({ book_id: 1, rating: 5 });
     const em = newEntityManager();
     const ann = await em.load(Author, "a:1");
+    await em.load(Book, "b:1");
     resetQueryCount();
     // When the caller populates currentDraftBook before books, both requesting reviews
     const loaded = await em.populate(ann, { currentDraftBook: "reviews", books: "reviews" });
     // Then populate queries book_reviews only once via books' SQL join instead of re-querying for currentDraftBook
     expect(queries).toMatchInlineSnapshot(`
      [
-       "SELECT "b".* FROM books AS b WHERE b.id = ANY($1) ORDER BY b.id ASC LIMIT $2",
        "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
        "SELECT "br".* FROM book_reviews AS br JOIN books AS _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
      ]
@@ -1139,5 +1139,90 @@ describe("em.populate", () => {
     `);
     expect(loadedAnn.books.get[0].reviews.get.map((r) => r.rating)).toEqual([4]);
     expect(loadedBob.books.get[0].reviews.get.map((r) => r.rating)).toEqual([5]);
+  });
+
+  it("loads nested relations in parallel from a root m2o step without instantiating wrappers", async () => {
+    // Given Ann has publisher p1 and books b1 and b2, and critic c1 wrote a review for b2
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    await insertCritic({ name: "c1" });
+    await insertBookReview({ book_id: 2, rating: 5, critic_id: 1 });
+    const em = newEntityManager();
+    const b1 = await em.load(Book, "b:1");
+    resetQueryCount();
+    // When the caller populates from b1 through its unloaded author to publisher, books, reviews, and critic
+    const loaded = await em.populate(b1, { author: { publisher: {}, books: { reviews: "critic" } } });
+    // Then populate loads author, books, reviews, publisher, and critic in parallel, instantiating no wrappers on b1
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT "a".* FROM authors AS a WHERE a.id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+       "SELECT "p".*, p_s0.*, p_s1.*, p.id as id, COALESCE(p_s0.shared_column, p_s1.shared_column) as shared_column, CASE WHEN p_s0.id IS NOT NULL THEN 'LargePublisher' WHEN p_s1.id IS NOT NULL THEN 'SmallPublisher' ELSE '_' END as __class FROM publishers AS p LEFT OUTER JOIN large_publishers AS p_s0 ON p.id = p_s0.id LEFT OUTER JOIN small_publishers AS p_s1 ON p.id = p_s1.id WHERE EXISTS (SELECT 1 FROM authors AS _sj0 WHERE _sj0.publisher_id = p.id AND _sj0.id = ANY($1)) ORDER BY p.id ASC LIMIT $2",
+       "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "br".* FROM book_reviews AS br JOIN books AS _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
+       "SELECT "c".* FROM critics AS c WHERE EXISTS (SELECT 1 FROM book_reviews AS _sj0 JOIN books AS _sj1 ON _sj0.book_id = _sj1.id WHERE _sj0.critic_id = c.id AND _sj1.author_id = ANY($1)) ORDER BY c.id ASC LIMIT $2",
+     ]
+    `);
+    expect((b1 as any).__relations).toBeUndefined();
+    expect(loaded.author.get.publisher.get?.name).toEqual("p1");
+    expect(loaded.author.get.books.get.map((b) => b.title)).toEqual(["b1", "b2"]);
+    expect(loaded.author.get.books.get[1].reviews.get[0].critic.get?.name).toEqual("c1");
+  });
+
+  it("pre-hydrates non-leaf m2m targets in parallel from a root m2o step", async () => {
+    // Given a review whose book shares a tag with another book
+    await insertAuthor({ first_name: "Ann" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 1 });
+    await insertBookReview({ book_id: 1, rating: 5 });
+    await insertTag({ name: "t1" });
+    await insertBookToTag({ book_id: 1, tag_id: 1 });
+    await insertBookToTag({ book_id: 2, tag_id: 1 });
+    const em = newEntityManager();
+    const review = await em.load(BookReview, "br:1");
+    resetQueryCount();
+    // When the caller populates from review through its unloaded book and tag to all books on that tag
+    const loaded = await em.populate(review, { book: { tags: "books" } });
+    // Then populate queries books, books_to_tags, and tags with EXISTS in parallel by book_id before loading tag.books
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT "b".* FROM books AS b WHERE b.id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "btt".* FROM books_to_tags AS btt WHERE btt.book_id = ANY($1) ORDER BY btt.id ASC",
+       "SELECT "t".* FROM tags AS t WHERE EXISTS (SELECT 1 FROM books_to_tags AS _sj0 WHERE _sj0.tag_id = t.id AND _sj0.book_id = ANY($1)) ORDER BY t.id ASC LIMIT $2",
+       "SELECT "btt".* FROM books_to_tags AS btt WHERE btt.tag_id = ANY($1) ORDER BY btt.id ASC",
+       "SELECT "b".* FROM books AS b WHERE b.id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+     ]
+    `);
+    expect(loaded.book.get.tags.get[0].name).toEqual("t1");
+    expect(loaded.book.get.tags.get[0].books.get.map((b) => b.title)).toEqual(["b1", "b2"]);
+  });
+
+  it("runs SQL joins for unloaded targets from a root m2o step when another target is already in memory", async () => {
+    // Given Ann is in memory (with books unloaded), Bob is unloaded, and both of their books are in memory
+    await insertAuthor({ first_name: "Ann" });
+    await insertAuthor({ first_name: "Bob" });
+    await insertBook({ title: "b1", author_id: 1 });
+    await insertBook({ title: "b2", author_id: 2 });
+    await insertBookReview({ book_id: 1, rating: 4 });
+    await insertBookReview({ book_id: 2, rating: 5 });
+    const em = newEntityManager();
+    await em.load(Author, "a:1");
+    const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"]);
+    resetQueryCount();
+    // When the caller populates both books through their authors to books and reviews
+    const [loadedB1, loadedB2] = await em.populate([b1, b2], { author: { books: "reviews" } });
+    // Then populate loads Bob, his books, and his reviews in parallel via SQL joins, then loads Ann's books and reviews
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT "a".* FROM authors AS a WHERE a.id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+       "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "br".* FROM book_reviews AS br JOIN books AS _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
+       "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       "SELECT "br".* FROM book_reviews AS br JOIN books AS _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
+     ]
+    `);
+    expect(loadedB1.author.get.books.get[0].reviews.get.map((r) => r.rating)).toEqual([4]);
+    expect(loadedB2.author.get.books.get[0].reviews.get.map((r) => r.rating)).toEqual([5]);
   });
 });

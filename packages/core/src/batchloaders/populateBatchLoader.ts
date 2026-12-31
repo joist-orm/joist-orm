@@ -1,4 +1,4 @@
-import { getForeignKeyDbId, getInstanceData } from "src/BaseEntity.ts";
+import { getDbId, getForeignKeyDbId, getInstanceData } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { type ManyToManyBatchKey, manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
@@ -151,14 +151,33 @@ const m2oPopulator: StepPopulator<CompiledM2oStep> = {
     }
 
     if (dbIds !== undefined) {
-      promises.push(
-        loadBatchLoader(em, step.otherMeta)
-          .loadAll(dbIds)
-          .then(() => {
-            if (relationsToPreload !== undefined) preloadAll(relationsToPreload);
-            if (peekedM2oEntities !== undefined) checkNotFoundM2os(api, step, peekedM2oEntities);
-          }),
-      );
+      const runSqlJoin = step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx);
+      // Deduplicate once up front when running SQL joins so fan-in `m2o` batches do not copy duplicate IDs into
+      // every SQL-join `BatchLoader` and `collectEntitiesByDbIds`.
+      const ids = runSqlJoin ? maybeDedupe(dbIds) : dbIds;
+      const firstHopPromise = loadBatchLoader(em, step.otherMeta)
+        .loadAll(ids)
+        .then(() => {
+          if (relationsToPreload !== undefined) preloadAll(relationsToPreload);
+          if (peekedM2oEntities !== undefined) checkNotFoundM2os(api, step, peekedM2oEntities);
+        });
+      // Queue nested SQL-join queries alongside this load for the unloaded target IDs (`ids`). Targets already in
+      // `IdentityMap` stay out of `ids` and `collectEntitiesByDbIds`, so `deliverSqlJoinLoad` does not mark their
+      // nested relations empty. `populateCompiledLayer` still walks those cached targets and loads their unloaded
+      // nested relations.
+      if (runSqlJoin) {
+        queueSqlJoinLoad(
+          em,
+          api,
+          step.sqlJoinPlan!,
+          ids,
+          firstHopPromise,
+          () => collectEntitiesByDbIds(api, step.otherMeta, ids),
+          promises,
+        );
+      } else {
+        promises.push(firstHopPromise);
+      }
     }
   },
 
@@ -294,25 +313,29 @@ function loadReverseRelation(
   if (step.kind === "m2m") {
     if (m2mKeys !== undefined) promises.push(manyToManyBatchLoader(em, step.m2mMeta).loadAll(m2mKeys));
   } else if (parents !== undefined) {
-    // Run the full SQL-join plan in parallel for `parents` (the persisted roots that have not loaded this relation
-    // yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached children (which
-    // another transaction may have moved in Postgres), and `populateCompiledLayer` loads any unloaded nested
-    // relations for those roots per hop.
+    const loader =
+      step.kind === "o2m"
+        ? oneToManyBatchLoader(em, step.ownerMeta, step.field)
+        : oneToOneBatchLoader(em, step.ownerMeta, step.field);
+    const firstHopPromise = loader.loadAll(parents);
+    // Queue nested SQL-join queries alongside this load for `parents` (the persisted roots that have not loaded
+    // this relation yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached
+    // children (which another transaction may have moved in Postgres), and `populateCompiledLayer` loads any
+    // unloaded nested relations for those roots per hop.
     if (step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx)) {
+      const rootDbIds = new Array<DbId>(parents.length);
+      for (let i = 0; i < parents.length; i++) rootDbIds[i] = getDbId(parents[i])!;
       queueSqlJoinLoad(
         em,
         api,
         step.sqlJoinPlan,
-        parents,
+        rootDbIds,
+        firstHopPromise,
         () => stepPopulators[step.kind].collectChildren(ctx, parents, step as never),
         promises,
       );
     } else {
-      const loader =
-        step.kind === "o2m"
-          ? oneToManyBatchLoader(em, step.ownerMeta, step.field)
-          : oneToOneBatchLoader(em, step.ownerMeta, step.field);
-      promises.push(loader.loadAll(parents));
+      promises.push(firstHopPromise);
     }
   }
 }
@@ -404,6 +427,25 @@ function addChildren(out: Set<Entity>, value: ChildrenEntities | null | undefine
   } else if (value != null) {
     out.add(value as Entity);
   }
+}
+
+/**
+ * Returns the hydrated entities in `IdentityMap` for deduplicated `uniqueDbIds`, skipping IDs with no hydrated
+ * entity (see `checkNotFoundM2os`).
+ */
+function collectEntitiesByDbIds(
+  api: EntityManagerInternalApi,
+  meta: EntityMetadata,
+  uniqueDbIds: readonly DbId[],
+): Entity[] {
+  const out = new Array<Entity>(uniqueDbIds.length);
+  let len = 0;
+  for (let i = 0; i < uniqueDbIds.length; i++) {
+    const entity = api.getEntityByDbId(meta, uniqueDbIds[i]);
+    if (entity !== undefined) out[len++] = entity;
+  }
+  out.length = len;
+  return out;
 }
 
 /**

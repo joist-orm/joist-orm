@@ -1,8 +1,8 @@
 /**
  * Like DataLoader, but all callers in the same tick share a single Promise<void>.
  *
- * The batch function writes results into a side channel (e.g. setPreloadedRelation
- * or em.hydrate), so there's no per-key return value — just one shared promise
+ * The batch function writes results into a side channel (e.g. `loadedRelations.startDelivery`
+ * or `em.hydrate`), so there's no per-key return value — just one shared promise
  * that signals "the batch is done".
  */
 export class BatchLoader<K> {

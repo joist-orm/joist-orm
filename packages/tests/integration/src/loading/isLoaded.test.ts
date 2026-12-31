@@ -162,6 +162,20 @@ describe("isLoaded", () => {
       expect(undefinedHintLoaded).toBe(true);
       expect(emptyHintLoaded).toBe(true);
     });
+
+    it("returns true for populated collections without instantiating relation wrappers", async () => {
+      // Given an author loaded with books and reviews, and the caller has not read any relation getters
+      await insertAuthor({ first_name: "Ann" });
+      await insertBook({ author_id: 1, title: "First" });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1", { books: "reviews" });
+      // When the caller checks whether the author's books and reviews are loaded
+      const loaded = isLoaded(author, { books: "reviews" });
+      // Then `isLoaded` returns true and leaves `__relations` unallocated
+      expect(loaded).toBe(true);
+      expect((author as any).__relations).toBeUndefined();
+    });
   });
 
   describe("ensureLoaded", () => {

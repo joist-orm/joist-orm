@@ -213,21 +213,10 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     return this._readViews(members, opts?.withDeleted === true);
   }
 
-  /**
-   * Installs materialized members without deriving them, e.g. when `RunPlugin` mirrors a flush.
-   *
-   * `isPreloaded` stays `false` (inherited from `AbstractRelationImpl`) so `em.populate` still
-   * calls `load()`, which recalculates stale relations instead of serving stored join rows.
-   * `RunPlugin` calls `preload()` directly after it mirrors already-derived members.
-   */
-  preload(): void {
-    if (this.entity.isNewEntity) return;
-    const api = getEmInternalApi(this.entity.em);
-    const preloaded = api.takePreloadedRelation<U>(this.entity, this.fieldName);
-    if (preloaded) {
-      this.#isJoinTableLoaded = true;
-      this._markLoaded(preloaded);
-    }
+  /** Installs materialized members without deriving them, e.g. when `RunPlugin` mirrors a flush. */
+  preload(values: readonly U[]): void {
+    this.#isJoinTableLoaded = true;
+    this._markLoaded(values);
   }
 
   import(
@@ -454,7 +443,8 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
     const { em } = this.entity;
     const api = getEmInternalApi(em);
     if (!this.entity.isNewEntity) {
-      // Skip writing to the preload cache because we read the loaded rows straight from `joinRows` below.
+      // Skip `RelationDeliveryBatch.deliver` so `manyToManyBatchLoader` does not call `preload` with raw join rows;
+      // we read `joinRows` directly below.
       await manyToManyBatchLoader(em, this).load({
         columnName: this.columnName,
         entity: this.entity,

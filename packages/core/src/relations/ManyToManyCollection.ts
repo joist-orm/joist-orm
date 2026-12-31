@@ -18,7 +18,6 @@ import {
   toDbId,
 } from "src/index.ts";
 import { lazyField } from "src/newEntity.ts";
-import { getPreloadedForLoad, isPreloaded } from "src/preloading/preloadedRelation.ts";
 import { AbstractRelationImpl } from "src/relations/AbstractRelationImpl.ts";
 import { type CollectionExtra, HAS_BEEN_SET, IS_LOADED, newCollectionExtra } from "src/relations/Collection.ts";
 import { mapEntities, selectCollectionView } from "src/relations/collectionViews.ts";
@@ -71,9 +70,14 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
   constructor(entity: T, field: ManyToManyField) {
     super(entity);
     this.#field = field;
-    if (getInstanceData(entity).isOrWasNew) {
+    const data = getInstanceData(entity);
+    // Adopt `#loadedRelations` rows while skipping `getProperties` fake instances (see `OneToManyCollection`).
+    const loaded = !data.isNewEntity
+      ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.fieldName)
+      : undefined;
+    if (loaded !== undefined || data.isOrWasNew) {
       this.#flags = IS_LOADED;
-      this.#loaded = EMPTY_FROZEN;
+      this.#loaded = loaded ?? EMPTY_FROZEN;
     } else {
       this.#flags = 0;
     }
@@ -81,26 +85,27 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
     ensureNotDeleted(this.entity, "pending");
-    if (!this.isLoaded || (opts?.forceReload && !this.entity.isNewEntity)) {
-      if (this.isPreloaded) {
-        this.preload();
-      } else {
-        const loadPromise = (this._getExtra().loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
-          .load({
-            columnName: this.columnName,
-            entity: this.entity,
-          })
-          .then(() => this.preload())
-          .finally(() => {
-            if (this.#extra?.loadPromise === loadPromise) {
-              this.#extra.loadPromise = undefined;
-              this._maybeClearExtra();
-            }
-          }));
-        await loadPromise.catch(function load(err: any) {
-          throw appendStack(err as Error, new Error());
-        });
-      }
+    if (
+      !this.isLoaded ||
+      // TODO Clean up in em.refresh pass
+      (opts?.forceReload &&
+        !this.entity.isNewEntity &&
+        !getEmInternalApi(this.entity.em).isRefreshed(this.entity, this.fieldName))
+    ) {
+      const loadPromise = (this._getExtra().loadPromise ??= manyToManyBatchLoader(this.entity.em, this)
+        .load({
+          columnName: this.columnName,
+          entity: this.entity,
+        })
+        .finally(() => {
+          if (this.#extra?.loadPromise === loadPromise) {
+            this.#extra.loadPromise = undefined;
+            this._maybeClearExtra();
+          }
+        }));
+      await loadPromise.catch(function load(err: any) {
+        throw appendStack(err as Error, new Error());
+      });
     }
     return opts?.withDeleted ? this.getWithDeleted : this.get;
   }
@@ -220,37 +225,34 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
 
   // Internal API
 
-  get isPreloaded(): boolean {
-    return isPreloaded(this);
-  }
-
-  preload(): void {
-    // `getPreloadedForLoad` checks `isLoaded` and `hasBeenSet` to skip invalidating caches on a first load.
+  preload(values: readonly U[]): void {
+    const api = getEmInternalApi(this.entity.em);
+    // `invalidateForceReload` checks `isLoaded` and `hasBeenSet` to skip invalidating caches on a first load.
     // Call it before `_applyLoad` sets `IS_LOADED`.
-    const preloaded = getPreloadedForLoad<U>(this);
-    if (preloaded) {
-      let dbEntities: readonly U[] = preloaded;
-      // `manyToManyBatchLoader` excludes pending `JoinRows` additions so unloaded collections can merge
-      // `#extra.added` without duplicates. A reload or pending set has no `#extra.added`, so merge pending
-      // `JoinRows` additions here before `_applyLoad` runs.
-      // I.e. after `tags.add(t)` and `tags.set([])`, merging `t` here lets `_applyLoad` diff it out and
-      // cancel the pending insert.
-      if (this.isLoaded || this.hasBeenSet) {
-        const added = getEmInternalApi(this.entity.em).joinRows(this).addedFor(this, this.entity) as U[];
-        if (added.length > 0) {
-          // Never mutate `preloaded`, which may be `EMPTY_FROZEN` or an already-frozen array.
-          // We skip allocating a new array when `dbEntities` already contains every entity in `added`.
-          // Otherwise, `[...merged]` creates an exact-sized array with no extra slots before `_buildView`
-          // freezes it in place.
-          const merged = new Set(dbEntities);
-          for (const e of added) merged.add(e);
-          if (merged.size > dbEntities.length) dbEntities = [...merged];
-        }
+    api.cacheManager.invalidateForceReload(this);
+    let dbEntities: readonly U[] = values;
+    // `manyToManyBatchLoader` excludes pending `JoinRows` additions so unloaded collections can merge
+    // `#extra.added` without duplicates. A reload or pending set has no `#extra.added`, so merge pending
+    // `JoinRows` additions here before `_applyLoad` runs.
+    // I.e. after `tags.add(t)` and `tags.set([])`, merging `t` here lets `_applyLoad` diff it out and
+    // cancel the pending insert.
+    if (this.isLoaded || this.hasBeenSet) {
+      const added = api.joinRows(this).addedFor(this, this.entity) as U[];
+      if (added.length > 0) {
+        // Never mutate `values`, which may be `EMPTY_FROZEN` or an already-frozen array.
+        // We skip allocating a new array when `dbEntities` already contains every entity in `added`.
+        // Otherwise, `[...merged]` creates an exact-sized array with no extra slots before `_buildView`
+        // freezes it in place.
+        const merged = new Set(dbEntities);
+        for (const e of added) merged.add(e);
+        if (merged.size > dbEntities.length) dbEntities = [...merged];
       }
-      this._applyLoad(dbEntities);
-      this._resetCache();
-      getEmInternalApi(this.entity.em).cacheManager.onAnyLoad();
     }
+    this._applyLoad(dbEntities);
+    this._resetCache();
+    // TODO Clean up in em.refresh pass
+    api.markRefreshed(this.entity, this.fieldName);
+    api.cacheManager.onAnyLoad();
   }
 
   /**

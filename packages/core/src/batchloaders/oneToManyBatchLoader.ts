@@ -4,23 +4,27 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import {
   type DbId,
-  type OneToManyCollection,
+  type EntityMetadata,
   type OneToManyField,
   type ParsedFindQuery,
   addTablePerClassJoinsAndClassTag,
 } from "src/index.ts";
-import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation, maybeDedupe } from "src/utils.ts";
 
 export const oneToManyLoadOperation = "o2m-load";
 
-export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
+/** Batches child queries for `oneMeta`'s `o2m` field without requiring `OneToManyCollection` wrappers. */
+export function oneToManyBatchLoader(
   em: EntityManager,
-  collection: OneToManyCollection<T, U>,
+  oneMeta: EntityMetadata,
+  o2m: OneToManyField,
 ): BatchLoader<Entity> {
-  const { meta: oneMeta, fieldName, otherFieldName } = collection;
+  const { fieldName, otherFieldName } = o2m;
   const batchKey = `${oneMeta.tableName}-${fieldName}`;
-  return em.getBatchLoader(oneToManyLoadOperation, batchKey, async (parents) => {
-    const { otherMeta: meta } = collection;
+  return em.getBatchLoader(oneToManyLoadOperation, batchKey, async (rawParents) => {
+    // Dedupe so duplicate parents do not call `delivery.deliver` twice and falsely invalidate caches.
+    const parents = maybeDedupe(rawParents);
+    const meta = o2m.otherMetadata();
 
     const keys = new Array<DbId>(parents.length);
     for (let i = 0; i < parents.length; i++) {
@@ -28,8 +32,7 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
     }
 
     const alias = abbreviation(meta.tableName);
-    const o2m = oneMeta.allFields[collection.fieldName] as OneToManyField;
-    const other = meta.allFields[collection.otherFieldName];
+    const other = meta.allFields[otherFieldName];
     const query: ParsedFindQuery = {
       selects: [`"${alias}".*`],
       tables: [{ alias, join: "primary", table: meta.tableName }],
@@ -57,21 +60,23 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
 
     // When the batch finds no children, share `EMPTY_FROZEN` with every owner and skip grouping.
     if (children.length === 0) {
+      const delivery = api.loadedRelations.startDelivery(o2m);
       for (let i = 0; i < parents.length; i++) {
-        api.setPreloadedRelation(parents[i], fieldName, EMPTY_FROZEN);
+        delivery.deliver(parents[i], EMPTY_FROZEN);
       }
+      delivery.finish();
       return;
     }
 
     // Group children by owner. Starting each owner with `[child]` allocates an exact capacity-1 array
     // (avoiding `[]` + `.push()`'s default capacity of 4 in V8) for single-child owners.
     const isPoly = other.kind === "poly";
-    const childrenByOwnerId = new Map<DbId, U[]>();
+    const childrenByOwnerId = new Map<DbId, Entity[]>();
     // Use indexes, because `for...of` allocates an object per child until V8 optimizes this function.
     for (let i = 0; i < children.length; i++) {
-      const child = children[i] as U;
+      const child = children[i];
       // An already-loaded child's owner may have changed in memory (e.g. `b1.author.set(a2)` or `undefined`),
-      // so skip unset owners here; owners outside this batch are ignored when installing preloaded relations below.
+      // so skip unset owners here. The loop below delivers relations only for owners in this batch.
       const ownerDbId = getForeignKeyDbId(child, oneMeta, otherFieldName, o2m.otherColumnName, isPoly);
       if (ownerDbId !== undefined) {
         const list = childrenByOwnerId.get(ownerDbId);
@@ -84,15 +89,17 @@ export function oneToManyBatchLoader<T extends Entity, U extends Entity>(
     }
 
     // V8 over-allocates arrays that grow via `.push()`, and `OneToManyCollection._buildView` freezes them
-    // in place, which retains the extra slots. Trim each multi-child list once per owner so duplicate
-    // `parents` share the same exact-sized array. Use `forEach` instead of `for (const [k, v] of map)`
-    // because destructuring map entries allocates ~232 bytes per owner in this `async` function.
+    // in place, which retains the extra slots. Trim each multi-child list to an exact-sized array before
+    // delivering it. Use `forEach` instead of `for (const [k, v] of map)` because destructuring map
+    // entries allocates ~232 bytes per owner in this `async` function.
     childrenByOwnerId.forEach(trimList);
 
     // Owners with no children share `EMPTY_FROZEN` so `a1.books` marks itself loaded without allocating `[]`.
+    const delivery = api.loadedRelations.startDelivery(o2m);
     for (let i = 0; i < parents.length; i++) {
-      api.setPreloadedRelation(parents[i], fieldName, childrenByOwnerId.get(keys[i]) ?? EMPTY_FROZEN);
+      delivery.deliver(parents[i], childrenByOwnerId.get(keys[i]) ?? EMPTY_FROZEN);
     }
+    delivery.finish();
   });
 }
 

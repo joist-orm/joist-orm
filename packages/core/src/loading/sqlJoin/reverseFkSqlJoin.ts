@@ -5,23 +5,17 @@ import { oneToOneLoadOperation } from "src/batchloaders/oneToOneBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import type { DbId } from "src/keys.ts";
-import type { DeliverFn } from "src/loading/sqlJoin/sqlJoinLoader.ts";
-import type { SqlJoinPlan, SqlJoinReverseFkQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
-import { appendParentJoins, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
+import type { SqlJoinReverseFkQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
+import { buildJoinTables, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
 import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
-import {
-  type ParsedFindQuery,
-  type ParsedTable,
-  addTablePerClassJoinsAndClassTag,
-} from "src/queries/find/QueryParser.ts";
+import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
 import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
 
 /** Batches a nested `o2m` or `o2o` SQL-join query and returns a `DeliverFn` closing over the grouped children. */
 export function sqlJoinReverseFkBatchLoader(
   em: EntityManager,
-  plan: SqlJoinPlan,
   relQuery: SqlJoinReverseFkQuery,
-): BatchLoader<DbId, DeliverFn> {
+): BatchLoader<DbId, (parents: readonly Entity[], collected: Entity[] | undefined) => void> {
   return em.getBatchLoader(sqlJoinBatchOperation, relQuery.batchKey, async (keys) => {
     const { field, ownerMeta } = relQuery.step;
     const isO2m = relQuery.kind === "o2m";
@@ -29,8 +23,7 @@ export function sqlJoinReverseFkBatchLoader(
     const alias = abbreviation(targetMeta.tableName);
     const other = targetMeta.allFields[field.otherFieldName];
 
-    const tables: ParsedTable[] = [{ alias, join: "primary", table: targetMeta.tableName }];
-    const rootFilter = appendParentJoins(tables, plan, alias, field.otherColumnName, relQuery.parentQueryIndex!, keys);
+    const { tables, rootFilter } = buildJoinTables(relQuery.path, alias, keys);
     const query: ParsedFindQuery = {
       selects: targetMeta.hasLazyColumns ? lazyExcludedSelects(targetMeta, alias) : [`"${alias}".*`],
       tables,
@@ -69,18 +62,16 @@ export function sqlJoinReverseFkBatchLoader(
 /**
  * Delivers a nested `o2m` or `o2o` query's rows to unloaded `parents`.
  *
- * Returns the delivered children when `collectChildren` is true (a deeper query in `SqlJoinPlan.queries` uses
- * this query as its parent). Returns `undefined` when `collectChildren` is false or zero children are delivered.
+ * Appends children to `collected` when a deeper query needs them as parents.
  */
 function deliverReverseFkQuery(
   api: EntityManagerInternalApi,
   query: SqlJoinReverseFkQuery,
   byParentId: Map<DbId, readonly Entity[]> | undefined,
   parents: readonly Entity[],
-  collectChildren: boolean,
-): readonly Entity[] | undefined {
+  collected: Entity[] | undefined,
+): void {
   const { key, field } = query.step;
-  const collected = collectChildren ? ([] as Entity[]) : undefined;
   const delivery = api.loadedRelations.startDelivery(field);
 
   for (let p = 0; p < parents.length; p++) {
@@ -98,5 +89,4 @@ function deliverReverseFkQuery(
   }
 
   delivery.finish();
-  return collected !== undefined && collected.length > 0 ? collected : undefined;
 }

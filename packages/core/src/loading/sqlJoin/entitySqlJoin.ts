@@ -3,13 +3,8 @@ import { loadOperation } from "src/batchloaders/loadBatchLoader.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import type { EntityMetadata } from "src/EntityMetadata.ts";
 import type { DbId } from "src/keys.ts";
-import type { SqlJoinEntityQuery, SqlJoinPlan } from "src/loading/sqlJoin/SqlJoinPlan.ts";
-import {
-  appendParentJoins,
-  buildRootFilter,
-  resolveParentTable,
-  sqlJoinBatchOperation,
-} from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
+import type { SqlJoinEntityQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
+import { buildJoinTables, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
 import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
 import {
   type ParsedFindQuery,
@@ -21,23 +16,13 @@ import { kqDot } from "src/queries/sql/keywords.ts";
 import { abbreviation } from "src/utils.ts";
 
 /** Batches a `WHERE EXISTS` query that pre-hydrates target entities into `IdentityMap`. */
-export function sqlJoinEntityBatchLoader(
-  em: EntityManager,
-  plan: SqlJoinPlan,
-  entityQuery: SqlJoinEntityQuery,
-): BatchLoader<DbId> {
+export function sqlJoinEntityBatchLoader(em: EntityManager, entityQuery: SqlJoinEntityQuery): BatchLoader<DbId> {
   return em.getBatchLoader(sqlJoinBatchOperation, entityQuery.batchKey, async (keys) => {
-    const { targetMeta, fkColumn, parentQueryIndex } = entityQuery;
-    // The FK lives on `queries[parentQueryIndex]`'s table, so the `EXISTS` subquery starts there (`_sj0`)
-    // and joins ancestor tables only when that parent has its own parent (`parent.nextParentIndex !== undefined`).
-    // I.e. `Author -> books -> publisher` (`parentQueryIndex === 0`) scans `books AS _sj0` with no extra join.
+    const { targetMeta, fkColumn, path } = entityQuery;
+    // Start EXISTS at the table that holds the FK to the target. When that table also holds the root IDs,
+    // the subquery can filter `_sj0` directly without joining another table.
     const parentAlias = "_sj0";
-    const parent = resolveParentTable(plan, parentQueryIndex);
-    const subTables: ParsedTable[] = [{ alias: parentAlias, join: "primary", table: parent.tableName }];
-    const rootFilter =
-      parent.nextParentIndex === undefined
-        ? buildRootFilter(parentAlias, parent.fkColumn, plan.rootIdDbType, keys)
-        : appendParentJoins(subTables, plan, parentAlias, parent.fkColumn, parent.nextParentIndex, keys, 1);
+    const { tables: subTables, rootFilter } = buildJoinTables(path, parentAlias, keys, 1);
 
     const query = buildExistsTargetQuery(targetMeta, subTables, parentAlias, fkColumn, rootFilter);
     const api = getEmInternalApi(em);

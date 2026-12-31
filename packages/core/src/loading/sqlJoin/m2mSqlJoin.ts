@@ -5,24 +5,21 @@ import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import type { JoinRows } from "src/flush/JoinRows.ts";
 import type { DbId } from "src/keys.ts";
-import type { DeliverFn } from "src/loading/sqlJoin/sqlJoinLoader.ts";
-import type { SqlJoinM2mQuery, SqlJoinPlan } from "src/loading/sqlJoin/SqlJoinPlan.ts";
-import { appendParentJoins, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
-import type { ParsedFindQuery, ParsedTable } from "src/queries/find/QueryParser.ts";
+import type { SqlJoinM2mQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
+import { buildJoinTables, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
+import type { ParsedFindQuery } from "src/queries/find/QueryParser.ts";
 import { EMPTY_FROZEN, abbreviation, groupBy } from "src/utils.ts";
 
 /** Batches a SQL-join query on the join table for a nested `m2m` and returns a `DeliverFn` closing over the rows. */
 export function sqlJoinM2mBatchLoader(
   em: EntityManager,
-  plan: SqlJoinPlan,
   relQuery: SqlJoinM2mQuery,
-): BatchLoader<DbId, DeliverFn> {
+): BatchLoader<DbId, (parents: readonly Entity[]) => Promise<void> | void> {
   return em.getBatchLoader(sqlJoinBatchOperation, relQuery.batchKey, async (keys) => {
     const { m2mMeta } = relQuery.step;
     const alias = abbreviation(m2mMeta.joinTableName);
 
-    const tables: ParsedTable[] = [{ alias, join: "primary", table: m2mMeta.joinTableName }];
-    const rootFilter = appendParentJoins(tables, plan, alias, m2mMeta.columnName, relQuery.parentQueryIndex, keys);
+    const { tables, rootFilter } = buildJoinTables(relQuery.path, alias, keys);
     const query: ParsedFindQuery = {
       selects: [`"${alias}".*`],
       tables,

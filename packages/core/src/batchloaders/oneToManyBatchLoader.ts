@@ -103,8 +103,13 @@ export function oneToManyBatchLoader(
   });
 }
 
-/** Replaces a multi-child list with an exact-sized `PACKED_ELEMENTS` copy to drop `.push()` slack. */
-function trimList<U>(list: U[], ownerId: DbId, map: Map<DbId, U[]>): void {
+/**
+ * Replaces a multi-child list with an exact-sized `PACKED_ELEMENTS` copy to drop `.push()` slack.
+ *
+ * Uses `(list, ownerId, map)` order to match `Map.prototype.forEach`'s `(value, key, map)` callback signature so
+ * callers can pass `map.forEach(trimList)` directly without allocating a closure.
+ */
+export function trimList<U>(list: U[], ownerId: DbId, map: Map<DbId, U[]>): void {
   if (list.length > 1) {
     map.set(ownerId, [...list]);
   }

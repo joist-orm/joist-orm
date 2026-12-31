@@ -56,7 +56,7 @@ describe("ManyToManyCollection", () => {
     expect(tag.books.get.length).toEqual(1);
     expect(book.tags.get[0]).toStrictEqual(tag);
     expect(tag.books.get[0]).toStrictEqual(book);
-    expect((em as any).__api.joinRows({ joinTableName: "books_to_tags" }).rows.size).toEqual(1);
+    expect((em as any).__api.joinRows({ joinTableName: "books_to_tags" }).size).toEqual(1);
   });
 
   it("can load a many-to-many with constant queries", async () => {
@@ -846,7 +846,7 @@ describe("ManyToManyCollection", () => {
       // and we expect the state of the join rows to be clear after the flush but keep the relation loaded
       const joinRows = (em as any).__api.joinRows({ joinTableName: "books_to_tags" });
       expect(joinRows.hasChanges).toBe(false);
-      expect(joinRows.rows.size).toEqual(1);
+      expect(joinRows.size).toEqual(1);
     });
 
     it("detects adds m2m - using insert and loads", async () => {
@@ -867,7 +867,7 @@ describe("ManyToManyCollection", () => {
       // and we expect the state of the join rows to be clear after the flush but keep the relation loaded
       const joinRows = (em as any).__api.joinRows({ joinTableName: "books_to_tags" });
       expect(joinRows.hasChanges).toBe(false);
-      expect(joinRows.rows.size).toEqual(1);
+      expect(joinRows.size).toEqual(1);
     });
 
     it("detects remove m2m - using insert and loads", async () => {
@@ -891,7 +891,7 @@ describe("ManyToManyCollection", () => {
       // and we expect the state of the join rows to be clear after the flush but keep the relation loaded
       const joinRows = (em as any).__api.joinRows({ joinTableName: "books_to_tags" });
       expect(joinRows.hasChanges).toBe(false);
-      expect(joinRows.rows.size).toEqual(2);
+      expect(joinRows.size).toEqual(2);
     });
 
     it("detects adds m2m - until afterCommit", async () => {

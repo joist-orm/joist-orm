@@ -4,6 +4,7 @@ import { loadBatchLoader } from "src/batchloaders/loadBatchLoader.ts";
 import { type ManyToManyBatchKey, manyToManyBatchLoader } from "src/batchloaders/manyToManyBatchLoader.ts";
 import { oneToManyBatchLoader } from "src/batchloaders/oneToManyBatchLoader.ts";
 import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
+import { queueSqlJoinLoad } from "src/batchloaders/sqlJoinBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import { type EntityMetadata, getBaseMeta } from "src/EntityMetadata.ts";
@@ -296,12 +297,42 @@ function loadReverseRelation(
   if (step.kind === "m2m") {
     if (m2mKeys !== undefined) promises.push(manyToManyBatchLoader(em, step.m2mMeta).loadAll(m2mKeys));
   } else if (parents !== undefined) {
-    const loader =
-      step.kind === "o2m"
-        ? oneToManyBatchLoader(em, step.ownerMeta, step.field)
-        : oneToOneBatchLoader(em, step.ownerMeta, step.field);
-    promises.push(loader.loadAll(parents));
+    // Run the full SQL-join plan in parallel for `parents` (the persisted roots that have not loaded this relation
+    // yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached children (which
+    // another transaction may have moved in Postgres), and `populateCompiledLayer` loads any unloaded nested
+    // relations for those roots per hop.
+    if (step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx)) {
+      queueSqlJoinLoad(
+        em,
+        api,
+        step.sqlJoinPlan,
+        parents,
+        () => stepPopulators[step.kind].collectChildren(ctx, parents, step as never),
+        promises,
+      );
+    } else {
+      const loader =
+        step.kind === "o2m"
+          ? oneToManyBatchLoader(em, step.ownerMeta, step.field)
+          : oneToOneBatchLoader(em, step.ownerMeta, step.field);
+      promises.push(loader.loadAll(parents));
+    }
   }
+}
+
+/** Returns whether `em.populate` can run parallel SQL-join loads for `ctx` instead of per-hop loading. */
+function canRunSqlJoinLoad(ctx: PopulateContext): boolean {
+  return (
+    // SQL-join delivery skips already-loaded relations, so `forceReload` must reload per hop.
+    !ctx.forceReload &&
+    // SQL-join delivery writes to `#loadedRelations` directly, which would bypass `beforeGetField` hooks.
+    ctx.noBeforeGetField &&
+    // Postgres does not have uncommitted writes or percolation edits yet, so SQL joins would miss moved children.
+    !ctx.api.hasPendingWrites &&
+    ctx.api.pendingPercolate.isEmpty &&
+    // Joined intermediate tables bypass `beforeFind` hooks for those intermediate entity types.
+    !ctx.api.pluginManager.hasHook("beforeFind")
+  );
 }
 
 /**

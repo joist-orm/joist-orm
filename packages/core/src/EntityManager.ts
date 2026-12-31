@@ -406,7 +406,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   #hasAnyDeletes = false;
   #hasVisibilityHook = false;
   #dataloaders: Record<string, LoaderCache> = {};
-  #batchLoaders: Record<string, Record<string, BatchLoader<any>>> = {};
+  #batchLoaders: Record<string, Record<string, BatchLoader<any, any>>> = {};
   /** Reuses optimized queries across finds and flushes (`null` means known to return no rows, i.e. `{ id: [] }`). */
   #preparedFindCache = new Map<string, PreparedFind | null>();
   readonly #joinRows: Record<string, JoinRows> = {};
@@ -2912,12 +2912,16 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   /**
-   * Like `getLoader`, but returns a `BatchLoader` where all callers in the same tick
-   * share a single `Promise<void>` instead of getting per-key promises.
+   * Returns a `BatchLoader` (like `getLoader`) where callers in the same tick share one `Promise<R>`.
    *
-   * The batch function should write results via side channels (e.g. `loadedRelations.startDelivery` or `em.hydrate`).
+   * Most batch functions deliver results through a side channel (such as `loadedRelations.startDelivery`) and use
+   * the default `R = void` (see `BatchLoader`).
    */
-  public getBatchLoader<K>(operation: string, batchKey: string, fn: (keys: K[]) => Promise<void>): BatchLoader<K> {
+  public getBatchLoader<K, R = void>(
+    operation: string,
+    batchKey: string,
+    fn: (keys: K[]) => Promise<R>,
+  ): BatchLoader<K, R> {
     const loadersForKind = (this.#batchLoaders[operation] ??= {});
     return getOrSet(loadersForKind, batchKey, () => new BatchLoader(fn));
   }
@@ -3633,7 +3637,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       for (const entity of this.#em.#maybePendingFlushEntities) {
         if (getInstanceData(entity).pendingOperation !== "none") return true;
       }
-      return Object.values(this.#em.#joinRows).some((rows) => rows.toTodo() !== undefined);
+      for (const key in this.#em.#joinRows) {
+        if (this.#em.#joinRows[key].hasPendingTodo) return true;
+      }
+      return false;
     }
 
     getEntities<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>): readonly T[] {
@@ -3738,6 +3745,11 @@ export class PendingPercolateMap {
   readonly #byType: (Map<DbId, Map<string, PendingPercolateEntry>> | undefined)[] = [];
   // Tracks active entries so `get` and `take` return immediately in the common empty case.
   #size = 0;
+
+  /** Returns true when this map holds no pending `m2o` edits for unloaded collections. */
+  get isEmpty(): boolean {
+    return this.#size === 0;
+  }
 
   get(entity: Entity, fieldName: string): PendingPercolateEntry | undefined {
     if (this.#size === 0) return undefined;

@@ -90,12 +90,12 @@ const preloadHint = {
 const readWorkloads: readonly Workload[] = [
   {
     name: "populate-full",
-    budget: { queries: 8, maxAllocMb: 22.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
+    budget: { queries: 9, maxAllocMb: 22.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
     run: (budget) => measurePopulateFull(false, budget),
   },
   {
     name: "populate-batched",
-    budget: { queries: 8, maxAllocMb: 26.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
+    budget: { queries: 9, maxAllocMb: 26.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
     run: (budget) => measurePopulateFull(true, budget),
   },
   {

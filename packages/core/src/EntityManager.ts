@@ -110,7 +110,7 @@ import {
   type New,
   type RelationsIn,
   type ValidLoadHint,
-  isLoadedForPopulate,
+  areAllLoadedForPopulate,
 } from "src/loading/loadHints.ts";
 import { type WriteFn } from "src/logging/FactoryLogger.ts";
 import { noopFieldLogger } from "src/logging/FieldLogger.ts";
@@ -1830,10 +1830,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return;
     }
 
-    // Avoid building a HintTree/batchloader for persisted entities when everything is already loaded; in the phase 9
-    // benchmark this moved already-loaded populates from ~1.10ms to ~0.89ms, and nested already-loaded populates from
-    // ~2.39ms to ~1.94ms.
-    if (!opts.forceReload && list.every((entity) => !entity.isNewEntity && isLoadedForPopulate(entity, hintOpt as H))) {
+    // When every entity is persisted and already has `hintOpt` loaded, `populate` returns early
+    // without scheduling a batchloader.
+    if (!opts.forceReload && areAllLoadedForPopulate(list, hintOpt as H)) {
       return;
     }
 

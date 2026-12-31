@@ -149,6 +149,19 @@ describe("isLoaded", () => {
       // Then `isLoaded` reports false because `publisher.authors.get` includes the soft-deleted author
       expect(loaded).toBe(false);
     });
+
+    it("ignores explicit undefined entries without poisoning the cached plan for an empty hint", async () => {
+      // Given an author whose books are unloaded
+      await insertAuthor({ first_name: "Ann" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      // When the caller checks an object hint with an explicit undefined entry before an empty hint
+      const undefinedHintLoaded = isLoaded(author, { books: undefined });
+      const emptyHintLoaded = isLoaded(author, {});
+      // Then both treat the undefined entry as absent instead of poisoning the empty-hint plan
+      expect(undefinedHintLoaded).toBe(true);
+      expect(emptyHintLoaded).toBe(true);
+    });
   });
 
   describe("ensureLoaded", () => {

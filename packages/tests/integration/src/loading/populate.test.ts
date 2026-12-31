@@ -10,7 +10,15 @@ import {
   setDefaultEntityLimit,
 } from "joist-orm";
 import { Author, Book, Publisher, SmallPublisher, newAuthor, newBook, newPublisher } from "src/entities";
-import { insertAuthor, insertBook, insertComment, insertPublisher, update } from "src/entities/inserts";
+import {
+  insertAuthor,
+  insertBook,
+  insertComment,
+  insertLargePublisher,
+  insertPublisher,
+  insertSmallPublisher,
+  update,
+} from "src/entities/inserts";
 import { isPreloadingEnabled, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("em.populate", () => {
@@ -120,7 +128,7 @@ describe("em.populate", () => {
     expect(loadedAuthors.map((a) => a.__relations?.numberOfBooks)).toEqual([undefined, undefined]);
     // When the caller populates the already-loaded hint a second time
     await em.populate(pub, { authors: "books" });
-    // Then isLoadedForPopulate also skips building a view or instantiating author.numberOfBooks
+    // Then `areAllLoadedForPopulate` also skips building a view or instantiating author.numberOfBooks
     expect(Object.isFrozen((loadedPub.authors as any).loadedMembers)).toBe(false);
     expect(loadedAuthors.map((a) => a.__relations?.numberOfBooks)).toEqual([undefined, undefined]);
     // When the caller adds a third author (switching backing storage to a Set) and populates again
@@ -507,6 +515,40 @@ describe("em.populate", () => {
     const p = await em.load(SmallPublisher, "p:1");
     // Then it does not blow up
     await em.populate(p, "spotlightAuthor");
+  });
+
+  it("skips queries for loaded shared hints and rejects subtype-only hints on mixed subtypes", async () => {
+    // Given a small publisher and a large publisher in the same list
+    await insertSmallPublisher({ id: 1, name: "small", city: "Austin" });
+    await insertLargePublisher({ id: 2, name: "large", country: "US" });
+    const em = newEntityManager();
+    const publishers = await em.find(Publisher, {});
+    const sharedHint = { authors: {} } as const;
+    // When the caller populates a shared hint twice on the mixed list
+    await em.populate(publishers, sharedHint);
+    resetQueryCount();
+    await em.populate(publishers, sharedHint);
+    // Then the second populate skips querying because every subtype already has authors loaded
+    expect(numberOfQueries).toEqual(0);
+    // And `em.populate` rejects a `SmallPublisher`-only hint on `LargePublisher` instead of treating it as loaded
+    await expect(em.populate(publishers, { selfReferential: {} } as any)).rejects.toThrow(
+      "Invalid load hint 'selfReferential' on LargePublisher:2",
+    );
+  });
+
+  it("rejects an entity-specific m2o hint when an unrelated entity follows a loaded owner", async () => {
+    // Given an author whose publisher is loaded and a book (which has no publisher relation)
+    await insertPublisher({ name: "p1" });
+    await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+    await insertBook({ title: "b1", author_id: 1 });
+    const em = newEntityManager();
+    const ann = await em.load(Author, "a:1", "publisher");
+    const book = await em.load(Book, "b:1");
+    // When the caller populates "publisher" on the mixed [ann, book] list
+    // Then `em.populate` rejects the invalid hint on Book instead of treating it as already loaded
+    await expect(em.populate([ann, book] as any, "publisher")).rejects.toThrow(
+      "Invalid load hint 'publisher' on Book:1",
+    );
   });
 
   it("doesn't deadlock on recursive properties", async () => {

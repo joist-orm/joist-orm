@@ -1035,6 +1035,44 @@ describe("ManyToManyCollection", () => {
       expect(status.added).toMatchEntity([tag]);
       expect(book.changes.fields).toEqual(["tags"]);
     });
+
+    it("clears the added tag from changes when a flush runs a reactive query pass", async () => {
+      // Given a new book with a tag, and a new author that triggers a reactive query pass on flush
+      const em = newEntityManager();
+      const book = newBook(em, { tags: [{ name: "t1" }] });
+      const [tag] = book.tags.get;
+      // When we flush the entity manager
+      await em.flush();
+      // Then the book and the tag report no change after the flush completes
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      expect(book.changes.tags.added).toEqual([]);
+      expect(tag.changes.books.hasChanged).toBe(false);
+      expect(tag.changes.fields).toEqual([]);
+      expect(tag.changes.books.added).toEqual([]);
+    });
+
+    it.each(["beforeCommit", "afterCommit"] as const)("rejects adding a tag during %s", async (hook) => {
+      // Given a persisted author, book, and unassigned tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const author = await em.load(Author, "a:1");
+      const book = await em.load(Book, "b:1", "tags");
+      const tag = await em.load(Tag, "t:1");
+      // And a commit hook tries to add the tag to the book during the flush
+      const callback = () => book.tags.add(tag);
+      if (hook === "beforeCommit") em.beforeCommit(callback);
+      else em.afterCommit(callback);
+      // When we flush the author's edit
+      author.firstName = "a2";
+      // Then Joist rejects the m2m mutation and leaves book.tags unchanged
+      await expect(em.flush()).rejects.toThrow(
+        "Cannot mutate an entity during an em.flush outside of a entity hook or from afterCommit",
+      );
+      expect(book.tags.get).toEqual([]);
+    });
   });
 
   describe("touchOnChange", () => {

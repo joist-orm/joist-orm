@@ -161,6 +161,11 @@ type BaseField = {
    * `configureMetadata` sets it only on stored fields in `allFields`. The originals in `fields` lack it.
    */
   readIndex?: number;
+  /**
+   * The zero-based index of an `o2m`, `o2o`, or `m2m` field in `EntityRelationStore`.
+   * `configureMetadata` assigns one index per field name across a base type and its subtypes, and leaves other fields `undefined`.
+   */
+  relationStoreIndex?: number;
   /** Instance-level work: at flush, ReactionsManager follows each path from the entity that changed. */
   downstream?: readonly Reactable[];
   /** Type-level trigger list: cache target ids for `CacheManager` to reset when this field changes (includes read-only deps). */

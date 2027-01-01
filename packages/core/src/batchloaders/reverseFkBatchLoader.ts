@@ -7,7 +7,7 @@ import type { EntityMetadata, OneToManyField, OneToOneField } from "src/EntityMe
 import type { DbId } from "src/keys.ts";
 import type { ParsedTable } from "src/queries/find/QueryParser.ts";
 import type { ColumnCondition } from "src/queries/parsedConditions.ts";
-import { EMPTY_FROZEN, abbreviation, maybeDedupe } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation, groupByExact, maybeDedupe } from "src/utils.ts";
 
 export const oneToManyLoadOperation = "o2m-load";
 export const oneToOneLoadOperation = "o2o-load";
@@ -80,39 +80,26 @@ export function groupChildrenByOwner(
   ownerMeta: EntityMetadata,
   field: OneToManyField | OneToOneField,
 ): Map<DbId, Entity[]> | undefined {
-  if (!children.length) return undefined;
+  const len = children.length;
+  if (len === 0) return undefined;
   const { otherFieldName, otherColumnName } = field;
   const isPoly = field.otherMetadata().allFields[otherFieldName].kind === "poly";
-  const many = field.kind === "o2m";
-  const byOwner = new Map<DbId, Entity[]>();
-  // Use indexes because `for...of` allocates an object per child until V8 optimizes this function.
-  for (let i = 0; i < children.length; i++) {
-    const child = children[i];
-    // A caller may have reassigned the child or cleared its FK in memory. Skip unset owners here.
-    // The delivery loop only looks up owners in this batch.
-    const id = getForeignKeyDbId(child, ownerMeta, otherFieldName, otherColumnName, isPoly);
-    if (id === undefined) continue;
-    // A one-to-one reference holds one child. Keep the last one if several rows share an owner.
-    // `[child]` allocates one slot for single-child owners. Starting with `[]` and pushing reserves four in V8.
-    const list = many ? byOwner.get(id) : undefined;
-    if (list) list.push(child);
-    else byOwner.set(id, [child]);
+  if (field.kind === "o2o" || len === 1) {
+    const byOwner = new Map<DbId, Entity[]>();
+    for (let i = 0; i < len; i++) {
+      const child = children[i];
+      // A caller may have reassigned the child or cleared its FK in memory. Skip unset owners here.
+      // The delivery loop only looks up owners in this batch.
+      const id = getForeignKeyDbId(child, ownerMeta, otherFieldName, otherColumnName, isPoly);
+      if (id === undefined) continue;
+      // A one-to-one reference holds one child. Keep the last one if several rows share an owner.
+      byOwner.set(id, [child]);
+    }
+    return byOwner;
   }
-  // V8 over-allocates arrays that grow via `.push()`. `OneToManyCollection._buildView` freezes them in place,
-  // so trim multi-child lists before the collection retains those extra slots. `forEach` avoids allocating
-  // a `[key, value]` tuple per owner when iterating the map.
-  if (many) byOwner.forEach(trimList);
-  return byOwner;
-}
 
-/**
- * Replaces a multi-child list with an exact-sized copy so a collection doesn't freeze extra `.push()` slots.
- *
- * Uses `(list, ownerId, map)` order to match `Map.prototype.forEach`'s `(value, key, map)` callback signature so
- * callers can pass `map.forEach(trimList)` directly without allocating a closure.
- */
-function trimList<U>(list: U[], ownerId: DbId, map: Map<DbId, U[]>): void {
-  if (list.length > 1) {
-    map.set(ownerId, [...list]);
-  }
+  // Allocate each owner's child array once at its exact length because collections freeze it in place.
+  return groupByExact(children, (child) =>
+    getForeignKeyDbId(child, ownerMeta, otherFieldName, otherColumnName, isPoly),
+  );
 }

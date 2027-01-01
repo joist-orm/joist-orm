@@ -137,6 +137,66 @@ export function groupBy<T, Y = T, K = string>(list: readonly T[], fn: (x: T) => 
   return result;
 }
 
+/**
+ * Groups `items` by `getKey`, skipping `undefined` keys, and allocates each group's array at its exact length.
+ *
+ * Use this when callers retain or freeze the grouped arrays, because `.push()` over-allocates in V8 (1 -> 19 slots).
+ */
+export function groupByExact<T, K>(items: readonly T[], getKey: (item: T) => K | undefined): Map<K, T[]> {
+  const len = items.length;
+  const groups = new Map<K, number | T[]>();
+  if (len === 0) return groups as Map<K, T[]>;
+  // Store each key's head index in `groups` and link item indexes through `next` (`-1` ends a list) with
+  // running `counts`. Walking backward prepends each index so the second loop reads items in input order.
+  // I.e. for `[b0(a1), b1(a2), b2(a1)]`: `a1` gets `groups(a1) = 0`, `next[0] = 2`, `next[2] = -1`, `counts[0] = 2`.
+  const next = new Int32Array(len);
+  const counts = new Int32Array(len);
+  // Hold the active run's `(lastKey, lastHead)` in locals so clustered rows skip `Map.get`/`Map.set` until the key changes.
+  let lastKey: K | undefined;
+  let lastHead = -1;
+  for (let i = len - 1; i >= 0; i--) {
+    const key = getKey(items[i]);
+    if (key === undefined) continue;
+    if (lastHead !== -1 && key === lastKey) {
+      next[i] = lastHead;
+      counts[i] = counts[lastHead] + 1;
+      lastHead = i;
+      continue;
+    }
+    if (lastHead !== -1) groups.set(lastKey!, lastHead);
+    const prev = groups.get(key) as number | undefined;
+    if (prev === undefined) {
+      next[i] = -1;
+      counts[i] = 1;
+    } else {
+      next[i] = prev;
+      counts[i] = counts[prev] + 1;
+    }
+    lastKey = key;
+    lastHead = i;
+  }
+  if (lastHead !== -1) groups.set(lastKey!, lastHead);
+  // Replace each key's head index in `groups` with its exact-sized `T[]` so we don't allocate a second `Map`.
+  groups.forEach((head, key, map) => {
+    const headIdx = head as number;
+    const count = counts[headIdx];
+    if (count === 1) {
+      map.set(key, [items[headIdx]]);
+    } else if (count === 2) {
+      map.set(key, [items[headIdx], items[next[headIdx]]]);
+    } else {
+      const list = new Array<T>(count);
+      let idx = headIdx;
+      for (let k = 0; k < count; k++) {
+        list[k] = items[idx];
+        idx = next[idx];
+      }
+      map.set(key, list);
+    }
+  });
+  return groups as Map<K, T[]>;
+}
+
 export function indexBy<T, Y = T, K = string>(list: T[], fn: (x: T) => K, valueFn?: (x: T) => Y): Map<K, Y> {
   const result = new Map<K, Y>();
   list.forEach((o) => {

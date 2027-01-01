@@ -110,7 +110,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     const data = getInstanceData(entity);
     // Adopt any `#loadedRelations` target while skipping `getProperties` fake instances (see `OneToManyCollection`).
     const loaded = !data.isNewEntity
-      ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.fieldName)
+      ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.#field)
       : undefined;
     this.#value = loaded !== undefined ? loaded[0] : data.isOrWasNew ? undefined : unloaded;
   }

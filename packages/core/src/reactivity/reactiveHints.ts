@@ -566,7 +566,7 @@ export async function followReverseHint(
             case "m2m": {
               if (field.kind === "o2m" || !field.derived) {
                 // Read `loadedMembers` or `#loadedRelations` directly so we neither allocate wrappers nor build `.get` views.
-                const members = getEmInternalApi(c.em).loadedRelations.getMembers(c, fieldName);
+                const members = getEmInternalApi(c.em).loadedRelations.getMembers(c, field);
                 if (members !== undefined) {
                   next.addMembers(members, fieldExcludesSoftDeleted(field));
                   handledCurrent = true;
@@ -575,7 +575,7 @@ export async function followReverseHint(
               break;
             }
             case "o2o": {
-              const target = getEmInternalApi(c.em).loadedRelations.getOne(c, fieldName, false);
+              const target = getEmInternalApi(c.em).loadedRelations.getOne(c, field, false);
               if (target !== unloaded) {
                 if (target !== undefined) next.add(target);
                 handledCurrent = true;

@@ -3148,11 +3148,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         }
       }
       // Copy uninstantiated loaded relations into the forked EM without instantiating wrappers on either side.
-      oldEm.#loadedRelations.forEachForEntity(oldEntity, (fieldName, children) => {
-        newEm.#loadedRelations.set(
+      oldEm.#loadedRelations.forEachForEntity(oldEntity, (relationIndex, children) => {
+        newEm.#loadedRelations.setByIndex(
           newEntity,
-          fieldName,
-          children.length === 0 ? EMPTY_FROZEN : (children as readonly Entity[]).map(mapEntity),
+          relationIndex,
+          children.length === 0 ? children : (children as readonly Entity[]).map(mapEntity),
         );
       });
     }

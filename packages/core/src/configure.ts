@@ -364,6 +364,25 @@ function hookUpBaseTypeAndSubTypes(metas: EntityMetadata[]): void {
     }
     m.fieldsByIndex = fields;
   }
+  // Assign a zero-based `relationStoreIndex` per field name across each base type and its subtypes.
+  // Subtypes share one `rootTypeIndex`, so they share one slot per relation name in `EntityRelationStore`.
+  for (const m of metas) {
+    if (m.baseType) continue;
+    const indexes = new Map<string, number>();
+    const family = m.baseSelfAndSubMetas!;
+    for (const member of family) {
+      for (const [name, field] of Object.entries(member.allFields)) {
+        if (field.kind !== "o2m" && field.kind !== "o2o" && field.kind !== "m2m") continue;
+        let idx = indexes.get(name);
+        if (idx === undefined) {
+          idx = indexes.size;
+          indexes.set(name, idx);
+        }
+        field.relationStoreIndex = idx;
+        if (member.fields[name]) member.fields[name].relationStoreIndex = idx;
+      }
+    }
+  }
 }
 
 /** Copy/pastes base AsyncDefaults onto subtypes, so that subtypes can have their own default dependencies. */

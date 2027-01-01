@@ -114,7 +114,7 @@ import { type WriteFn } from "src/logging/FactoryLogger.ts";
 import { noopFieldLogger } from "src/logging/FieldLogger.ts";
 import { type ReactionWalk } from "src/logging/ReactionLogger.ts";
 import type { EntityMetrics } from "src/metrics/EntityMetrics.ts";
-import { newEntity } from "src/newEntity.ts";
+import { getAllocator, newEntity } from "src/newEntity.ts";
 import { resetFactoryCreated } from "src/newTestInstance.ts";
 import { PluginManager } from "src/PluginManager.ts";
 import { isSelectAllFilter } from "src/queries/find/scopes.ts";
@@ -2561,10 +2561,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     const overwriteExisting = options?.overwriteExisting === true;
 
     const count = rowData.rowCount;
+    if (count === 0) return [];
     const entities = new Array(count);
     // Look up each row's entity in the root type's map by `DbId` (see `IdentityMap.ofType`).
     const loaded = this.#identityMap.ofType(maybeBaseMeta);
     const expectedIdType = maybeBaseMeta.idDbType === "int" ? "number" : "string";
+    // Non-inherited types always hydrate the same concrete class, so resolve the allocator once per query.
+    const fixedAllocator =
+      maybeBaseMeta.inheritanceType === undefined ? getAllocator(asConcreteCstr(maybeBaseMeta.cstr)) : undefined;
     let hasNewEntity = false;
     let refreshedMetas: Set<EntityMetadata> | undefined;
     for (let i = 0; i < count; i++) {
@@ -2580,10 +2584,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // See if this is already in our UoW
       let entity = loaded.get(dbId) as unknown as T;
       if (!entity) {
-        // Look for __class from the driver telling us which subtype to instantiate
-        const meta = findConcreteMeta(maybeBaseMeta, rowData, i);
-        // Pass `isNew: false` because this entity is already in the database
-        entity = newEntity(this, asConcreteCstr(meta.cstr), false) as T;
+        // Pass `isNew: false` because this entity is already in the database.
+        if (fixedAllocator !== undefined) {
+          entity = new fixedAllocator(this, false) as T;
+        } else {
+          // Look for __class from the driver telling us which subtype to instantiate
+          const meta = findConcreteMeta(maybeBaseMeta, rowData, i);
+          entity = newEntity(this, asConcreteCstr(meta.cstr), false) as T;
+        }
         const instanceData = getInstanceData(entity);
         instanceData.rowData = rowData;
         instanceData.rowIndex = i;
@@ -2591,7 +2599,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // Register the entity by `DbId` and leave `data.id` unset so `__values` stays empty
         // until a caller reads `id`.
         loaded.set(dbId, entity as any);
-        this.#doRegister(entity as any, meta);
+        this.#doRegister(entity as any, instanceData);
         hasNewEntity = true;
       } else if (overwriteExisting) {
         // Usually if the entity already exists, we don't write over it, but in this case we assume that
@@ -3327,7 +3335,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
       this.#identityMap.setByDbId(meta, dbId, entity as any);
     }
-    this.#doRegister(entity as any);
+    this.#doRegister(entity as any, data);
 
     // api will be undefined during getFakeInstance
     const api = getEmInternalApi(this);
@@ -3377,9 +3385,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    *
    * This adds the entity to `#identityMap`'s entity lists, but not its ID maps, because each caller adds its own IDs.
    */
-  #doRegister(entity: Entity, meta?: EntityMetadata): void {
-    meta ??= getMetadata(entity);
-    this.#identityMap.register(meta, entity, getInstanceData(entity));
+  #doRegister(entity: Entity, instanceData: InstanceData): void {
+    this.#identityMap.register(instanceData.metadata, entity, instanceData);
     if (this.#identityMap.entities.length >= this.entityLimit) {
       const topTypes = this.#identityMap
         .entityGroups()
@@ -4538,11 +4545,6 @@ function getNow(): Date {
 
 /** Given a `row` from the db, resolves the CTI/STI subtype, if applicable. */
 function findConcreteMeta(maybeBaseMeta: EntityMetadata, rowData: RowData, rowIndex: number): EntityMetadata {
-  // Common case of no CTI or STI inheritance; only probe __class for CTI metas so that
-  // lazy/columnar stores don't pay a missing-column lookup per row for regular entities
-  if (maybeBaseMeta.inheritanceType === undefined) {
-    return maybeBaseMeta;
-  }
   const __class = rowData.get(rowIndex, "__class");
   if (!__class && maybeBaseMeta.inheritanceType !== "sti") {
     return maybeBaseMeta;

@@ -66,14 +66,18 @@ export function stateOf(entity: Entity): EntityState {
 
 export type ReadWordName = "__readFields" | `__readFields${number}`;
 
+// Cache word names so `BaseEntity` and `fields.ts` avoid allocating a template string on each
+// lookup for entities with more than 64 fields (`word >= 2`).
+const readWordNames: ReadWordName[] = ["__readFields", "__readFields1", "__readFields2", "__readFields3"];
+
 /**
  * Returns the name of an entity's `word`-th first-read word, i.e. `__readFields` and then `__readFields1`.
  *
  * Generated getters use these names as literals. The `BaseEntity` constructor and the functions
- * in `fields.ts` build them at runtime.
+ * in `fields.ts` look them up at runtime for entities with more than 64 fields.
  */
 export function readWordName(word: number): ReadWordName {
-  return word === 0 ? "__readFields" : `__readFields${word}`;
+  return (readWordNames[word] ??= `__readFields${word}`);
 }
 
 /**

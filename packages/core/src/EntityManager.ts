@@ -3595,8 +3595,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return this.#em.#merging?.has(entity) ?? false;
     }
 
+    getJoinRows(joinTableName: string): JoinRows | undefined {
+      return this.#em.#joinRows[joinTableName];
+    }
+
     joinRows(m2m: ManyToManyLike): JoinRows {
-      return getOrSet(this.#em.#joinRows, m2m.joinTableName, () => new JoinRows(this.#em, m2m, this.rm));
+      return (this.#em.#joinRows[m2m.joinTableName] ??= new JoinRows(this.#em, m2m, this.rm));
     }
 
     get loadedRelations() {
@@ -3795,6 +3799,8 @@ export interface EntityManagerInternalApi {
 
   /** Type-indexed canonical membership, including entities hidden from public reads. */
   getEntities<T extends Entity>(type: MaybeAbstractEntityConstructor<T>): readonly T[];
+  /** Returns the `JoinRows` for `joinTableName`, or `undefined` if this `EntityManager` has not created one yet. */
+  getJoinRows(joinTableName: string): JoinRows | undefined;
   joinRows: (m2m: ManyToManyLike) => JoinRows;
 
   /** Pending m2o changes for unloaded targets (see `PendingPercolateMap`). */

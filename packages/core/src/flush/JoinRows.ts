@@ -59,8 +59,8 @@ function isNewColumn(value: JoinColumnValue): boolean {
 export class JoinRows {
   // Tracks the number of rows currently stored in `#index` so `size` and `isEmpty` stay O(1) without a `Set`.
   #rowCount = 0;
-  // Tracks rows whose `op` is `Pending` or `Flushed` so `hasPendingTodo`, `toTodo`, `hasChanges`, and
-  // `resetAfterFlushed` skip scanning completed join rows.
+  // Tracks rows whose `op` is `Pending` or `Flushed` so change checks and flush helpers skip
+  // scanning completed join rows.
   readonly #pendingRows = new Set<JoinRow>();
   readonly #index: ManyToManyIndex;
   readonly #em: EntityManager;
@@ -143,24 +143,29 @@ export class JoinRows {
   }
 
   /** Return any "old values" for a m2m collection that might need reactivity checks. */
-  removedFor(m2m: ManyToManyLike, e1: Entity): JoinColumnValue[] {
-    const { otherColumnName } = m2m;
+  removedFor(m2m: ManyToManyLike, e1: Entity): readonly JoinColumnValue[] {
     // I.e. if we did `t1.books.remove(b1)` find all join rows that have
-    // `tag_id=t1`, are marked for deletion, and then `.map` them to the removed book.
-    const removedRows = this.#index.getOthers(m2m.columnName, e1).filter((r) => r.deleted);
-    return removedRows.map((r) => r.columns[otherColumnName]);
+    // `tag_id=t1`, are marked for deletion, and then map them to the removed book.
+    return this.#matchingOthers(m2m, e1, isRemovedRow);
   }
 
-  addedFor(m2m: ManyToManyLike, e1: Entity): JoinColumnValue[] {
-    const { otherColumnName } = m2m;
-    const addedRows = this.#index
-      .getOthers(m2m.columnName, e1)
-      .filter(
-        (r) =>
-          ((!r.persisted && r.op === JoinRowOperation.Pending) || r.op === JoinRowOperation.Flushed) &&
-          r.deleted !== true,
-      );
-    return addedRows.map((r) => r.columns[otherColumnName]);
+  addedFor(m2m: ManyToManyLike, e1: Entity): readonly JoinColumnValue[] {
+    return this.#matchingOthers(m2m, e1, isAddedRow);
+  }
+
+  /** Returns whether `entity` has any added or removed join rows on `columnName`. */
+  hasChangesFor(columnName: string, entity: Entity): boolean {
+    // Every added or removed row stays in `#pendingRows` until `resetAfterFlushed` marks it `Completed`.
+    if (this.#pendingRows.size === 0) return false;
+    const map = this.#index.getRowMap(columnName, entity);
+    if (!map) return false;
+    // Scan the smaller collection. An entity with many rows (i.e. a popular tag) stays fast when
+    // only a few rows changed. An entity with few rows stays fast during bulk edits.
+    const rows = this.#pendingRows.size < map.size ? this.#pendingRows : map.values();
+    for (const row of rows) {
+      if (row.columns[columnName] === entity && (isAddedRow(row) || isRemovedRow(row))) return true;
+    }
+    return false;
   }
 
   /** Adds an existing join row to this table. */
@@ -404,6 +409,25 @@ export class JoinRows {
     return false;
   }
 
+  /** Returns matching joined values for `e1` without copying or sorting unchanged rows. */
+  #matchingOthers(m2m: ManyToManyLike, e1: Entity, predicate: (row: JoinRow) => boolean): readonly JoinColumnValue[] {
+    if (this.#pendingRows.size === 0) return EMPTY_FROZEN;
+    const map = this.#index.getRowMap(m2m.columnName, e1);
+    if (!map) return EMPTY_FROZEN;
+    const { columnName, otherColumnName } = m2m;
+    // Scan the smaller collection so we never copy or sort `e1`'s unchanged rows.
+    const rows = this.#pendingRows.size < map.size ? this.#pendingRows : map.values();
+    let matched: JoinRow[] | undefined;
+    for (const row of rows) {
+      if (row.columns[columnName] === e1 && predicate(row)) {
+        (matched ??= []).push(row);
+      }
+    }
+    if (!matched) return EMPTY_FROZEN;
+    if (matched.length > 1) this.#index.sortRows(columnName, matched);
+    return matched.map((r) => r.columns[otherColumnName]);
+  }
+
   /** Returns the `DbId` for `row`'s `columnName`: an entity's `DbId`, or the enum's numeric ID. */
   #dbValue(row: JoinRow, columnName: string): number {
     const value = row.columns[columnName];
@@ -538,15 +562,24 @@ class ManyToManyIndex {
     return this.#indexes[m2m.columnName].get(e1)?.get(e2);
   }
 
+  /** Returns the join-row map for `(columnName, entity)`, or `undefined` if `entity` has no entry (may be empty). */
+  getRowMap(columnName: string, entity: JoinColumnValue): ReadonlyMap<JoinColumnValue, JoinRow> | undefined {
+    return this.#indexes[columnName].get(entity);
+  }
+
   /** Cheat and use the index to return "the other entities" for `entity`. */
   getOthers(columnName: string, entity: JoinColumnValue): readonly JoinRow[] {
     // It's empty m2m collection won't have any other entities, and so no index entries
     const map = this.#indexes[columnName].get(entity);
     if (!map || map.size === 0) return EMPTY_FROZEN;
+    return this.sortRows(columnName, Array.from(map.values()));
+  }
+
+  /** Sorts `rows` in place in stable join-row-id (or target-id) order. */
+  sortRows(columnName: string, rows: JoinRow[]): JoinRow[] {
     // Sort for a stable order regardless of how many batches contributed rows — the underlying
     // Map preserves insertion order, which depends on DataLoader timing and is non-deterministic
     // across processes. New rows (no key yet) sort last.
-    const rows = Array.from(map.values());
     if (this.#m2m.hasJoinTableId) {
       // Sort by join-row id.
       return rows.sort((a, b) => (a.id ?? Infinity) - (b.id ?? Infinity));
@@ -582,4 +615,22 @@ class ManyToManyIndex {
   ): void {
     index.get(e1)?.delete(e2);
   }
+}
+
+/** Returns whether `row` represents a removed join-table link that has not finished flushing. */
+function isRemovedRow(row: JoinRow): boolean {
+  // Exclude `Completed` rows. Deleted rows keep `deleted = true` after a flush or an external
+  // delete on reload, so they would otherwise report as local changes.
+  return row.deleted === true && row.op !== JoinRowOperation.Completed;
+}
+
+/** Returns whether `row` represents a newly added join-table link that has not finished flushing. */
+function isAddedRow(row: JoinRow): boolean {
+  // Pending rows require `!persisted` so removing and re-adding a persisted row does not count
+  // as an add. Flushed inserts already have `persisted = true`, so `Flushed` matches any
+  // non-deleted row until `resetAfterFlushed` marks it `Completed`.
+  return (
+    ((!row.persisted && row.op === JoinRowOperation.Pending) || row.op === JoinRowOperation.Flushed) &&
+    row.deleted !== true
+  );
 }

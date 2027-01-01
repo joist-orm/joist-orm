@@ -827,6 +827,214 @@ describe("ManyToManyCollection", () => {
       a2.tags.add(newTag(em, 1));
       expect(a1.changes.tags.hasChanged).toBe(false);
     });
+
+    it("reports no tag change after a forced reload sees an external deletion", async () => {
+      // Given a persisted book with one loaded tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ id: 1, book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      const [tag] = book.tags.get;
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      // And another writer deletes the join row in the database
+      await deleteBookToTag(1);
+      // When we force-reload the book's tags
+      await book.populate({ hint: "tags", forceReload: true });
+      // Then the book no longer has the tag, and the book and the tag do not report a local change
+      expect(book.tags.get).toEqual([]);
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      expect(book.changes.tags.added).toEqual([]);
+      expect(book.changes.tags.removed).toEqual([]);
+      expect(tag.changes.books.hasChanged).toBe(false);
+      expect(tag.changes.fields).toEqual([]);
+      expect(tag.changes.books.removed).toEqual([]);
+    });
+
+    it("clears a tag change when a caller removes a newly added tag before flush", async () => {
+      // Given a persisted book with unloaded tags and an unassigned tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1");
+      const tag = await em.load(Tag, "t:1");
+      // When we add the tag to the book and then remove it before flush
+      book.tags.add(tag);
+      expect(book.changes.tags.hasChanged).toBe(true);
+      expect(book.changes.fields).toEqual(["tags"]);
+      book.tags.remove(tag);
+      // Then the book and the tag do not report a change
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      expect(book.changes.tags.added).toEqual([]);
+      expect(book.changes.tags.removed).toEqual([]);
+      expect(tag.changes.books.hasChanged).toBe(false);
+      expect(tag.changes.fields).toEqual([]);
+    });
+
+    it("clears a tag change when a caller re-adds a removed persisted tag before flush", async () => {
+      // Given a persisted book with one loaded tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      const [tag] = book.tags.get;
+      // When we remove the tag and then add it back before flush
+      book.tags.remove(tag);
+      expect(book.changes.tags.hasChanged).toBe(true);
+      expect(book.changes.fields).toEqual(["tags"]);
+      book.tags.add(tag);
+      // Then the book and the tag do not report a change
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      expect(book.changes.tags.added).toEqual([]);
+      expect(book.changes.tags.removed).toEqual([]);
+      expect(tag.changes.books.hasChanged).toBe(false);
+      expect(tag.changes.fields).toEqual([]);
+    });
+
+    it("reports no tag change on an unchanged book with loaded tags when another book edits its tags", async () => {
+      // Given two persisted books that each have a loaded tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 1 });
+      const em = newEntityManager();
+      const [b1, b2] = await em.loadAll(Book, ["b:1", "b:2"], "tags");
+      const [t1, t2] = await em.loadAll(Tag, ["t:1", "t:2"]);
+      // When the second book swaps its tag
+      b2.tags.remove(t1);
+      b2.tags.add(t2);
+      // Then the first book reports no tag change while the second book does
+      expect(b1.changes.tags.hasChanged).toBe(false);
+      expect(b1.changes.fields).toEqual([]);
+      expect(b2.changes.tags.hasChanged).toBe(true);
+      expect(b2.changes.fields).toEqual(["tags"]);
+    });
+
+    it("reports a change on both sides when a caller edits a tag's unloaded books", async () => {
+      // Given a persisted book linked to t1 and an unlinked t2, without loading either collection
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertTag({ name: "t2" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1");
+      const [t1, t2] = await em.loadAll(Tag, ["t:1", "t:2"]);
+      // When t1 removes the book and t2 adds the book from the tag side
+      t1.books.remove(book);
+      t2.books.add(book);
+      // Then the book and both tags report the relation change through hasChanged and fields
+      expect(book.changes.tags.hasChanged).toBe(true);
+      expect(book.changes.fields).toEqual(["tags"]);
+      expect(book.changes.tags.added).toMatchEntity([t2]);
+      expect(book.changes.tags.removed).toMatchEntity([t1]);
+      expect(t1.changes.books.hasChanged).toBe(true);
+      expect(t1.changes.fields).toEqual(["books"]);
+      expect(t2.changes.books.hasChanged).toBe(true);
+      expect(t2.changes.fields).toEqual(["books"]);
+    });
+
+    it("keeps a flushed tag removal observable in afterCommit and clears it after flush", async () => {
+      // Given a persisted book with one loaded tag
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1", "tags");
+      const [tag] = book.tags.get;
+      book.transientFields.afterCommitCheckTagsChanged = undefined;
+      // When we remove the tag and flush
+      book.tags.remove(tag);
+      await em.flush();
+      // Then afterCommit observed the removal, and after flush the book and the tag report no change
+      expect(book.transientFields.afterCommitCheckTagsChanged).toBe(true);
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      expect(book.changes.tags.removed).toEqual([]);
+      expect(tag.changes.books.hasChanged).toBe(false);
+      expect(tag.changes.fields).toEqual([]);
+      expect(tag.changes.books.removed).toEqual([]);
+    });
+
+    it("reports a change on a tag with more existing books than changed links", async () => {
+      // Given a tag linked to three loaded books and a fourth unlinked book
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBook({ title: "b2", author_id: 1 });
+      await insertBook({ title: "b3", author_id: 1 });
+      await insertBook({ title: "b4", author_id: 1 });
+      await insertTag({ name: "t1" });
+      await insertBookToTag({ book_id: 1, tag_id: 1 });
+      await insertBookToTag({ book_id: 2, tag_id: 1 });
+      await insertBookToTag({ book_id: 3, tag_id: 1 });
+      const em = newEntityManager();
+      const tag = await em.load(Tag, "t:1", "books");
+      const b4 = await em.load(Book, "b:4", "tags");
+      const [b1, b2, b3] = tag.books.get;
+      // When we link the fourth book to the tag (1 pending change vs. 4 links on the tag)
+      b4.tags.add(tag);
+      // Then the tag and fourth book report the change while the unchanged books do not
+      expect(tag.changes.books.hasChanged).toBe(true);
+      expect(tag.changes.fields).toEqual(["books"]);
+      expect(b4.changes.tags.hasChanged).toBe(true);
+      expect(b4.changes.fields).toEqual(["tags"]);
+      expect(b1.changes.tags.hasChanged).toBe(false);
+      expect(b2.changes.tags.hasChanged).toBe(false);
+      expect(b3.changes.tags.hasChanged).toBe(false);
+    });
+
+    it("clears a flushed tag addition after flush completes", async () => {
+      // Given a persisted book and an unassigned tag
+      const em = newEntityManager();
+      const book = newBook(em);
+      const tag = newTag(em, { name: "t1" });
+      await em.flush();
+      book.transientFields.afterCommitCheckTagsChanged = undefined;
+      // When we add the tag and flush
+      book.tags.add(tag);
+      await em.flush();
+      // Then afterCommit observed the addition, and after flush the book and the tag report no change
+      expect(book.transientFields.afterCommitCheckTagsChanged).toBe(true);
+      expect(book.changes.tags.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      expect(book.changes.tags.added).toEqual([]);
+      expect(tag.changes.books.hasChanged).toBe(false);
+      expect(tag.changes.fields).toEqual([]);
+    });
+
+    it("reflects a later tag addition on a captured changes status without creating join rows early", async () => {
+      // Given a persisted book and an unassigned tag before Joist loads or edits books_to_tags
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertTag({ name: "t1" });
+      const em = newEntityManager();
+      const book = await em.load(Book, "b:1");
+      const tag = await em.load(Tag, "t:1");
+      // When we capture book.changes.tags and check hasChanged and fields
+      const status = book.changes.tags;
+      expect(status.hasChanged).toBe(false);
+      expect(book.changes.fields).toEqual([]);
+      // Then the EntityManager still has no JoinRows for books_to_tags
+      expect((em as any).__api.getJoinRows("books_to_tags")).toBeUndefined();
+      // When we add the tag to the book
+      book.tags.add(tag);
+      // Then the captured status reports the new tag
+      expect(status.hasChanged).toBe(true);
+      expect(status.added).toMatchEntity([tag]);
+      expect(book.changes.fields).toEqual(["tags"]);
+    });
   });
 
   describe("touchOnChange", () => {

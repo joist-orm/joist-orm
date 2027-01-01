@@ -24,7 +24,7 @@ To generate entities, set `DATABASE_URL=sqlite:./app.db`, or `databaseUrl` in `j
 
 ## Transactions
 
-SQLite allows one transaction per connection, so flushes take turns:
+SQLite allows one write transaction at a time, even with several connections, so flushes take turns:
 
 - Flushes from several EntityManagers can overlap. Each one waits for the one before it.
 - Inside an open transaction, don't wait for another EntityManager to write. It waits for your transaction to finish, so

@@ -29,11 +29,17 @@ export interface SqliteDriverOpts {
 /**
  * SQLite over better-sqlite3.
  *
- * Create one driver per database connection, and share it between `EntityManager`s. SQLite allows one transaction per
- * connection, so the driver makes `EntityManager`s take turns to write (see `#takeTurn`).
+ * Create one driver per database, and share it between `EntityManager`s. The driver makes them take turns to write (see
+ * `#takeTurn`).
  *
- * While one `EntityManager` has an open transaction, other `EntityManager`s can read its uncommitted rows, because they
- * share the connection.
+ * We don't use a pool of connections, because it wouldn't let two `EntityManager`s write at the same time. SQLite locks
+ * the whole database for a write transaction, even when the other writer has its own connection. better-sqlite3 also
+ * waits for that lock synchronously. I.e. if em1's transaction awaits a hook, em2's `BEGIN IMMEDIATE` blocks the event
+ * loop, so the hook can't finish, and em2 fails with `SQLITE_BUSY`.
+ *
+ * The cost of one connection is that while one `EntityManager` has an open transaction, the others can read its
+ * uncommitted rows. A second connection for reads would avoid this, except for `:memory:` databases, because each
+ * connection to `:memory:` opens its own empty database.
  */
 export class SqliteDriver implements Driver<Database.Database> {
   /** SQLite doesn't have `unnest`. It also runs in this process, so batching finds wouldn't save round trips. */

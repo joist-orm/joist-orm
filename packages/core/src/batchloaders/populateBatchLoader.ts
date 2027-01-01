@@ -18,7 +18,7 @@ import {
   compileHintPlan,
 } from "src/loading/CompiledHintPlan.ts";
 import { type LoadHint, isUnloadedM2o, m2oNotPeekable, peekCompiledM2o } from "src/loading/loadHints.ts";
-import { queueSqlJoinLoad } from "src/loading/sqlJoin/sqlJoinLoader.ts";
+import { getSqlJoinPlanIfRunnable, queueSqlJoinLoad } from "src/loading/sqlJoin/sqlJoinLoader.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { hasBeforeGetField } from "src/PluginManager.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
@@ -107,6 +107,7 @@ function loadStep(
   step: CompiledHintStep,
   promises: Promise<unknown>[],
 ): void {
+  // Choose the loader once per step. Keep its loops and `collectChildren` synchronous to avoid per-entity async overhead.
   switch (step.kind) {
     case "m2o":
       return loadM2o(ctx, entities, step, promises);
@@ -141,6 +142,7 @@ function loadM2o(
       const peeked = peekCompiledM2o(entity, step, api);
       if (peeked !== m2oNotPeekable) {
         if (isUnloadedM2o(peeked)) {
+          // Keep every source entity so `checkNotFoundM2os` can preload each reference if a shared target is missing.
           (dbIds ??= []).push(peeked);
           (peekedM2oEntities ??= []).push(entity);
         }
@@ -161,10 +163,10 @@ function loadM2o(
   }
 
   if (dbIds !== undefined) {
-    const runSqlJoin = step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx);
-    // Deduplicate once up front when running SQL joins so fan-in `m2o` batches do not copy duplicate IDs into
-    // every SQL-join `BatchLoader` and `collectEntitiesByDbIds`.
-    const ids = runSqlJoin ? maybeDedupe(dbIds) : dbIds;
+    const joinPlan = getSqlJoinPlanIfRunnable(api, step.sqlJoinPlan, canPeek);
+    // Deduplicate once because every nested query and `collectEntitiesByDbIds` reuse these IDs.
+    // I.e. three books by the same author need only one author ID in each SQL-join batch.
+    const ids = joinPlan ? maybeDedupe(dbIds) : dbIds;
     const firstHopPromise = loadBatchLoader(em, step.otherMeta)
       .loadAll(ids)
       .then(() => {
@@ -175,11 +177,11 @@ function loadM2o(
     // `IdentityMap` stay out of `ids` and `collectEntitiesByDbIds`, so `deliverSqlJoinLoad` does not mark their
     // nested relations empty. `populateCompiledLayer` still walks those cached targets and loads their unloaded
     // nested relations.
-    if (runSqlJoin) {
+    if (joinPlan) {
       queueSqlJoinLoad(
         em,
         api,
-        step.sqlJoinPlan!,
+        joinPlan,
         ids,
         firstHopPromise,
         () => collectEntitiesByDbIds(api, step.otherMeta, ids),
@@ -203,6 +205,7 @@ function loadOther(
     const entity = entities[i];
     const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
     if (!relation || typeof relation.load !== "function") {
+      // A polymorphic hint may apply to only some entities in the batch. I.e. `author@Book` skips non-books.
       if (step.isPoly) continue;
       throw new Error(`Invalid load hint '${step.key}' on ${entity}`);
     }
@@ -258,17 +261,17 @@ function loadReverseFk(
 
   const loader = reverseFkBatchLoader(em, step.ownerMeta, step.field);
   const firstHopPromise = loader.loadAll(parents);
-  // Queue nested SQL-join queries alongside this load for `parents` (the persisted roots that have not loaded
-  // this relation yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached
-  // children (which another transaction may have moved in Postgres), and `populateCompiledLayer` loads any
-  // unloaded nested relations for those roots per hop.
-  if (step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx)) {
+  const joinPlan = getSqlJoinPlanIfRunnable(api, step.sqlJoinPlan, ctx.canPeek);
+  // Queue nested queries alongside this load only for `parents`, excluding roots with cached children.
+  // Another transaction may have moved a cached child, so the join could miss it and Joist could mark its relations empty.
+  // `populateCompiledLayer` loads those children's nested relations one hop at a time (see `deliverReverseFkQuery`).
+  if (joinPlan) {
     const rootDbIds = new Array<DbId>(parents.length);
     for (let i = 0; i < parents.length; i++) rootDbIds[i] = getDbId(parents[i])!;
     queueSqlJoinLoad(
       em,
       api,
-      step.sqlJoinPlan,
+      joinPlan,
       rootDbIds,
       firstHopPromise,
       () => collectChildren(ctx, parents, step),
@@ -277,19 +280,6 @@ function loadReverseFk(
   } else {
     promises.push(firstHopPromise);
   }
-}
-
-/** Returns `true` when `em.populate` can issue parallel SQL-join queries for `ctx` instead of loading hop by hop. */
-function canRunSqlJoinLoad(ctx: PopulateContext): boolean {
-  return (
-    // SQL-join delivery skips loaded relations and writes directly to `#loadedRelations`, bypassing field hooks.
-    ctx.canPeek &&
-    // Postgres does not have uncommitted writes or percolation edits yet, so SQL joins would miss moved children.
-    !ctx.api.hasPendingWrites &&
-    ctx.api.pendingPercolate.isEmpty &&
-    // Joined intermediate tables bypass `beforeFind` hooks for those intermediate entity types.
-    !ctx.api.pluginManager.hasHook("beforeFind")
-  );
 }
 
 /** Collects the unique loaded children of `entities` for `step` so the next layer can populate `step.nested`. */
@@ -331,7 +321,7 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
       return next;
     }
     case "o2o": {
-      // Each child's FK points to at most one parent, and `entities` are unique, so skip allocating a `Set`.
+      // As with `o2m` above, each child appears at most once, so we can skip the `Set`.
       const next: Entity[] = [];
       for (let i = 0; i < entities.length; i++) {
         const child = ctx.api.loadedRelations.getOneOrFail(entities[i], step.key);

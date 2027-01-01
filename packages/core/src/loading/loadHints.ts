@@ -1,7 +1,7 @@
 import { getInstanceData } from "src/BaseEntity.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
 import { type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
-import { type EntityMetadata, getMetadata } from "src/EntityMetadata.ts";
+import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { isSoftDeleted } from "src/fields.ts";
 import { type InstanceData, isDeleted, stateOf } from "src/InstanceData.ts";
 import type { DbId } from "src/keys.ts";
@@ -311,21 +311,49 @@ export function isUnloadedM2o(peeked: PeekedM2o): peeked is DbId {
  * Returns the target's `DbId` when it is not in memory, or `m2oNotPeekable` when the caller must read `entity[key]`.
  */
 export function peekUncreatedM2o(entity: Entity, key: string): PeekedM2o {
+  const instanceData = getInstanceData(entity);
+  return peekUncreatedM2oField(
+    entity,
+    instanceData,
+    key,
+    instanceData.metadata.allFields[key],
+    undefined,
+    undefined,
+    getEmInternalApi(instanceData.em),
+  );
+}
+
+/**
+ * Like `peekUncreatedM2o`, resolves an uncreated `m2o` when the caller already has `instanceData`,
+ * `field`, `columnName`, `otherMeta`, and `api` (i.e. across consecutive entities in `followReverseHint`).
+ */
+export function peekUncreatedM2oField(
+  entity: Entity,
+  instanceData: InstanceData,
+  key: string,
+  field: Field | undefined,
+  columnName: string | undefined,
+  otherMeta: EntityMetadata | undefined,
+  api: EntityManagerInternalApi,
+): PeekedM2o {
   // Materialized m2os may hold a preloaded `undefined` value.
   if (stateOf(entity).__relations?.[key] !== undefined) return m2oNotPeekable;
-  const instanceData = getInstanceData(entity);
   // New entities have no DB row and rely on `ManyToOneReference` for initialization.
   if (instanceData.isOrWasNew) return m2oNotPeekable;
-  const field = instanceData.metadata.allFields[key];
   // Fall back for `field.derived` (`ReactiveReference` uses reactive loading) and `field.assertUnchanged`
   // (must run read-drift checks in `getField`).
   if (!field || field.kind !== "m2o" || field.derived || field.assertUnchanged) {
     return m2oNotPeekable;
   }
-  const api = getEmInternalApi(instanceData.em);
   // Fall back when a plugin registers `beforeGetField` so `entity[key]` runs the plugin's read hooks.
   if ((api.pluginManager.fieldReadHooks & hasBeforeGetField) !== 0) return m2oNotPeekable;
-  return peekM2oFromStorage(instanceData, key, field.serde.columns[0].columnName, field.otherMetadata(), api);
+  return peekM2oFromStorage(
+    instanceData,
+    key,
+    columnName ?? field.serde.columns[0].columnName,
+    otherMeta ?? field.otherMetadata(),
+    api,
+  );
 }
 
 /**

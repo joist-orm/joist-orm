@@ -493,25 +493,55 @@ export class ReactionsManager {
     const seen = new Map<string, Set<Entity>>();
     const groups: ReactiveActionGroup[] = [];
     const walksToLog: ReactionWalk[] | undefined = isLogging ? [] : undefined;
-    let asyncWalks: { r: Reactable; sources: Set<Entity> }[] | undefined;
-    let walkPromises: Promise<Entity[]>[] | undefined;
+    let reverseItems: { r: Reactable; sources: Set<Entity> }[] | undefined;
 
-    // Skip `Promise.all` when a pass only touches same-entity reactables. Run multi-hop walks
-    // concurrently so DataLoader batches their queries, then collect results in snapshot order.
     for (const item of snapshot) {
-      const { r, sources } = item;
-      if (r.path.length === 0) {
-        this.#collectGroup(r, sources, sources, seen, groups, walksToLog);
+      // Collect same-entity reactables before reverse walks so dispatch order stays identical whether
+      // a reverse walk resolves synchronously in memory or asynchronously from Postgres.
+      if (item.r.path.length === 0) {
+        this.#collectGroup(item.r, item.sources, item.sources, seen, groups, walksToLog);
       } else {
-        (asyncWalks ??= []).push(item);
-        (walkPromises ??= []).push(followReverseHint(r.name, sources, r.path));
+        (reverseItems ??= []).push(item);
       }
     }
-    if (walkPromises !== undefined && asyncWalks !== undefined) {
-      const walkedEntities = await Promise.all(walkPromises);
-      for (let i = 0; i < asyncWalks.length; i++) {
-        const { r, sources } = asyncWalks[i];
-        this.#collectGroup(r, sources, walkedEntities[i], seen, groups, walksToLog);
+
+    if (reverseItems !== undefined) {
+      let pendingWalks:
+        | { r: Reactable; sources: Set<Entity>; walked: Set<Entity> | Promise<Set<Entity>> }[]
+        | undefined;
+      let walkPromises: Promise<Set<Entity>>[] | undefined;
+      try {
+        for (let i = 0; i < reverseItems.length; i++) {
+          const { r, sources } = reverseItems[i];
+          const walked = followReverseHint(sources, r.path);
+          // Skip `Promise.all` when every walk resolves in memory. Run async multi-hop walks concurrently so DataLoader
+          // batches their queries, then collect pending walks in snapshot order.
+          if (walked instanceof Promise) {
+            (pendingWalks ??= []).push({ r, sources, walked });
+            (walkPromises ??= []).push(walked);
+          } else if (pendingWalks !== undefined) {
+            // Queue sync walks behind earlier async walks so `groups` and `walksToLog` stay in snapshot order
+            // regardless of which relations are in memory.
+            pendingWalks.push({ r, sources, walked });
+          } else {
+            this.#collectGroup(r, sources, walked, seen, groups, walksToLog);
+          }
+        }
+      } catch (err) {
+        // Attach no-op handlers so an earlier async walk does not become an unhandled rejection if a later walk throws.
+        if (walkPromises !== undefined) {
+          for (let i = 0; i < walkPromises.length; i++) walkPromises[i].catch(() => {});
+        }
+        throw err;
+      }
+      if (walkPromises !== undefined && pendingWalks !== undefined) {
+        const resolved = await Promise.all(walkPromises);
+        let asyncIndex = 0;
+        for (let i = 0; i < pendingWalks.length; i++) {
+          const { r, sources, walked } = pendingWalks[i];
+          const entities = walked instanceof Promise ? resolved[asyncIndex++] : walked;
+          this.#collectGroup(r, sources, entities, seen, groups, walksToLog);
+        }
       }
     }
 

@@ -1,9 +1,10 @@
 import { getForeignKeyDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
+import { buildEntityLoadQuery } from "src/batchloaders/loadBatchLoader.ts";
 import { getMetadataForType } from "src/configure.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
-import { type ManyToOneField, type ParsedFindQuery, addTablePerClassJoinsAndClassTag, kq } from "src/index.ts";
+import { type ManyToOneField, kq } from "src/index.ts";
 import { type RecursiveParentsCollectionImpl } from "src/relations/RecursiveCollection.ts";
 import { abbreviation, maybeDedupe } from "src/utils.ts";
 
@@ -28,41 +29,29 @@ export function recursiveParentsBatchLoader<T extends Entity, U extends Entity>(
     );
 
     const alias = abbreviation(meta.tableName);
-    const query: ParsedFindQuery = {
-      selects: [`"${alias}".*`],
-      tables: [
-        // We still select directly from our table, and join into the CTE so that we
-        // can use `addTablePerClassJoinsAndClassTag` to get inheritance added for free.
-        { alias, join: "primary", table: meta.tableName },
-        {
-          alias: `${alias}_cte`,
-          join: "inner",
-          table: `${alias}_cte`,
-          col1: `${kq(alias)}.id`,
-          col2: `${alias}_cte.id`,
-        },
-      ],
-      orderBys: [{ alias, column: "id", order: "ASC" }],
-      ctes: [
-        {
-          alias: `${alias}_cte`,
-          query: {
-            kind: "raw",
-            // b is our base case, which is the immediate parents of the children we're loading,
-            // and r is the recursive case of finding their parents.
-            sql: `
+    const cteAlias = `${alias}_cte`;
+    const query = buildEntityLoadQuery(meta, [
+      // Select from the entity table and join the CTE so `buildEntityLoadQuery` omits lazy columns and adds CTI joins.
+      { alias, join: "primary", table: meta.tableName },
+      { alias: cteAlias, join: "inner", table: cteAlias, col1: `${kq(alias)}.id`, col2: `${cteAlias}.id` },
+    ]);
+    query.ctes = [
+      {
+        alias: cteAlias,
+        query: {
+          kind: "raw",
+          // b is our base case, which is the immediate parents of the children we're loading,
+          // and r is the recursive case of finding their parents.
+          sql: `
               SELECT b.id, b.${columnName} FROM ${kq(meta.tableName)} b WHERE b.id = ANY(?)
               UNION
-              SELECT r.id, r.${columnName} FROM ${kq(meta.tableName)} r JOIN ${alias}_cte ON r.id = ${alias}_cte.${columnName}
+              SELECT r.id, r.${columnName} FROM ${kq(meta.tableName)} r JOIN ${cteAlias} ON r.id = ${cteAlias}.${columnName}
             `,
-            bindings: [immediateParentIds],
-          },
-          recursive: true,
+          bindings: [immediateParentIds],
         },
-      ],
-    };
-
-    addTablePerClassJoinsAndClassTag(query, meta, alias, true);
+        recursive: true,
+      },
+    ];
 
     const api = getEmInternalApi(em);
     const rowData = await api.executeFindRowData(meta, recursiveParentsOperation, query, {});

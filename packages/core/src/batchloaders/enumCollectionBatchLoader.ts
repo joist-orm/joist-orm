@@ -1,5 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
+import { joinTableOrderBy } from "src/batchloaders/manyToManyBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type ManyToManyLike, type ParsedFindQuery } from "src/index.ts";
@@ -15,7 +16,7 @@ export function enumCollectionBatchLoader(em: EntityManager, collection: ManyToM
 }
 
 async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities: Entity[]): Promise<void> {
-  const { meta, columnName, otherColumnName, joinTableName, hasJoinTableId } = collection;
+  const { meta, columnName, joinTableName } = collection;
   const api = getEmInternalApi(em);
   const joinRows = api.joinRows(collection);
 
@@ -36,13 +37,7 @@ async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities
         },
       ],
     },
-    // Id-less join tables have no surrogate id to order by, so order by the FK columns instead.
-    orderBys: hasJoinTableId
-      ? [{ alias, column: "id", order: "ASC" }]
-      : [
-          { alias, column: columnName, order: "ASC" },
-          { alias, column: otherColumnName, order: "ASC" },
-        ],
+    orderBys: joinTableOrderBy(collection, alias),
   };
 
   const rows = await api.executeFind(meta, enumCollectionLoadOperation, query, { limit: undefined });

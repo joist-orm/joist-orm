@@ -324,6 +324,24 @@ describe("RecursiveCollection", () => {
         { firstName: "a5" },
       ]);
     });
+
+    it("does not populate an unrelated mentor's mentees when a descendant is reassigned in memory", async () => {
+      // Given a1 mentors a2, and a3 separately mentors a4
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2", mentor_id: 1 });
+      await insertAuthor({ first_name: "a3" });
+      await insertAuthor({ first_name: "a4", mentor_id: 3 });
+      const em = newEntityManager();
+      // And a1, a2, and a3 are loaded while a3's mentees stay unloaded
+      const [a1, a2, a3] = await em.loadAll(Author, ["a:1", "a:2", "a:3"]);
+      // And the caller reassigns a2's mentor to a3 in memory
+      a2.mentor.set(a3);
+      // When the caller loads a1's recursive mentees
+      await a1.menteesRecursive.load();
+      // Then a3's mentees remain unloaded, and loading them returns both a4 and a2
+      expect(a3.mentees.isLoaded).toBe(false);
+      expect(await a3.mentees.load()).toMatchEntity([{ firstName: "a4" }, { firstName: "a2" }]);
+    });
   });
 
   describe("children o2o", () => {

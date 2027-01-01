@@ -104,8 +104,14 @@ async function loadBatch<U extends Entity>(
   otherDelivery?.finish();
 }
 
-/** Id-less join tables use both FK columns for stable ordering. */
-export function joinTableOrderBy(collection: ManyToManyLike, alias: string): ParsedFindQuery["orderBys"] {
+/**
+ * Build `ORDER BY` clauses so Postgres returns join-table rows in a stable order.
+ * Orders by `id`, or by both FK columns when the join table doesn't have an `id` column.
+ */
+export function joinTableOrderBy(
+  collection: { readonly hasJoinTableId: boolean; readonly columnName: string; readonly otherColumnName: string },
+  alias: string,
+): ParsedFindQuery["orderBys"] {
   return collection.hasJoinTableId
     ? [{ alias, column: "id", order: "ASC" }]
     : [

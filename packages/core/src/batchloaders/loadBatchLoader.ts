@@ -60,18 +60,23 @@ export function loadBatchLoader(
   });
 }
 
-/** Apply the same lazy-column projection and CTI joins to direct and nested entity loads. */
+/**
+ * Build an entity SELECT query with CTI joins, omitting any lazy columns.
+ * Callers can pass a `WHERE` condition and opt out of the default `ORDER BY id`.
+ */
 export function buildEntityLoadQuery(
   meta: EntityMetadata,
   tables: ParsedTable[],
-  condition: ParsedExpressionCondition,
+  condition?: ParsedExpressionCondition,
   orderById = true,
 ): ParsedFindQuery {
   const alias = tables[0].alias;
   const query: ParsedFindQuery = {
     selects: meta.hasLazyColumns ? lazyExcludedSelects(meta, alias) : [`"${alias}".*`],
     tables,
-    condition: { kind: "exp", op: "and", conditions: [condition] },
+    ...(condition !== undefined
+      ? { condition: condition.kind === "exp" ? condition : { kind: "exp", op: "and", conditions: [condition] } }
+      : undefined),
     orderBys: orderById ? [{ alias, column: "id", order: "ASC" }] : [],
   };
   addTablePerClassJoinsAndClassTag(query, meta, alias, true);

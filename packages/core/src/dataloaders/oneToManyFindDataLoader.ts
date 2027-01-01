@@ -1,9 +1,9 @@
 import type DataLoader from "dataloader";
 import { getForeignKeyDbId } from "src/BaseEntity.ts";
+import { buildEntityLoadQuery } from "src/batchloaders/loadBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import type { DbId } from "src/keys.ts";
-import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
 import type { OneToManyCollection } from "src/relations/OneToManyCollection.ts";
 import type { OneToManyLargeCollection } from "src/relations/OneToManyLargeCollection.ts";
 import { abbreviation } from "src/utils.ts";
@@ -29,51 +29,45 @@ export function oneToManyFindDataLoader<T extends Entity, U extends Entity>(
     async (keys) => {
       const { em } = collection.entity;
 
-      const meta = collection.otherMeta;
-      const alias = abbreviation(meta.tableName);
+      const otherMeta = collection.otherMeta;
+      const alias = abbreviation(otherMeta.tableName);
       const otherColumnName = collection.otherColumnName;
-      const query: ParsedFindQuery = {
-        selects: [`"${alias}".*`],
-        tables: [{ alias, join: "primary", table: meta.tableName }],
+      const otherField = otherMeta.allFields[collection.otherFieldName];
+      // Use the field's alias suffix because a CTI base table may hold the inherited foreign key.
+      const fkAlias = `${alias}${otherField.aliasSuffix}`;
+      const query = buildEntityLoadQuery(otherMeta, [{ alias, join: "primary", table: otherMeta.tableName }], {
         // Or together `where (id = X and author_id = Y)`
-        condition: {
+        kind: "exp",
+        op: "or",
+        conditions: keys.map((key) => ({
           kind: "exp",
-          op: "or",
-          conditions: keys.map((key) => ({
-            kind: "exp",
-            op: "and",
-            conditions: [
-              {
-                kind: "column",
-                alias,
-                column: "id",
-                dbType: collection.otherMeta.idDbType,
-                cond: { kind: "eq", value: key.otherId },
-              },
-              {
-                kind: "column",
-                alias,
-                column: otherColumnName,
-                dbType: collection.meta.idDbType,
-                cond: { kind: "eq", value: key.ownerId },
-              },
-            ],
-          })),
-        },
-        orderBys: [{ alias, column: "id", order: "ASC" }],
-      };
-
-      addTablePerClassJoinsAndClassTag(query, meta, alias, true);
-      // Skip maybeAddOrderBy b/c we're only returning 1 result
-      // maybeAddNotSoftDeleted(conditions, meta, alias, "include");
+          op: "and",
+          conditions: [
+            {
+              kind: "column",
+              alias,
+              column: "id",
+              dbType: otherMeta.idDbType,
+              cond: { kind: "eq", value: key.otherId },
+            },
+            {
+              kind: "column",
+              alias: fkAlias,
+              column: otherColumnName,
+              dbType: collection.meta.idDbType,
+              cond: { kind: "eq", value: key.ownerId },
+            },
+          ],
+        })),
+      });
 
       const api = getEmInternalApi(em);
-      const rows = await api.executeFind(collection.otherMeta, oneToManyFindOperation, query, {});
-      api.hydrate(collection.otherMeta.cstr, rows);
+      const rowData = await api.executeFindRowData(otherMeta, oneToManyFindOperation, query, {});
+      api.hydrateAndFinalize(otherMeta.cstr, rowData);
 
-      const isPoly = collection.otherMeta.allFields[collection.otherFieldName].kind === "poly";
+      const isPoly = otherField.kind === "poly";
       return keys.map((k) => {
-        const other = api.getEntityByDbId<U>(collection.otherMeta, k.otherId);
+        const other = api.getEntityByDbId<U>(otherMeta, k.otherId);
         // We may have fetched `other` for a different parent in our batch
         const ownerDbId =
           other && getForeignKeyDbId(other, collection.meta, collection.otherFieldName, otherColumnName, isPoly);

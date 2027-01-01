@@ -22,7 +22,7 @@ import { queueSqlJoinLoad } from "src/loading/sqlJoin/sqlJoinLoader.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { hasBeforeGetField } from "src/PluginManager.ts";
 import { getRelationFromMaybePolyKey } from "src/reactivity/reactiveHints.ts";
-import { EMPTY_FROZEN, fail, maybeDedupe } from "src/utils.ts";
+import { EMPTY_FROZEN, assertNever, fail, maybeDedupe } from "src/utils.ts";
 
 export const populateOperation = "populate";
 
@@ -64,29 +64,13 @@ export function populateBatchLoader(
   });
 }
 
-/** `populateCompiledLayer` passes this shared batch state to each step populator. */
+/** `populateCompiledLayer` shares this batch state across all steps and nested layers. */
 type PopulateContext = {
   readonly em: EntityManager;
   readonly api: EntityManagerInternalApi;
   readonly noBeforeGetField: boolean;
   readonly forceReload: boolean | undefined;
   readonly opts: { forceReload?: boolean };
-};
-
-/**
- * Defines how `populateCompiledLayer` populates one `CompiledHintStep` kind across a batch of entities.
- *
- * Each step kind puts its per-entity loops in synchronous `load` and `collectChildren` methods. Synchronous methods
- * let V8 avoid async-function overhead in the hot loops while `populateCompiledLayer` stays generic.
- */
-type StepPopulator<S extends CompiledHintStep = CompiledHintStep> = {
-  /** Queues unloaded relations for `entities` into `promises`, wiring results once each batch settles. */
-  load(ctx: PopulateContext, entities: readonly Entity[], step: S, promises: Promise<unknown>[]): void;
-  /**
-   * Returns the unique loaded child entities of `step` across unique `entities` so the next layer can populate
-   * `step.nested`.
-   */
-  collectChildren(ctx: PopulateContext, entities: readonly Entity[], step: S): readonly Entity[];
 };
 
 /** Populates one layer of `plan` for every entity in `entities`, then recurses into any nested steps. */
@@ -98,8 +82,7 @@ async function populateCompiledLayer(
   const { steps } = plan;
   const promises: Promise<unknown>[] = [];
   for (let s = 0; s < steps.length; s++) {
-    const step = steps[s];
-    stepPopulators[step.kind].load(ctx, entities, step as never, promises);
+    loadStep(ctx, entities, steps[s], promises);
   }
   if (promises.length > 0) await Promise.all(promises);
 
@@ -107,181 +90,195 @@ async function populateCompiledLayer(
   for (let s = 0; s < steps.length; s++) {
     const step = steps[s];
     if (step.nested === undefined) continue;
-    const nextEntities = stepPopulators[step.kind].collectChildren(ctx, entities, step as never);
+    const nextEntities = collectChildren(ctx, entities, step);
     if (nextEntities.length === 0) continue;
     (nestedPromises ??= []).push(populateCompiledLayer(ctx, nextEntities, step.nested));
   }
   if (nestedPromises !== undefined) await Promise.all(nestedPromises);
 }
 
-const m2oPopulator: StepPopulator<CompiledM2oStep> = {
-  load(ctx, entities, step, promises) {
-    const { em, api, noBeforeGetField, forceReload, opts } = ctx;
-    let dbIds: DbId[] | undefined;
-    let relationsToPreload: { preload(): void }[] | undefined;
-    let peekedM2oEntities: Entity[] | undefined;
+/**
+ * Queue loads for one step across the batch. Each loader wires up its results when its batch settles.
+ * Keep the per-entity loops here and in `collectChildren` synchronous to avoid async-function overhead in V8.
+ */
+function loadStep(
+  ctx: PopulateContext,
+  entities: readonly Entity[],
+  step: CompiledHintStep,
+  promises: Promise<unknown>[],
+): void {
+  switch (step.kind) {
+    case "m2o":
+      return loadM2o(ctx, entities, step, promises);
+    case "o2m":
+    case "o2o":
+    case "m2m":
+      return loadReverseRelation(ctx, entities, step, promises);
+    case "other":
+      return loadOther(ctx, entities, step, promises);
+    default:
+      return assertNever(step);
+  }
+}
 
-    for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      // Peek uncreated `m2o`s directly from the identity map to avoid allocating `ManyToOneReference` wrappers.
-      // Skip peeking on `forceReload` (which must bypass the identity map) or when a `beforeGetField` hook must run.
-      if (!forceReload && noBeforeGetField) {
-        const peeked = peekCompiledM2o(entity, step, api);
-        if (peeked !== m2oNotPeekable) {
-          if (isUnloadedM2o(peeked)) {
-            (dbIds ??= []).push(peeked);
-            (peekedM2oEntities ??= []).push(entity);
+/** Load missing targets by FK, then preload any existing reference wrappers. */
+function loadM2o(
+  ctx: PopulateContext,
+  entities: readonly Entity[],
+  step: CompiledM2oStep,
+  promises: Promise<unknown>[],
+): void {
+  const { em, api, noBeforeGetField, forceReload, opts } = ctx;
+  let dbIds: DbId[] | undefined;
+  let relationsToPreload: { preload(): void }[] | undefined;
+  let peekedM2oEntities: Entity[] | undefined;
+
+  for (let i = 0; i < entities.length; i++) {
+    const entity = entities[i];
+    // Peek uncreated `m2o`s directly from the identity map to avoid allocating `ManyToOneReference` wrappers.
+    // Skip peeking on `forceReload` (which must bypass the identity map) or when a `beforeGetField` hook must run.
+    if (!forceReload && noBeforeGetField) {
+      const peeked = peekCompiledM2o(entity, step, api);
+      if (peeked !== m2oNotPeekable) {
+        if (isUnloadedM2o(peeked)) {
+          (dbIds ??= []).push(peeked);
+          (peekedM2oEntities ??= []).push(entity);
+        }
+        continue;
+      }
+    }
+    const relation = (entity as any)[step.key];
+    if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
+    if (!entity.isNewEntity) {
+      const dbId = getForeignKeyDbId(entity, step.otherMeta, step.key, step.columnName);
+      if (dbId !== undefined) {
+        (dbIds ??= []).push(dbId);
+        (relationsToPreload ??= []).push(relation);
+        continue;
+      }
+    }
+    promises.push(relation.load(opts));
+  }
+
+  if (dbIds !== undefined) {
+    const runSqlJoin = step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx);
+    // Deduplicate once up front when running SQL joins so fan-in `m2o` batches do not copy duplicate IDs into
+    // every SQL-join `BatchLoader` and `collectEntitiesByDbIds`.
+    const ids = runSqlJoin ? maybeDedupe(dbIds) : dbIds;
+    const firstHopPromise = loadBatchLoader(em, step.otherMeta)
+      .loadAll(ids)
+      .then(() => {
+        if (relationsToPreload !== undefined) preloadAll(relationsToPreload);
+        if (peekedM2oEntities !== undefined) checkNotFoundM2os(api, step, peekedM2oEntities);
+      });
+    // Queue nested SQL-join queries alongside this load for the unloaded target IDs (`ids`). Targets already in
+    // `IdentityMap` stay out of `ids` and `collectEntitiesByDbIds`, so `deliverSqlJoinLoad` does not mark their
+    // nested relations empty. `populateCompiledLayer` still walks those cached targets and loads their unloaded
+    // nested relations.
+    if (runSqlJoin) {
+      queueSqlJoinLoad(
+        em,
+        api,
+        step.sqlJoinPlan!,
+        ids,
+        firstHopPromise,
+        () => collectEntitiesByDbIds(api, step.otherMeta, ids),
+        promises,
+      );
+    } else {
+      promises.push(firstHopPromise);
+    }
+  }
+}
+
+/** Return the unique loaded children of these unique parents so the next layer can populate `step.nested`. */
+function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step: CompiledHintStep): readonly Entity[] {
+  switch (step.kind) {
+    case "m2o": {
+      const { api, noBeforeGetField, forceReload } = ctx;
+      const next = new Set<Entity>();
+      for (let i = 0; i < entities.length; i++) {
+        const entity = entities[i];
+        if (!forceReload && noBeforeGetField) {
+          const peeked = peekCompiledM2o(entity, step, api);
+          if (peeked !== m2oNotPeekable) {
+            if (isUnloadedM2o(peeked)) fail(`${entity}.${step.key} was not loaded during populate`);
+            if (peeked !== undefined) next.add(peeked);
+            continue;
           }
-          continue;
         }
+        const child = (entity as any)[step.key].getWithDeleted;
+        if (child != null) next.add(child);
       }
-      const relation = (entity as any)[step.key];
-      if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
-      if (!entity.isNewEntity) {
-        const dbId = getForeignKeyDbId(entity, step.otherMeta, step.key, step.columnName);
-        if (dbId !== undefined) {
-          (dbIds ??= []).push(dbId);
-          (relationsToPreload ??= []).push(relation);
-          continue;
-        }
-      }
-      promises.push(relation.load(opts));
+      return next.size === 0 ? EMPTY_FROZEN : [...next];
     }
+    case "o2m": {
+      // Each child's FK points to at most one parent, and `entities` are unique, so push straight into an array
+      // without allocating a `Set`.
+      const next: Entity[] = [];
+      for (let i = 0; i < entities.length; i++) {
+        const entity = entities[i];
+        // `getMembersOrFail` reads `loadedMembers` or `#loadedRelations` directly to avoid sorting and freezing `.get`
+        // views while keeping deleted rows (see `getRawChildValue`).
+        const members = ctx.api.loadedRelations.getMembersOrFail(entity, step.key);
+        if (Array.isArray(members)) {
+          for (let j = 0; j < members.length; j++) next.push(members[j]);
+        } else {
+          members.forEach((e) => next.push(e));
+        }
+      }
+      return next;
+    }
+    case "o2o": {
+      // Each child's FK points to at most one parent, and `entities` are unique, so skip allocating a `Set`.
+      const next: Entity[] = [];
+      for (let i = 0; i < entities.length; i++) {
+        const child = ctx.api.loadedRelations.getOneOrFail(entities[i], step.key);
+        if (child != null) next.push(child);
+      }
+      return next;
+    }
+    case "m2m": {
+      const next = new Set<Entity>();
+      for (let i = 0; i < entities.length; i++) {
+        addChildren(next, ctx.api.loadedRelations.getMembersOrFail(entities[i], step.key));
+      }
+      return next.size === 0 ? EMPTY_FROZEN : [...next];
+    }
+    case "other": {
+      const next = new Set<Entity>();
+      for (let i = 0; i < entities.length; i++) {
+        addChildren(next, getRawChildValue(entities[i], step));
+      }
+      return next.size === 0 ? EMPTY_FROZEN : [...next];
+    }
+  }
+}
 
-    if (dbIds !== undefined) {
-      const runSqlJoin = step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx);
-      // Deduplicate once up front when running SQL joins so fan-in `m2o` batches do not copy duplicate IDs into
-      // every SQL-join `BatchLoader` and `collectEntitiesByDbIds`.
-      const ids = runSqlJoin ? maybeDedupe(dbIds) : dbIds;
-      const firstHopPromise = loadBatchLoader(em, step.otherMeta)
-        .loadAll(ids)
-        .then(() => {
-          if (relationsToPreload !== undefined) preloadAll(relationsToPreload);
-          if (peekedM2oEntities !== undefined) checkNotFoundM2os(api, step, peekedM2oEntities);
-        });
-      // Queue nested SQL-join queries alongside this load for the unloaded target IDs (`ids`). Targets already in
-      // `IdentityMap` stay out of `ids` and `collectEntitiesByDbIds`, so `deliverSqlJoinLoad` does not mark their
-      // nested relations empty. `populateCompiledLayer` still walks those cached targets and loads their unloaded
-      // nested relations.
-      if (runSqlJoin) {
-        queueSqlJoinLoad(
-          em,
-          api,
-          step.sqlJoinPlan!,
-          ids,
-          firstHopPromise,
-          () => collectEntitiesByDbIds(api, step.otherMeta, ids),
-          promises,
-        );
-      } else {
-        promises.push(firstHopPromise);
-      }
+/** Let derived, polymorphic, and custom relations load their own dependencies. */
+function loadOther(
+  ctx: PopulateContext,
+  entities: readonly Entity[],
+  step: CompiledOtherStep,
+  promises: Promise<unknown>[],
+): void {
+  const { forceReload, opts } = ctx;
+  for (let i = 0; i < entities.length; i++) {
+    const entity = entities[i];
+    const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
+    if (!relation || typeof relation.load !== "function") {
+      if (step.isPoly) continue;
+      throw new Error(`Invalid load hint '${step.key}' on ${entity}`);
     }
-  },
-
-  collectChildren(ctx, entities, step) {
-    const { api, noBeforeGetField, forceReload } = ctx;
-    const next = new Set<Entity>();
-    for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      if (!forceReload && noBeforeGetField) {
-        const peeked = peekCompiledM2o(entity, step, api);
-        if (peeked !== m2oNotPeekable) {
-          if (isUnloadedM2o(peeked)) fail(`${entity}.${step.key} was not loaded during populate`);
-          if (peeked !== undefined) next.add(peeked);
-          continue;
-        }
-      }
-      const child = (entity as any)[step.key].getWithDeleted;
-      if (child != null) next.add(child);
-    }
-    return next.size === 0 ? EMPTY_FROZEN : [...next];
-  },
-};
+    if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
+    // Derived relations and properties customize populate loading via `PopulateLoadable.loadForPopulate`.
+    promises.push(
+      typeof relation.loadForPopulate === "function" ? relation.loadForPopulate(opts) : relation.load(opts),
+    );
+  }
+}
 
 type ReverseRelationStep = CompiledO2mStep | CompiledO2oStep | CompiledM2mStep;
-
-const o2mPopulator: StepPopulator<CompiledO2mStep> = {
-  load: loadReverseRelation,
-  collectChildren(ctx, entities, step) {
-    // Each child's FK points to at most one parent, and `entities` are unique, so push straight into an array
-    // without allocating a `Set`.
-    const next: Entity[] = [];
-    for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      // `getMembersOrFail` reads `loadedMembers` or `#loadedRelations` directly to avoid sorting and freezing `.get`
-      // views while keeping deleted rows (see `getRawChildValue`).
-      const members = ctx.api.loadedRelations.getMembersOrFail(entity, step.key);
-      if (Array.isArray(members)) {
-        for (let j = 0; j < members.length; j++) next.push(members[j]);
-      } else {
-        members.forEach((e) => next.push(e));
-      }
-    }
-    return next;
-  },
-};
-
-const o2oPopulator: StepPopulator<CompiledO2oStep> = {
-  load: loadReverseRelation,
-  collectChildren(ctx, entities, step) {
-    // Each child's FK points to at most one parent, and `entities` are unique, so skip allocating a `Set`.
-    const next: Entity[] = [];
-    for (let i = 0; i < entities.length; i++) {
-      const child = ctx.api.loadedRelations.getOneOrFail(entities[i], step.key);
-      if (child != null) next.push(child);
-    }
-    return next;
-  },
-};
-
-const m2mPopulator: StepPopulator<CompiledM2mStep> = {
-  load: loadReverseRelation,
-  collectChildren(ctx, entities, step) {
-    const next = new Set<Entity>();
-    for (let i = 0; i < entities.length; i++) {
-      addChildren(next, ctx.api.loadedRelations.getMembersOrFail(entities[i], step.key));
-    }
-    return next.size === 0 ? EMPTY_FROZEN : [...next];
-  },
-};
-
-const otherPopulator: StepPopulator<CompiledOtherStep> = {
-  load(ctx, entities, step, promises) {
-    const { forceReload, opts } = ctx;
-    for (let i = 0; i < entities.length; i++) {
-      const entity = entities[i];
-      const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
-      if (!relation || typeof relation.load !== "function") {
-        if (step.isPoly) continue;
-        throw new Error(`Invalid load hint '${step.key}' on ${entity}`);
-      }
-      if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
-      // Derived relations and properties customize populate loading via `PopulateLoadable.loadForPopulate`.
-      promises.push(
-        typeof relation.loadForPopulate === "function" ? relation.loadForPopulate(opts) : relation.load(opts),
-      );
-    }
-  },
-
-  collectChildren(_ctx, entities, step) {
-    const next = new Set<Entity>();
-    for (let i = 0; i < entities.length; i++) {
-      addChildren(next, getRawChildValue(entities[i], step));
-    }
-    return next.size === 0 ? EMPTY_FROZEN : [...next];
-  },
-};
-
-const stepPopulators: {
-  [K in CompiledHintStep["kind"]]: StepPopulator<Extract<CompiledHintStep, { kind: K }>>;
-} = {
-  m2o: m2oPopulator,
-  o2m: o2mPopulator,
-  o2o: o2oPopulator,
-  m2m: m2mPopulator,
-  other: otherPopulator,
-};
 
 /**
  * Queues unloaded `o2m`, `o2o`, or `m2m` relations for `entities` in one `loadAll()` batch call.
@@ -326,7 +323,7 @@ function loadReverseRelation(
         step.sqlJoinPlan,
         rootDbIds,
         firstHopPromise,
-        () => stepPopulators[step.kind].collectChildren(ctx, parents, step as never),
+        () => collectChildren(ctx, parents, step),
         promises,
       );
     } else {

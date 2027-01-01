@@ -216,8 +216,8 @@ function collectQueries(parent: Parent, plan: CompiledHintPlan, queries: SqlJoin
         query.hasChildren = collectQueries(child, step.nested, queries);
       }
     } else if (step.kind === "m2o") {
-      // The previous hop already loaded the back-reference's target. `m2oPopulator` still reads the target
-      // from memory and walks any nested hints.
+      // The previous hop already loaded the back-reference's target. For deeper hints, `collectChildren`
+      // reads the target from memory and `populateCompiledLayer` walks those hints.
       // EXISTS reads the current table directly, so it cannot follow an inherited FK on a CTI base table.
       if (step.key === parent.backRef || meta.allFields[step.key]?.aliasSuffix !== "") continue;
       // For an m2o root we have the target IDs, but EXISTS still needs the target table to read the next FK.

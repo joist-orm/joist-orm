@@ -27,15 +27,14 @@ import { EMPTY_FROZEN, assertNever, fail, maybeDedupe } from "src/utils.ts";
 export const populateOperation = "populate";
 
 /**
- * Returns the `BatchLoader` for populating `hint` on entities of type `meta`.
+ * Returns a `BatchLoader` that populates `hint` for entities of type `meta`.
  *
- * Each `(meta, hint, forceReload)` combination gets its own batch so `populateBatchLoader` compiles `hint` once for
- * the whole batch. Separate batches also prevent a derived relation's `.load()` from deadlocking when it calls
- * `em.populate` for its own dependencies. Concurrent calls with different hints still coalesce overlapping SQL
- * queries at the relation batchloaders.
+ * Keying batches by `(meta, hint, forceReload)` lets Joist compile `hint` once per batch. Separate batches also
+ * prevent a deadlock when a derived relation calls `em.populate` inside its `.load()` to fetch its dependencies.
+ * Concurrent calls with different hints still share SQL queries at the underlying relation batchloaders.
  *
- * I.e. two hints can share a first-hop query in `reverseFkBatchLoader` even when only one requests a second hop.
- * Joist loads the second hop only for the first-hop children of that caller.
+ * I.e. populating `books` for one author and `{ books: "reviews" }` for another shares one `books` query in
+ * `reverseFkBatchLoader`. Joist then loads `reviews` only for the second caller's books.
  */
 export function populateBatchLoader(
   em: EntityManager,
@@ -65,7 +64,7 @@ export function populateBatchLoader(
   });
 }
 
-/** `populateCompiledLayer` shares this batch state across all steps and nested layers. */
+/** Shared state for one `populateBatchLoader` batch, passed down through every step and nested layer. */
 type PopulateContext = {
   readonly em: EntityManager;
   readonly api: EntityManagerInternalApi;
@@ -73,7 +72,7 @@ type PopulateContext = {
   readonly opts: { forceReload?: boolean };
 };
 
-/** Populates one layer of `plan` for every entity in `entities`, then recurses into any nested steps. */
+/** Loads every step in this layer of `plan` for `entities`, then populates any nested layers on their children. */
 async function populateCompiledLayer(
   ctx: PopulateContext,
   entities: readonly Entity[],
@@ -98,8 +97,9 @@ async function populateCompiledLayer(
 }
 
 /**
- * Queue loads for one step across the batch. Each loader wires up its results when its batch settles.
- * Keep the per-entity loops here and in `collectChildren` synchronous to avoid async-function overhead in V8.
+ * Dispatches one `CompiledHintStep` to its relation loader and pushes any pending batch promises onto `promises`.
+ *
+ * This function and `collectChildren` stay synchronous so V8 avoids async-function overhead in the per-entity loops.
  */
 function loadStep(
   ctx: PopulateContext,
@@ -122,7 +122,7 @@ function loadStep(
   }
 }
 
-/** Load missing targets by FK, then preload any existing reference wrappers. */
+/** Queues batch loads for unloaded `m2o` targets by FK and preloads existing reference wrappers when they settle. */
 function loadM2o(
   ctx: PopulateContext,
   entities: readonly Entity[],
@@ -191,7 +191,7 @@ function loadM2o(
   }
 }
 
-/** Let derived, polymorphic, and custom relations load their own dependencies. */
+/** Queues loads for derived, polymorphic, and custom relations, delegating to each relation's own loader. */
 function loadOther(
   ctx: PopulateContext,
   entities: readonly Entity[],
@@ -215,10 +215,11 @@ function loadOther(
 }
 
 /**
- * Load `step.key` for persisted entities that haven't loaded it yet. `forceReload` includes those that have.
- * Each batch key pairs an entity with its join-table FK column so both sides can share one query.
+ * Queues a many-to-many batch load for every persisted entity in `entities` that needs `step.key` loaded.
  *
- * I.e. `book.tags` queues the book with `book_id`, while `tag.books` queues the tag with `tag_id`.
+ * Each batch key pairs an entity with its join-table FK column so both sides of the relation share one query.
+ *
+ * I.e. `book.tags` queues a book with `book_id`, while `tag.books` queues a tag with `tag_id`.
  */
 function loadM2m(
   ctx: PopulateContext,
@@ -236,10 +237,10 @@ function loadM2m(
 }
 
 /**
- * Queues unloaded `o2m` or `o2o` relations for `entities` in one `loadAll()` batch call.
+ * Queues unloaded `o2m` or `o2o` relations for `entities` in a single `reverseFkBatchLoader` batch call.
  *
- * The batchloader delivers results directly to existing relation wrappers or stores them in `#loadedRelations` for
- * uninstantiated relations.
+ * When the query settles, the batchloader populates existing relation wrappers and stores uninstantiated relations
+ * in `#loadedRelations`.
  */
 function loadReverseFk(
   ctx: PopulateContext,
@@ -278,7 +279,7 @@ function loadReverseFk(
   }
 }
 
-/** Returns whether `em.populate` can run parallel SQL-join loads for `ctx` instead of per-hop loading. */
+/** Returns `true` when `em.populate` can issue parallel SQL-join queries for `ctx` instead of loading hop by hop. */
 function canRunSqlJoinLoad(ctx: PopulateContext): boolean {
   return (
     // SQL-join delivery skips loaded relations and writes directly to `#loadedRelations`, bypassing field hooks.
@@ -291,7 +292,7 @@ function canRunSqlJoinLoad(ctx: PopulateContext): boolean {
   );
 }
 
-/** Return the unique loaded children of these unique parents so the next layer can populate `step.nested`. */
+/** Collects the unique loaded children of `entities` for `step` so the next layer can populate `step.nested`. */
 function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step: CompiledHintStep): readonly Entity[] {
   switch (step.kind) {
     case "m2o": {
@@ -355,7 +356,11 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
   }
 }
 
-/** Skip new entities even on `forceReload` because they have no database rows to load. */
+/**
+ * Returns `true` when `entity` needs `key` loaded from the database.
+ *
+ * New entities always return `false`, even on `forceReload`, because they have no rows in the database yet.
+ */
 function needsRelationLoad(ctx: PopulateContext, entity: Entity, key: string): boolean {
   return (
     !getInstanceData(entity).isNewEntity && (ctx.opts.forceReload || !ctx.api.loadedRelations.isLoaded(entity, key))
@@ -363,8 +368,10 @@ function needsRelationLoad(ctx: PopulateContext, entity: Entity, key: string): b
 }
 
 /**
- * Returns `true` if `relation` is already loaded (unless `forceReload` is true). Otherwise calls `preload()`
- * synchronously and returns `true` if preloaded data is available.
+ * Returns `true` if `relation` can skip a database load because it is already loaded or has preloaded data ready.
+ *
+ * When `relation` is loaded and `forceReload` is not set, this returns `true` immediately. Otherwise, if preloaded
+ * data is available, it calls `relation.preload()` synchronously and returns `true`.
  */
 function isAlreadyLoadedOrPreloaded(relation: any, forceReload: boolean | undefined): boolean {
   if (relation.isLoaded && !forceReload) return true;
@@ -375,7 +382,7 @@ function isAlreadyLoadedOrPreloaded(relation: any, forceReload: boolean | undefi
   return false;
 }
 
-/** Calls `preload()` on every queued relation after its batch query finishes. */
+/** Hydrates every queued relation wrapper by calling `preload()` once its batch query finishes. */
 function preloadAll(relations: readonly { preload(): void }[]): void {
   for (let i = 0; i < relations.length; i++) {
     relations[i].preload();
@@ -383,10 +390,10 @@ function preloadAll(relations: readonly { preload(): void }[]): void {
 }
 
 /**
- * Preloads uncreated `m2o` relations when the batch query did not return their target.
+ * Marks peeked `m2o` relations as loaded when the batch query did not return their target row.
  *
- * A target row can be missing if another transaction deleted it after the child loaded, Postgres RLS hid it, or
- * the column has no FK constraint. Calling `preload()` caches `undefined` so `.get` does not throw "was not loaded".
+ * A target row can be missing if another transaction deleted it, Postgres RLS hid it, or the column lacks an FK
+ * constraint. Calling `preload()` caches `undefined` on the relation so `.get` does not throw "was not loaded".
  */
 function checkNotFoundM2os(api: EntityManagerInternalApi, step: CompiledM2oStep, entities: readonly Entity[]): void {
   const key = step.key;
@@ -403,15 +410,14 @@ function checkNotFoundM2os(api: EntityManagerInternalApi, step: CompiledM2oStep,
   }
 }
 
-/** A single loaded child entity or a collection's zero-copy backing array or `Set`. */
+/** Either a single loaded child entity or the zero-copy backing array or `Set` of a loaded collection. */
 type ChildrenEntities = Entity | readonly Entity[] | ReadonlySet<Entity>;
 
 /**
- * Returns the loaded child entity, array, or set for a `CompiledOtherStep`, or `undefined` when the relation is
- * unset or absent.
+ * Returns the loaded target or collection for a `CompiledOtherStep`, or `undefined` if the relation is absent or unset.
  *
- * Returns single entities directly instead of wrapping them in an array. Collection results are unsorted backing
- * storage and include deleted members.
+ * For single targets, this returns the entity directly instead of wrapping it in an array. For collections, it
+ * returns the unsorted backing array or `Set`, including deleted members.
  */
 function getRawChildValue(entity: Entity, step: CompiledOtherStep): ChildrenEntities | null | undefined {
   const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
@@ -425,7 +431,7 @@ function getRawChildValue(entity: Entity, step: CompiledOtherStep): ChildrenEnti
   return "getWithDeleted" in relation ? relation.getWithDeleted : relation.get;
 }
 
-/** Adds a single entity, array, or set of entities to `out`, ignoring `null` and `undefined`. */
+/** Appends every entity in `value` (a single entity, array, or `Set`) to `out`, skipping `null` and `undefined`. */
 function addChildren(out: Set<Entity>, value: ChildrenEntities | null | undefined): void {
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) out.add(value[i]);
@@ -437,8 +443,9 @@ function addChildren(out: Set<Entity>, value: ChildrenEntities | null | undefine
 }
 
 /**
- * Returns the hydrated entities in `IdentityMap` for deduplicated `uniqueDbIds`, skipping IDs with no hydrated
- * entity (see `checkNotFoundM2os`).
+ * Looks up each deduplicated ID in `uniqueDbIds` from `IdentityMap` and returns the hydrated entities.
+ *
+ * Skips any ID that has no hydrated entity in `IdentityMap` (see `checkNotFoundM2os`).
  */
 function collectEntitiesByDbIds(
   api: EntityManagerInternalApi,
@@ -456,10 +463,13 @@ function collectEntitiesByDbIds(
 }
 
 /**
- * Returns the common `EntityMetadata` across non-empty `entities`.
+ * Finds the most specific `EntityMetadata` shared by every entity in a non-empty `entities` list.
  *
- * Returns `entities[0]`'s metadata when every entity shares it, and `getBaseMeta(firstMeta)` when entities mix
- * subtypes in one hierarchy. Returns `undefined` when entities belong to unrelated root types.
+ * Returns `entities[0]`'s metadata when all entities share one concrete type, or their common base metadata when
+ * they mix subtypes of one hierarchy. Returns `undefined` when `entities` spans unrelated root types.
+ *
+ * I.e. mixing a `SmallPublisher` and a `LargePublisher` returns `Publisher`, while mixing an `Author` and a `Book`
+ * returns `undefined`.
  */
 function resolvePlanMeta(entities: readonly Entity[]): EntityMetadata | undefined {
   const firstMeta = getInstanceData(entities[0]).metadata;

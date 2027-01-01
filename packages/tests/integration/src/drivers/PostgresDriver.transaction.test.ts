@@ -83,11 +83,61 @@ describe("PostgresDriver.transaction", () => {
   it.each([
     ["an option", { query_timeout: 5_000 }],
     ["a connection string", { connectionString: "postgres://localhost/joist?query_timeout=5000" }],
-  ])("rejects a pool that sets query_timeout with %s", (_, config) => {
+  ])("accepts a pool that sets query_timeout with %s", (_, config) => {
     // Given a pool that sets `query_timeout`
     const pool = new pg.Pool(config);
-    // When we create a driver, then it suggests `statement_timeout`
-    expect(() => new PostgresDriver(pool)).toThrow("Use `statement_timeout` instead");
+    // When we create a driver, then it supports the pool's `query_timeout`
+    expect(() => new PostgresDriver(pool)).not.toThrow();
+  });
+
+  it("waits for the writes before COMMIT when the pool sets query_timeout", async () => {
+    // Given a pool that sets `query_timeout`
+    const queryTimeoutPool = new pg.Pool({ ...newPgConnectionConfig(), max: 1, query_timeout: 5_000 });
+    try {
+      // And a child that we've renamed
+      await insertChild({ name: "c1" });
+      const em = newSingleConnectionEm(new PostgresDriver(queryTimeoutPool));
+      const child = await em.load(Child, "child:1");
+      child.name = "c2";
+      // When we flush
+      const log = await logStatements(() => em.flush(), queryTimeoutPool);
+      // Then we waited for the UPDATE before sending the COMMIT
+      expect(log).toEqual(["send BEGIN", "send UPDATE", "reply BEGIN", "reply UPDATE", "send COMMIT", "reply COMMIT"]);
+      // And then the child is saved
+      expect(await select("children")).toMatchObject([{ name: "c2" }]);
+    } finally {
+      await queryTimeoutPool.end();
+    }
+  });
+
+  it("does not save a write that times out with query_timeout", async () => {
+    // Given a pool that sets `query_timeout`
+    const queryTimeoutPool = new pg.Pool({ ...newPgConnectionConfig(), max: 1, query_timeout: 1_000 });
+    // And a child that we've renamed
+    await insertChild({ name: "c1" });
+    const em = newSingleConnectionEm(new PostgresDriver(queryTimeoutPool));
+    const child = await em.load(Child, "child:1");
+    child.name = "c2";
+    // And another transaction holds the child's row lock, so the UPDATE has to wait
+    const locker = await pool.connect();
+    let rolledBack = false;
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT id FROM children WHERE id = 1 FOR UPDATE");
+      // When we flush
+      await expect(em.flush()).rejects.toThrow("Query read timeout");
+      // Then the write wasn't saved
+      await locker.query("ROLLBACK");
+      rolledBack = true;
+      expect(await select("children")).toMatchObject([{ name: "c1" }]);
+    } finally {
+      try {
+        if (!rolledBack) await locker.query("ROLLBACK");
+      } finally {
+        locker.release();
+        await queryTimeoutPool.end();
+      }
+    }
   });
 
   it("sends the whole transaction without waiting for replies when a flush has no new entities", async () => {
@@ -171,6 +221,36 @@ describe("PostgresDriver.transaction", () => {
     expect(await select("children")).toEqual([]);
   });
 
+  it("does not leave pending writes unhandled when onQuery throws on COMMIT", async () => {
+    // Given a child we loaded and renamed, an oplock conflict on its next UPDATE, and a COMMIT observer that throws
+    await insertChild({ name: "c1" });
+    function onQuery(query: string) {
+      if (query === "COMMIT;") throw new Error("onQuery failed");
+    }
+    const em = newSingleConnectionEm(new PostgresDriver(pool, { onQuery }));
+    const child = await em.load(Child, "child:1");
+    child.name = "c2";
+    await update("children", { id: 1, updated_at: new Date("2050-01-01T00:00:00Z") });
+    const queried: string[] = [];
+    const client = await pool.connect();
+    const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+    const spy = jest.spyOn(client, "query").mockImplementation((async (...args: unknown[]) => {
+      const text = typeof args[0] === "string" ? args[0] : (args[0] as { text: string }).text;
+      queried.push(text);
+      return query(...args);
+    }) as any);
+    client.release();
+    try {
+      // When we flush, the COMMIT observer throws before the writes are submitted
+      await expect(em.flush()).rejects.toThrow("onQuery failed");
+    } finally {
+      spy.mockRestore();
+    }
+    // Then the UPDATE wasn't submitted or left unhandled, and the child is unchanged
+    expect(queried.filter((sql) => /UPDATE/.test(sql))).toEqual([]);
+    expect(await select("children")).toMatchObject([{ name: "c1" }]);
+  });
+
   it("ignores the rows that afterBeginSql returns", async () => {
     // Given a pool whose parser throws for numeric values
     const types = {
@@ -246,9 +326,9 @@ describe("PostgresDriver.transaction", () => {
   });
 
   /** Runs `fn`, and returns a log of its statements and Postgres's replies, i.e. `["send BEGIN", "reply BEGIN"]`. */
-  async function logStatements(fn: () => Promise<unknown>): Promise<string[]> {
+  async function logStatements(fn: () => Promise<unknown>, fromPool: pg.Pool = pool): Promise<string[]> {
     const log: string[] = [];
-    const client = await pool.connect();
+    const client = await fromPool.connect();
     const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
     const spy = jest.spyOn(client, "query").mockImplementation((async (...args: unknown[]) => {
       // Prepared statements pass an object, i.e. `{ name, text, values }`

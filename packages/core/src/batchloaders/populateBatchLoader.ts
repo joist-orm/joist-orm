@@ -56,8 +56,9 @@ export function populateBatchLoader(
     const ctx: PopulateContext = {
       em,
       api,
-      noBeforeGetField: (api.pluginManager.fieldReadHooks & hasBeforeGetField) === 0,
-      forceReload: opts.forceReload,
+      // A peek treats a cached target as loaded, so `forceReload` would skip the requested database read.
+      // It also bypasses `entity[key]`, so plugins would miss the `beforeGetField` hook.
+      canPeek: !opts.forceReload && (api.pluginManager.fieldReadHooks & hasBeforeGetField) === 0,
       opts,
     };
     await populateCompiledLayer(ctx, entities, plan);
@@ -68,8 +69,7 @@ export function populateBatchLoader(
 type PopulateContext = {
   readonly em: EntityManager;
   readonly api: EntityManagerInternalApi;
-  readonly noBeforeGetField: boolean;
-  readonly forceReload: boolean | undefined;
+  readonly canPeek: boolean;
   readonly opts: { forceReload?: boolean };
 };
 
@@ -112,8 +112,9 @@ function loadStep(
       return loadM2o(ctx, entities, step, promises);
     case "o2m":
     case "o2o":
+      return loadReverseFk(ctx, entities, step, promises);
     case "m2m":
-      return loadReverseRelation(ctx, entities, step, promises);
+      return loadM2m(ctx, entities, step, promises);
     case "other":
       return loadOther(ctx, entities, step, promises);
     default:
@@ -128,7 +129,7 @@ function loadM2o(
   step: CompiledM2oStep,
   promises: Promise<unknown>[],
 ): void {
-  const { em, api, noBeforeGetField, forceReload, opts } = ctx;
+  const { em, api, canPeek, opts } = ctx;
   let dbIds: DbId[] | undefined;
   let relationsToPreload: { preload(): void }[] | undefined;
   let peekedM2oEntities: Entity[] | undefined;
@@ -136,8 +137,7 @@ function loadM2o(
   for (let i = 0; i < entities.length; i++) {
     const entity = entities[i];
     // Peek uncreated `m2o`s directly from the identity map to avoid allocating `ManyToOneReference` wrappers.
-    // Skip peeking on `forceReload` (which must bypass the identity map) or when a `beforeGetField` hook must run.
-    if (!forceReload && noBeforeGetField) {
+    if (canPeek) {
       const peeked = peekCompiledM2o(entity, step, api);
       if (peeked !== m2oNotPeekable) {
         if (isUnloadedM2o(peeked)) {
@@ -148,7 +148,7 @@ function loadM2o(
       }
     }
     const relation = (entity as any)[step.key];
-    if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
+    if (isAlreadyLoadedOrPreloaded(relation, opts.forceReload)) continue;
     if (!entity.isNewEntity) {
       const dbId = getForeignKeyDbId(entity, step.otherMeta, step.key, step.columnName);
       if (dbId !== undefined) {
@@ -191,15 +191,115 @@ function loadM2o(
   }
 }
 
+/** Let derived, polymorphic, and custom relations load their own dependencies. */
+function loadOther(
+  ctx: PopulateContext,
+  entities: readonly Entity[],
+  step: CompiledOtherStep,
+  promises: Promise<unknown>[],
+): void {
+  const { opts } = ctx;
+  for (let i = 0; i < entities.length; i++) {
+    const entity = entities[i];
+    const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
+    if (!relation || typeof relation.load !== "function") {
+      if (step.isPoly) continue;
+      throw new Error(`Invalid load hint '${step.key}' on ${entity}`);
+    }
+    if (isAlreadyLoadedOrPreloaded(relation, opts.forceReload)) continue;
+    // Derived relations and properties customize populate loading via `PopulateLoadable.loadForPopulate`.
+    promises.push(
+      typeof relation.loadForPopulate === "function" ? relation.loadForPopulate(opts) : relation.load(opts),
+    );
+  }
+}
+
+/**
+ * Load `step.key` for persisted entities that haven't loaded it yet. `forceReload` includes those that have.
+ * Each batch key pairs an entity with its join-table FK column so both sides can share one query.
+ *
+ * I.e. `book.tags` queues the book with `book_id`, while `tag.books` queues the tag with `tag_id`.
+ */
+function loadM2m(
+  ctx: PopulateContext,
+  entities: readonly Entity[],
+  step: CompiledM2mStep,
+  promises: Promise<unknown>[],
+): void {
+  const { key, m2mMeta } = step;
+  let keys: ManyToManyBatchKey[] | undefined;
+  for (let i = 0; i < entities.length; i++) {
+    const entity = entities[i];
+    if (needsRelationLoad(ctx, entity, key)) (keys ??= []).push({ columnName: m2mMeta.columnName, entity });
+  }
+  if (keys) promises.push(manyToManyBatchLoader(ctx.em, m2mMeta).loadAll(keys));
+}
+
+/**
+ * Queues unloaded `o2m` or `o2o` relations for `entities` in one `loadAll()` batch call.
+ *
+ * The batchloader delivers results directly to existing relation wrappers or stores them in `#loadedRelations` for
+ * uninstantiated relations.
+ */
+function loadReverseFk(
+  ctx: PopulateContext,
+  entities: readonly Entity[],
+  step: CompiledO2mStep | CompiledO2oStep,
+  promises: Promise<unknown>[],
+): void {
+  const { em, api } = ctx;
+  let parents: Entity[] | undefined;
+  for (let i = 0; i < entities.length; i++) {
+    const entity = entities[i];
+    if (needsRelationLoad(ctx, entity, step.key)) (parents ??= []).push(entity);
+  }
+  if (!parents) return;
+
+  const loader = reverseFkBatchLoader(em, step.ownerMeta, step.field);
+  const firstHopPromise = loader.loadAll(parents);
+  // Queue nested SQL-join queries alongside this load for `parents` (the persisted roots that have not loaded
+  // this relation yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached
+  // children (which another transaction may have moved in Postgres), and `populateCompiledLayer` loads any
+  // unloaded nested relations for those roots per hop.
+  if (step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx)) {
+    const rootDbIds = new Array<DbId>(parents.length);
+    for (let i = 0; i < parents.length; i++) rootDbIds[i] = getDbId(parents[i])!;
+    queueSqlJoinLoad(
+      em,
+      api,
+      step.sqlJoinPlan,
+      rootDbIds,
+      firstHopPromise,
+      () => collectChildren(ctx, parents, step),
+      promises,
+    );
+  } else {
+    promises.push(firstHopPromise);
+  }
+}
+
+/** Returns whether `em.populate` can run parallel SQL-join loads for `ctx` instead of per-hop loading. */
+function canRunSqlJoinLoad(ctx: PopulateContext): boolean {
+  return (
+    // SQL-join delivery skips loaded relations and writes directly to `#loadedRelations`, bypassing field hooks.
+    ctx.canPeek &&
+    // Postgres does not have uncommitted writes or percolation edits yet, so SQL joins would miss moved children.
+    !ctx.api.hasPendingWrites &&
+    ctx.api.pendingPercolate.isEmpty &&
+    // Joined intermediate tables bypass `beforeFind` hooks for those intermediate entity types.
+    !ctx.api.pluginManager.hasHook("beforeFind")
+  );
+}
+
 /** Return the unique loaded children of these unique parents so the next layer can populate `step.nested`. */
 function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step: CompiledHintStep): readonly Entity[] {
   switch (step.kind) {
     case "m2o": {
-      const { api, noBeforeGetField, forceReload } = ctx;
+      const { api, canPeek } = ctx;
       const next = new Set<Entity>();
       for (let i = 0; i < entities.length; i++) {
         const entity = entities[i];
-        if (!forceReload && noBeforeGetField) {
+        if (canPeek) {
           const peeked = peekCompiledM2o(entity, step, api);
           if (peeked !== m2oNotPeekable) {
             if (isUnloadedM2o(peeked)) fail(`${entity}.${step.key} was not loaded during populate`);
@@ -255,95 +355,10 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
   }
 }
 
-/** Let derived, polymorphic, and custom relations load their own dependencies. */
-function loadOther(
-  ctx: PopulateContext,
-  entities: readonly Entity[],
-  step: CompiledOtherStep,
-  promises: Promise<unknown>[],
-): void {
-  const { forceReload, opts } = ctx;
-  for (let i = 0; i < entities.length; i++) {
-    const entity = entities[i];
-    const relation = step.isPoly ? getRelationFromMaybePolyKey(entity, step.key) : (entity as any)[step.key];
-    if (!relation || typeof relation.load !== "function") {
-      if (step.isPoly) continue;
-      throw new Error(`Invalid load hint '${step.key}' on ${entity}`);
-    }
-    if (isAlreadyLoadedOrPreloaded(relation, forceReload)) continue;
-    // Derived relations and properties customize populate loading via `PopulateLoadable.loadForPopulate`.
-    promises.push(
-      typeof relation.loadForPopulate === "function" ? relation.loadForPopulate(opts) : relation.load(opts),
-    );
-  }
-}
-
-type ReverseRelationStep = CompiledO2mStep | CompiledO2oStep | CompiledM2mStep;
-
-/**
- * Queues unloaded `o2m`, `o2o`, or `m2m` relations for `entities` in one `loadAll()` batch call.
- *
- * The batchloader delivers results directly to existing relation wrappers or stores them in `#loadedRelations` for
- * uninstantiated relations. We skip new entities even on `forceReload` because they have no database rows to load.
- */
-function loadReverseRelation(
-  ctx: PopulateContext,
-  entities: readonly Entity[],
-  step: ReverseRelationStep,
-  promises: Promise<unknown>[],
-): void {
-  const { em, api, forceReload } = ctx;
-  let parents: Entity[] | undefined;
-  let m2mKeys: ManyToManyBatchKey[] | undefined;
-  const m2mColumnName = step.kind === "m2m" ? step.m2mMeta.columnName : undefined;
-
-  for (let i = 0; i < entities.length; i++) {
-    const entity = entities[i];
-    if (getInstanceData(entity).isNewEntity) continue;
-    if (!forceReload && api.loadedRelations.isLoaded(entity, step.key)) continue;
-    if (m2mColumnName !== undefined) (m2mKeys ??= []).push({ columnName: m2mColumnName, entity });
-    else (parents ??= []).push(entity);
-  }
-
-  if (step.kind === "m2m") {
-    if (m2mKeys !== undefined) promises.push(manyToManyBatchLoader(em, step.m2mMeta).loadAll(m2mKeys));
-  } else if (parents !== undefined) {
-    const loader = reverseFkBatchLoader(em, step.ownerMeta, step.field);
-    const firstHopPromise = loader.loadAll(parents);
-    // Queue nested SQL-join queries alongside this load for `parents` (the persisted roots that have not loaded
-    // this relation yet). Already-loaded roots stay out of `parents` so `deliverSqlJoinLoad` skips their cached
-    // children (which another transaction may have moved in Postgres), and `populateCompiledLayer` loads any
-    // unloaded nested relations for those roots per hop.
-    if (step.sqlJoinPlan !== undefined && canRunSqlJoinLoad(ctx)) {
-      const rootDbIds = new Array<DbId>(parents.length);
-      for (let i = 0; i < parents.length; i++) rootDbIds[i] = getDbId(parents[i])!;
-      queueSqlJoinLoad(
-        em,
-        api,
-        step.sqlJoinPlan,
-        rootDbIds,
-        firstHopPromise,
-        () => collectChildren(ctx, parents, step),
-        promises,
-      );
-    } else {
-      promises.push(firstHopPromise);
-    }
-  }
-}
-
-/** Returns whether `em.populate` can run parallel SQL-join loads for `ctx` instead of per-hop loading. */
-function canRunSqlJoinLoad(ctx: PopulateContext): boolean {
+/** Skip new entities even on `forceReload` because they have no database rows to load. */
+function needsRelationLoad(ctx: PopulateContext, entity: Entity, key: string): boolean {
   return (
-    // SQL-join delivery skips already-loaded relations, so `forceReload` must reload per hop.
-    !ctx.forceReload &&
-    // SQL-join delivery writes to `#loadedRelations` directly, which would bypass `beforeGetField` hooks.
-    ctx.noBeforeGetField &&
-    // Postgres does not have uncommitted writes or percolation edits yet, so SQL joins would miss moved children.
-    !ctx.api.hasPendingWrites &&
-    ctx.api.pendingPercolate.isEmpty &&
-    // Joined intermediate tables bypass `beforeFind` hooks for those intermediate entity types.
-    !ctx.api.pluginManager.hasHook("beforeFind")
+    !getInstanceData(entity).isNewEntity && (ctx.opts.forceReload || !ctx.api.loadedRelations.isLoaded(entity, key))
   );
 }
 

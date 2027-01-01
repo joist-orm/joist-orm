@@ -2371,9 +2371,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // `resetAfterFlushed` marks new entities as saved without calling `setField`. Reset visibility b/c auth plugins
         // often treat new entities differently. We call `invalidateFields` below to reset the other caches.
         this.__api.pluginManager.visibilityVersion++;
-        // Update the joinRows refs to reflect the new state
-        for (const joinRow of Object.values(joinRowTodos)) {
-          joinRow.resetAfterFlushed();
+        // Reset every `JoinRows` in `#joinRows` instead of `joinRowTodos`. A later RQF pass
+        // replaces `joinRowTodos` with only new pending rows. If we iterated `joinRowTodos`, we
+        // would skip earlier tables and leave their rows `Flushed`, so `changes` would still
+        // report them.
+        for (const joinRows of Object.values(this.#joinRows)) {
+          joinRows.resetAfterFlushed();
         }
         const { mutatedCollections } = getEmInternalApi(this);
         for (const o2m of mutatedCollections.values()) {

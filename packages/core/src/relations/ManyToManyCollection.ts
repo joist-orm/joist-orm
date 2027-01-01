@@ -493,6 +493,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
    * Bypasses subclass visibility hooks; callers must call `_resetCache()`.
    */
   private _addMember(other: U, percolated: boolean): void {
+    if (!percolated) getEmInternalApi(this.entity.em).checkWritesAllowed();
     if (this.isLoaded) {
       if (this._includesInMemory(other)) return;
       this._mutableLoaded().add(other);

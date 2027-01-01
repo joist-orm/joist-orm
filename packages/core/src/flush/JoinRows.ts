@@ -90,6 +90,7 @@ export class JoinRows {
 
   /** Adds a new join row to this table. */
   addNew(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
+    getEmInternalApi(this.#em).checkWritesAllowed();
     if (!e1) throw new Error(`Cannot add a m2m row with an entity that is ${e1}`);
     if (!e2) throw new Error(`Cannot add a m2m row with an entity that is ${e2}`);
     const existing = this.#index.get(m2m, e1, e2);
@@ -113,6 +114,7 @@ export class JoinRows {
 
   /** Adds a new remove to this table. */
   addRemove(m2m: WritableManyToMany, e1: Entity, e2: JoinColumnValue): void {
+    getEmInternalApi(this.#em).checkWritesAllowed();
     const existing = this.#index.get(m2m, e1, e2);
     if (existing) {
       if (!existing.persisted) {
@@ -362,10 +364,8 @@ export class JoinRows {
 
   /** Returns true when this table has at least one pending `INSERT` or `DELETE` waiting to flush. */
   get hasPendingTodo(): boolean {
-    if (this.#pendingRows.size === 0) return false;
     for (const r of this.#pendingRows) {
-      if (r.op !== JoinRowOperation.Pending) continue;
-      if ((!r.persisted && r.deleted !== true) || (r.persisted && r.deleted === true)) return true;
+      if (needsWrite(r)) return true;
     }
     return false;
   }
@@ -376,9 +376,8 @@ export class JoinRows {
     const newRows: JoinRow[] = [];
     const deletedRows: JoinRow[] = [];
     for (const r of this.#pendingRows) {
-      if (r.op !== JoinRowOperation.Pending) continue;
-      if (!r.persisted && r.deleted !== true) newRows.push(r);
-      else if (r.persisted && r.deleted === true) deletedRows.push(r);
+      if (!needsWrite(r)) continue;
+      (r.deleted ? deletedRows : newRows).push(r);
     }
     if (newRows.length === 0 && deletedRows.length === 0) {
       return undefined;
@@ -387,19 +386,19 @@ export class JoinRows {
       m2m: this.m2m,
       newRows,
       deletedRows,
-      resetAfterFlushed: () => {
-        for (const row of this.#pendingRows) {
-          if (row.op === JoinRowOperation.Pending || row.op === JoinRowOperation.Flushed) {
-            row.op = JoinRowOperation.Completed;
-          }
-        }
-        this.#pendingRows.clear();
-      },
       // The driver flushes pure (int, int) FK pairs; resolve them here so it never has to know
       // whether a column points at an entity (use its id) or an enum (its value is already the id).
       dbValue: (row, columnName) => this.#dbValue(row, columnName),
       isNew: (row, columnName) => isNewColumn(row.columns[columnName]),
     };
+  }
+
+  /** Marks pending and flushed join rows as `Completed` so `changes` stops reporting them after a flush. */
+  resetAfterFlushed(): void {
+    for (const row of this.#pendingRows) {
+      row.op = JoinRowOperation.Completed;
+    }
+    this.#pendingRows.clear();
   }
 
   get hasChanges(): boolean {
@@ -633,4 +632,10 @@ function isAddedRow(row: JoinRow): boolean {
     ((!row.persisted && row.op === JoinRowOperation.Pending) || row.op === JoinRowOperation.Flushed) &&
     row.deleted !== true
   );
+}
+
+/** Returns whether `row` needs an `INSERT` or `DELETE` on the next flush. */
+function needsWrite(row: JoinRow): boolean {
+  // Pending unpersisted, non-deleted rows need an `INSERT`; pending persisted, deleted rows need a `DELETE`.
+  return row.op === JoinRowOperation.Pending && row.persisted === (row.deleted === true);
 }

@@ -73,9 +73,9 @@ function deliverM2mQuery(
     return;
   }
 
-  // Pass `tuples` only when `JoinRows` already holds rows (e.g. from the opposite side) so `loadRows` clears stale ones.
-  const tuples: [string, Entity][] = joinRows.isEmpty ? [] : unloaded.map((p) => [m2mMeta.columnName, p]);
-  return joinRows.loadRows(tuples, dbRows ?? []).then(() => deliverM2mParents(api, query, unloaded, joinRows));
+  // Only build keys when `JoinRows` already holds links. Even an empty query can invalidate links from the opposite side.
+  const keys = joinRows.isEmpty ? EMPTY_FROZEN : unloaded.map((entity) => ({ columnName: m2mMeta.columnName, entity }));
+  return joinRows.loadRows(keys, dbRows ?? []).then(() => deliverM2mParents(api, query, unloaded, joinRows));
 }
 
 /** Returns the subset of `parents` whose `key` relation is unloaded, or `parents` itself when all are unloaded. */

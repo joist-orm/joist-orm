@@ -223,8 +223,24 @@ export class JoinRows {
     incoming.forEach((id, other) => this.addPreloadedRow(m2m, id, entity, other));
   }
 
-  /** Look up/create our internal JoinRow psuedo-entities for the db rows. */
-  async loadRows(tuples: [string, Entity][], dbRows: any[]): Promise<void> {
+  /**
+   * Syncs `dbRows` from a join-table query into this cache and marks missing persisted links as deleted.
+   *
+   * `dbRows` holds only the links currently in the database, while `batchKeys` lists the queried collections.
+   * `loadRows` needs both to reconcile empty results. When the query returns zero rows for an entity in
+   * `batchKeys`, `loadRows` marks its persisted links deleted and leaves unqueried entities untouched. Each
+   * batch key names an `entity` and its FK `columnName` because one batch can load both sides of the same
+   * join table.
+   *
+   * `loadRows` checks only persisted links against `dbRows`. Pending additions stay in memory because they are
+   * not in the database yet. Pending deletes stay deleted even when `dbRows` still returns the row.
+   *
+   * I.e. `b1` has persisted tag `t1` and pending tag `t2` in memory, and `b2` has persisted tag `t3`. Another
+   * writer removes `t1` from `b1.tags`, and we reload `b1.tags` with
+   * `batchKeys = [{ columnName: "book_id", entity: b1 }]` and `dbRows = []`. `loadRows` uses `batchKeys` to
+   * mark the link from `b1` to `t1` deleted, keeps the pending link to `t2`, and leaves `b2`'s link to `t3` alone.
+   */
+  async loadRows(batchKeys: readonly { columnName: string; entity: Entity }[], dbRows: any[]): Promise<void> {
     const api = getEmInternalApi(this.#em);
     const { columnName: column1, otherColumnName: column2, meta: meta1, otherMeta: meta2, otherEnum } = this.m2m;
 
@@ -247,8 +263,9 @@ export class JoinRows {
     // For both entity and enum collections, only check persisted rows because pending additions
     // won't show up in the database until we flush.
     const existingRows = new Set<JoinRow>();
-    for (let i = 0; i < tuples.length; i++) {
-      const others = this.#index.getOthers(tuples[i][0], tuples[i][1]);
+    for (let i = 0; i < batchKeys.length; i++) {
+      const { columnName, entity } = batchKeys[i];
+      const others = this.#index.getOthers(columnName, entity);
       for (let j = 0; j < others.length; j++) {
         const row = others[j];
         if (row.persisted) existingRows.add(row);

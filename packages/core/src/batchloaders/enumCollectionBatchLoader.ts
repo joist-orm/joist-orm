@@ -42,7 +42,7 @@ async function loadBatch(em: EntityManager, collection: ManyToManyLike, entities
 
   const rows = await api.executeFind(meta, enumCollectionLoadOperation, query, { limit: undefined });
   await joinRows.loadRows(
-    entities.map((entity) => [columnName, entity]),
+    entities.map((entity) => ({ columnName, entity })),
     rows,
   );
 }

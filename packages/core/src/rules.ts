@@ -1,6 +1,7 @@
-import { type Changes, type EntityChanges } from "src/changes.ts";
+import { type Changes, getOriginalFieldValue, hasFieldUpdated } from "src/changes.ts";
 import { type Entity } from "src/Entity.ts";
 import { getEmInternalApi } from "src/EntityManager.ts";
+import { getMetadata } from "src/EntityMetadata.ts";
 import { getField } from "src/fields.ts";
 import type { EvaluationSlot } from "src/metrics/EntityMetrics.ts";
 import type { ReactiveHint } from "src/reactivity/reactiveHints.ts";
@@ -176,9 +177,7 @@ export function cannotBeUpdated<T extends Entity, K extends keyof Changes<T> & s
 ): CannotBeUpdatedRule<T> {
   const opts = typeof optsOrUnless === "function" ? { unless: optsOrUnless } : (optsOrUnless ?? {});
   const fn = ruleWithOpts(opts, (entity: T) => {
-    // For now putting the `EntityChanges` cast here to avoid breaking cannotBeUpdated rules
-    // on base types, see Publisher.ts's `cannotBeUpdated("type")` repro.
-    if ((entity as any as EntityChanges<T>).changes[field].hasUpdated) {
+    if (hasFieldUpdated(entity, field)) {
       const value = (entity as any)[field];
       // If we're being changed b/c of an em.merge, that is okay
       if (isLoadedReference(value) && getEmInternalApi(entity.em).isMerging(value.get)) return;
@@ -199,12 +198,12 @@ export function cannotBeChanged<T extends Entity, K extends keyof Changes<T> & s
   opts?: ValidationRuleOpts<T>,
 ): ValidationRule<T> {
   return ruleWithOpts(opts, (entity: T) => {
-    const changes = (entity as any as EntityChanges<T>).changes[field];
-    if (changes.kind === "m2m" || changes.kind === "o2m" || changes.kind === "m2mEnum") {
+    const metaField = getMetadata(entity).allFields[field];
+    if (metaField?.kind === "m2m" || metaField?.kind === "o2m" || metaField?.kind === "m2mEnum") {
       throw new Error("cannotBeChanged is only supported on primitive & m2o fields");
-    } else if (changes.hasUpdated) {
-      const originalValue = changes.originalValue;
-      if (originalValue === undefined) return;
+    } else if (hasFieldUpdated(entity, field)) {
+      // Allow setting an unset field, and skip unloaded lazy columns because their original value is unknown.
+      if (getOriginalFieldValue(entity, field) === undefined) return;
       const value = getField(entity, field);
       if (getEmInternalApi(entity.em).isMerging(value)) return;
       return { field, code: ValidationCode.cannotBeChanged, message: `${field} cannot be changed` };

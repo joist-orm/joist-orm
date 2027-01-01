@@ -100,6 +100,9 @@ function installMetadataGetters(metas: EntityMetadata[]): void {
         .filter((f) => (f.kind === "primitive" || f.kind === "enum") && f.derived === "sync")
         .map((f) => f.fieldName);
     });
+    defineLazyGetter(meta, "collectionChangeFields", function buildCollectionChangeFields() {
+      return Object.values(meta.allFields).filter((f) => f.kind === "m2m" || f.kind === "m2mEnum" || f.kind === "o2m");
+    });
   }
 }
 

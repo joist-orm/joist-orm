@@ -1,5 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
+import { joinTableOrderBy } from "src/batchloaders/manyToManyBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import {
@@ -38,7 +39,10 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
     const query: ParsedFindQuery = {
       selects: [kqStar(jt)],
       tables: [{ alias: jt, join: "primary", table: "cte" }],
-      orderBys: [{ alias: jt, column: "id", order: "ASC" }],
+      orderBys: joinTableOrderBy(
+        { hasJoinTableId: m2mField.hasJoinTableId, columnName: thisColumn, otherColumnName: otherColumn },
+        jt,
+      ),
       ctes: [
         {
           alias: "cte",

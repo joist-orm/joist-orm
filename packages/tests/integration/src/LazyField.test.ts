@@ -1,5 +1,5 @@
 import { assertLoaded, getInstanceData, isLoaded } from "joist-orm";
-import { ParentGroup } from "src/entities";
+import { ChildItem, ParentGroup, newChildItem } from "src/entities";
 import { insertParentGroup } from "src/entities/inserts";
 import { newEntityManager, queries, resetQueryCount } from "src/testEm";
 
@@ -41,6 +41,26 @@ describe("LazyField", () => {
        "SELECT pg.id, pg.name, pg.created_at, pg.updated_at, pg.eager_embedding FROM parent_groups AS pg WHERE pg.id = ANY($1) ORDER BY pg.id ASC LIMIT $2",
      ]
     `);
+  });
+
+  it("stays unloaded when a SQL lens loads its entity", async () => {
+    // Given ParentGroup pg1 has lazy bulkData and a ChildGroup with a ChildItem
+    const setupEm = newEntityManager();
+    newChildItem(setupEm, { childGroup: { parentGroup: { name: "pg1", bulkData: { key: "value" } } } });
+    await setupEm.flush();
+    const em = newEntityManager();
+    const ci = await em.load(ChildItem, "ci:1");
+    resetQueryCount();
+    // When the caller loads pg1 from the ChildItem through a SQL lens
+    const pg = await ci.load((c) => c.childGroup.parentGroup, { sql: true });
+    // Then the lens query omits lazy columns and leaves bulkData unloaded
+    expect(queries).toMatchInlineSnapshot(`
+     [
+       "SELECT pg.id, pg.name, pg.created_at, pg.updated_at, pg.eager_embedding, "ci".id as __source_id FROM parent_groups AS pg JOIN child_groups AS cg ON cg.parent_group_id = pg.id JOIN child_items AS ci ON ci.child_group_id = cg.id WHERE ci.id = ANY($1) ORDER BY pg.id ASC LIMIT $2",
+     ]
+    `);
+    expect(pg.bulkData.isLoaded).toBe(false);
+    expect(await pg.bulkData.load()).toEqual({ key: "value" });
   });
 
   it("throws if get is accessed before being loaded", async () => {

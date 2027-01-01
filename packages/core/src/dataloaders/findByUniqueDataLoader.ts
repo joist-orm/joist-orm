@@ -1,9 +1,9 @@
 import type DataLoader from "dataloader";
+import { buildEntityLoadQuery } from "src/batchloaders/loadBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import { type Field, getMetadata } from "src/EntityMetadata.ts";
 import { maybeAddNotSoftDeleted } from "src/queries/entityQueryUtils.ts";
-import { type ParsedFindQuery, addTablePerClassJoinsAndClassTag } from "src/queries/find/QueryParser.ts";
 import type { ColumnCondition } from "src/queries/parsedConditions.ts";
 import type { Column } from "src/serde/columns.ts";
 import { abbreviation, groupBy } from "src/utils.ts";
@@ -22,14 +22,12 @@ export function findByUniqueDataLoader<T extends Entity>(
     const alias = abbreviation(meta.tableName);
 
     const conditions: ColumnCondition[] = [];
-    const query: ParsedFindQuery = {
-      selects: [`${alias}.*`],
-      tables: [{ alias, join: "primary", table: meta.tableName }],
-      condition: { kind: "exp", op: "and", conditions },
-      orderBys: [],
-    };
-
-    addTablePerClassJoinsAndClassTag(query, meta, alias, true);
+    const query = buildEntityLoadQuery(
+      meta,
+      [{ alias, join: "primary", table: meta.tableName }],
+      { kind: "exp", op: "and", conditions },
+      false,
+    );
     maybeAddNotSoftDeleted(conditions, meta, alias, softDeletes);
 
     let column: Column;

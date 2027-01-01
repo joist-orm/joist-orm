@@ -1,4 +1,5 @@
 import type DataLoader from "dataloader";
+import { joinTableOrderBy } from "src/batchloaders/manyToManyBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type DbId } from "src/keys.ts";
@@ -70,13 +71,7 @@ async function load<T extends Entity, U extends Entity>(
         };
       }),
     },
-    // Id-less join tables have no surrogate id to order by, so order by the FK columns instead.
-    orderBys: collection.hasJoinTableId
-      ? [{ alias, column: "id", order: "ASC" }]
-      : [
-          { alias, column: collection.columnName, order: "ASC" },
-          { alias, column: collection.otherColumnName, order: "ASC" },
-        ],
+    orderBys: joinTableOrderBy(collection, alias),
   };
 
   const rows = await getEmInternalApi(em).executeFind(collection.otherMeta, manyToManyFindOperation, query, {});

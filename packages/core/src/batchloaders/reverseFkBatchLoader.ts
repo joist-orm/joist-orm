@@ -86,7 +86,7 @@ export function groupChildrenByOwner(
 }
 
 /**
- * Replaces a multi-child list with an exact-sized `PACKED_ELEMENTS` copy to drop `.push()` slack.
+ * Replaces a multi-child list with an exact-sized copy so a collection doesn't freeze extra `.push()` slots.
  *
  * Uses `(list, ownerId, map)` order to match `Map.prototype.forEach`'s `(value, key, map)` callback signature so
  * callers can pass `map.forEach(trimList)` directly without allocating a closure.

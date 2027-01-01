@@ -1,4 +1,5 @@
 import type DataLoader from "dataloader";
+import { buildEntityLoadQuery } from "src/batchloaders/loadBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, type MaybeAbstractEntityConstructor, getEmInternalApi } from "src/EntityManager.ts";
 import {
@@ -11,13 +12,7 @@ import {
 } from "src/EntityMetadata.ts";
 import { type DbId } from "src/keys.ts";
 import { mapPathsToTarget } from "src/loading/loadLens.ts";
-import {
-  type ParsedFindQuery,
-  type ParsedOrderBy,
-  type ParsedTable,
-  addTablePerClassJoinsAndClassTag,
-  maybeAddOrderBy,
-} from "src/queries/find/QueryParser.ts";
+import { type ParsedTable, maybeAddOrderBy } from "src/queries/find/QueryParser.ts";
 import type { ColumnCondition } from "src/queries/parsedConditions.ts";
 import { abbreviation, groupBy, maybeDedupe } from "src/utils.ts";
 
@@ -66,12 +61,10 @@ export function lensDataLoader<T extends Entity>(
     let resultIsArray = startIsArray;
 
     const alias = getAlias(target.tableName);
-    const selects = [`"${alias}".*`];
     const tables: ParsedTable[] = [{ alias, join: "primary", table: target.tableName }];
     const conditions: ColumnCondition[] = [];
-    const orderBys: ParsedOrderBy[] = [];
-    const query: ParsedFindQuery = { selects, tables, condition: { kind: "exp", op: "and", conditions }, orderBys };
-    addTablePerClassJoinsAndClassTag(query, target, alias, true);
+    const query = buildEntityLoadQuery(target, tables, { kind: "exp", op: "and", conditions }, false);
+    const { selects } = query;
     maybeAddOrderBy(query, target, alias);
 
     function maybeAddNotSoftDeleted(other: EntityMetadata, alias: string): void {
@@ -188,7 +181,7 @@ export function lensDataLoader<T extends Entity>(
       }
     });
 
-    // Get back `__source_id, target.*`
+    // Fetch each target row (omitting lazy columns) along with its `__source_id`.
     const rows = await getEmInternalApi(em).executeFind(target, lensOperation, query, {});
 
     // Group the target entities (i.e. BookReview) by the source id we reached them from.

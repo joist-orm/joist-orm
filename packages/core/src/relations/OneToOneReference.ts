@@ -1,5 +1,5 @@
 import { getDbId } from "src/BaseEntity.ts";
-import { oneToOneBatchLoader } from "src/batchloaders/oneToOneBatchLoader.ts";
+import { reverseFkBatchLoader } from "src/batchloaders/reverseFkBatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { hasVisibilityHook } from "src/EntityManager.ts";
 import { type EntityMetadata, getMetadata, getMetadataForField } from "src/EntityMetadata.ts";
@@ -119,7 +119,7 @@ export class OneToOneReferenceImpl<T extends Entity, U extends Entity>
     ensureNotDeleted(this.entity, "pending");
     if ((!this.isLoaded || opts?.forceReload) && !this.entity.isNewEntity) {
       try {
-        await oneToOneBatchLoader(
+        await reverseFkBatchLoader(
           this.entity.em,
           getMetadataForField(getMetadata(this.entity), this.fieldName),
           this.#field,

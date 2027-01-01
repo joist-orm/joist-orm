@@ -1,16 +1,11 @@
 import type { BatchLoader } from "src/batchloaders/BatchLoader.ts";
-import { loadOperation } from "src/batchloaders/loadBatchLoader.ts";
+import { buildEntityLoadQuery, loadOperation } from "src/batchloaders/loadBatchLoader.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import type { EntityMetadata } from "src/EntityMetadata.ts";
 import type { DbId } from "src/keys.ts";
 import type { SqlJoinEntityQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
 import { buildJoinTables, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
-import { lazyExcludedSelects } from "src/queries/entityQueryUtils.ts";
-import {
-  type ParsedFindQuery,
-  type ParsedTable,
-  addTablePerClassJoinsAndClassTag,
-} from "src/queries/find/QueryParser.ts";
+import type { ParsedFindQuery, ParsedTable } from "src/queries/find/QueryParser.ts";
 import type { ColumnCondition } from "src/queries/parsedConditions.ts";
 import { kqDot } from "src/queries/sql/keywords.ts";
 import { abbreviation } from "src/utils.ts";
@@ -45,41 +40,28 @@ function buildExistsTargetQuery(
   rootFilter: ColumnCondition,
 ): ParsedFindQuery {
   const alias = abbreviation(targetMeta.tableName);
-  const query: ParsedFindQuery = {
-    selects: targetMeta.hasLazyColumns ? lazyExcludedSelects(targetMeta, alias) : [`"${alias}".*`],
-    tables: [{ alias, join: "primary", table: targetMeta.tableName }],
-    condition: {
-      kind: "exp",
-      op: "and",
-      conditions: [
-        {
-          kind: "exists",
-          negate: false,
-          outerAliases: [alias],
-          subquery: {
-            selects: ["1"],
-            tables: subTables,
-            condition: {
-              kind: "exp",
-              op: "and",
-              conditions: [
-                {
-                  kind: "raw",
-                  aliases: [correlationAlias, alias],
-                  condition: `${kqDot(correlationAlias, correlationColumn)} = ${kqDot(alias, "id")}`,
-                  bindings: [],
-                  pruneable: false,
-                },
-                rootFilter,
-              ],
-            },
-            orderBys: [],
+  return buildEntityLoadQuery(targetMeta, [{ alias, join: "primary", table: targetMeta.tableName }], {
+    kind: "exists",
+    negate: false,
+    outerAliases: [alias],
+    subquery: {
+      selects: ["1"],
+      tables: subTables,
+      condition: {
+        kind: "exp",
+        op: "and",
+        conditions: [
+          {
+            kind: "raw",
+            aliases: [correlationAlias, alias],
+            condition: `${kqDot(correlationAlias, correlationColumn)} = ${kqDot(alias, "id")}`,
+            bindings: [],
+            pruneable: false,
           },
-        },
-      ],
+          rootFilter,
+        ],
+      },
+      orderBys: [],
     },
-    orderBys: [{ alias, column: "id", order: "ASC" }],
-  };
-  addTablePerClassJoinsAndClassTag(query, targetMeta, alias, true);
-  return query;
+  });
 }

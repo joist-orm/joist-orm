@@ -84,10 +84,10 @@ export function recursiveM2mBatchLoader<T extends Entity, U extends Entity>(
     const m2mCollection = (entities[0] as any)[collection.m2mFieldName];
     const joinRows = api.joinRows(m2mCollection);
 
-    // Load all referenced entities first because `joinRows.loadRows` takes `[column, Entity]` tuples.
+    // Load all referenced entities first so `loadRows` can reconcile each entity's links, including empty leaves.
     const loadedEntities = await api.loadAllByDbId(meta.cstr, [...uniqueIds]);
-    const tuples: [string, Entity][] = loadedEntities.map((entity) => [thisColumn, entity]);
-    await joinRows.loadRows(tuples, joinTableRows);
+    const keys = loadedEntities.map((entity) => ({ columnName: thisColumn, entity }));
+    await joinRows.loadRows(keys, joinTableRows);
 
     // Inject the loaded members directly into each entity's m2m collection.
     for (const entity of loadedEntities) {

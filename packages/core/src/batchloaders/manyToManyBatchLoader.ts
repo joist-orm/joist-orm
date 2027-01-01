@@ -3,7 +3,7 @@ import { type BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityManager, getEmInternalApi } from "src/EntityManager.ts";
 import { type DbId, type ManyToManyField, type ManyToManyLike, type ParsedFindQuery } from "src/index.ts";
-import { abbreviation, getOrSet } from "src/utils.ts";
+import { abbreviation } from "src/utils.ts";
 
 export const manyToManyLoadOperation = "m2m-load";
 
@@ -30,11 +30,9 @@ async function loadBatch<U extends Entity>(
 
   // Group requested entities by join-table FK column so we build one `column = ANY(...)` per side.
   const columns: Record<string, DbId[]> = {};
-  const tuples: [string, Entity][] = new Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
     const { columnName, entity } = keys[i];
-    getOrSet(columns, columnName, []).push(getDbId(entity)!);
-    tuples[i] = [columnName, entity];
+    (columns[columnName] ??= []).push(getDbId(entity)!);
   }
 
   const alias = abbreviation(collection.joinTableName);
@@ -67,7 +65,7 @@ async function loadBatch<U extends Entity>(
     // No LIMIT needed for join rows
     { limit: undefined },
   );
-  await joinRows.loadRows(tuples, rows);
+  await joinRows.loadRows(keys, rows);
 
   const thisColumn = collection.columnName;
   const thisField = collection.meta.allFields[collection.fieldName] as ManyToManyField;
@@ -79,15 +77,15 @@ async function loadBatch<U extends Entity>(
   let seenThis: Set<Entity> | undefined;
   let seenOther: Set<Entity> | undefined;
 
-  for (let i = 0; i < tuples.length; i++) {
+  for (let i = 0; i < keys.length; i++) {
     // Callers like `ReactiveManyToMany._loadFromJoinTable` read straight from `joinRows` so they skip
     // `loadedRelations.startDelivery`.
-    if (keys[i].skipPreload) continue;
-    const [column, entity] = tuples[i];
+    const { columnName: column, entity, skipPreload } = keys[i];
+    if (skipPreload) continue;
     const isThisSide = column === thisColumn;
     // Dedupe per side so duplicate keys do not call `delivery.deliver` twice and falsely invalidate
     // caches. Separate sets let a self-referential m2m load the same entity from both sides.
-    if (tuples.length > 1) {
+    if (keys.length > 1) {
       const seen = isThisSide ? (seenThis ??= new Set()) : (seenOther ??= new Set());
       if (seen.has(entity)) continue;
       seen.add(entity);

@@ -1,4 +1,10 @@
-import { Author, newAuthor, newBook, newPublisher } from "src/entities";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import Database from "better-sqlite3";
+import { SqliteDriver } from "joist-driver-sqlite";
+import { Author, EntityManager, newAuthor, newBook, newPublisher } from "src/entities";
 import { db, newEntityManager } from "src/setupDbTests";
 
 describe("SqliteDriver", () => {
@@ -83,6 +89,50 @@ describe("SqliteDriver", () => {
       await expect(em.flush()).rejects.toMatchObject({ code: "SQLITE_CONSTRAINT_FOREIGNKEY" });
       // Then the author isn't saved
       expect(selectFirstNames()).toEqual([]);
+    });
+  });
+
+  describe("readDb", () => {
+    let directory: string;
+    let fileDb: Database.Database;
+    let readDb: Database.Database;
+
+    beforeEach(() => {
+      directory = mkdtempSync(join(tmpdir(), "joist-sqlite-"));
+      fileDb = new Database(join(directory, "test.db"));
+      fileDb.pragma("journal_mode = WAL");
+      fileDb.exec(readFileSync("./migrations/schema.sql", "utf8"));
+      readDb = new Database(fileDb.name, { readonly: true });
+    });
+
+    afterEach(() => {
+      readDb.close();
+      fileDb.close();
+      rmSync(directory, { recursive: true });
+    });
+
+    it("hides uncommitted rows from other EntityManagers", async () => {
+      // Given three EntityManagers that share a driver
+      const driver = new SqliteDriver(fileDb, { readDb });
+      const [em1, em2, em3] = [1, 2, 3].map(() => new EntityManager({} as any, driver));
+      // When the first saves an author, but hasn't committed it yet
+      const [own, others] = await em1.transaction(async () => {
+        newAuthor(em1, { firstName: "a1" });
+        await em1.flush();
+        return Promise.all([em1.find(Author, {}), em2.find(Author, {})]);
+      });
+      // Then only the first can find it
+      expect(own).toMatchEntity([{ firstName: "a1" }]);
+      expect(others).toEqual([]);
+      // And once it's committed, the others can find it too
+      expect(await em3.find(Author, {})).toMatchEntity([{ firstName: "a1" }]);
+    });
+
+    it("is required for database files", () => {
+      // Given a database file
+      // When we create a driver without a second connection
+      // Then it fails, because its reads would see uncommitted rows
+      expect(() => new SqliteDriver(fileDb)).toThrow("SqliteDriver needs a second connection for reads");
     });
   });
 

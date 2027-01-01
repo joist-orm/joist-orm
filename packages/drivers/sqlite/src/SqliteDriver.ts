@@ -22,6 +22,13 @@ import { toSqliteSql } from "./toSqliteSql.ts";
 import { writeTodos } from "./writeTodos.ts";
 
 export interface SqliteDriverOpts {
+  /**
+   * A second connection to the same database, for `EntityManager`s that read outside of a transaction.
+   *
+   * Without it, they would read other `EntityManager`s' uncommitted rows, so the driver requires it for database files.
+   * Leave it undefined for `:memory:` databases, because SQLite can't open a second connection to them.
+   */
+  readDb?: Database.Database;
   /** Assigns the ids of new entities. Defaults to {@link SqliteIdAssigner}, which needs AUTOINCREMENT ids. */
   idAssigner?: IdAssigner;
 }
@@ -32,25 +39,34 @@ export interface SqliteDriverOpts {
  * Create one driver per database, and share it between `EntityManager`s. The driver makes them take turns to write (see
  * `#takeTurn`).
  *
- * We don't use a pool of connections, because it wouldn't let two `EntityManager`s write at the same time. SQLite locks
- * the whole database for a write transaction, even when the other writer has its own connection. better-sqlite3 also
- * waits for that lock synchronously. I.e. if em1's transaction awaits a hook, em2's `BEGIN IMMEDIATE` blocks the event
- * loop, so the hook can't finish, and em2 fails with `SQLITE_BUSY`.
+ * We don't use a pool of connections for writes, because it wouldn't let two `EntityManager`s write at the same time.
+ * SQLite locks the whole database for a write transaction, even when the other writer has its own connection.
+ * better-sqlite3 also waits for that lock synchronously. I.e. if em1's transaction awaits a hook, em2's `BEGIN
+ * IMMEDIATE` blocks the event loop, so the hook can't finish, and em2 fails with `SQLITE_BUSY`.
  *
- * The cost of one connection is that while one `EntityManager` has an open transaction, the others can read its
- * uncommitted rows. A second connection for reads would avoid this, except for `:memory:` databases, because each
- * connection to `:memory:` opens its own empty database.
+ * Reads don't take turns. Within a transaction, an `EntityManager` reads from `db`, so that it sees its own writes.
+ * Otherwise it reads from `readDb`, so that it only sees committed rows. `:memory:` databases have no `readDb`, so there
+ * an `EntityManager` can read the uncommitted rows of another one's open transaction.
  */
 export class SqliteDriver implements Driver<Database.Database> {
   /** SQLite doesn't have `unnest`. It also runs in this process, so batching finds wouldn't save round trips. */
   readonly batchQueries = false;
   readonly #db: Database.Database;
+  /** The connection for reads outside of a transaction. This is the same as `#db` for `:memory:` databases. */
+  readonly #readDb: Database.Database;
   readonly #idAssigner: IdAssigner;
   /** Resolves once every `EntityManager` that has asked to write so far is done. */
   #lastTurn: Promise<unknown> = Promise.resolve();
 
   constructor(db: Database.Database, opts?: SqliteDriverOpts) {
+    if (!db.memory && !opts?.readDb) {
+      throw new Error(
+        "SqliteDriver needs a second connection for reads, so that they don't see uncommitted rows. " +
+          "Pass `{ readDb: new Database(path, { readonly: true }) }`.",
+      );
+    }
     this.#db = db;
+    this.#readDb = opts?.readDb ?? db;
     this.#idAssigner = opts?.idAssigner ?? new SqliteIdAssigner(db);
     // SQLite ignores foreign keys unless each connection asks for them
     db.pragma("foreign_keys = ON");
@@ -67,10 +83,12 @@ export class SqliteDriver implements Driver<Database.Database> {
 
   /** Returns SQLite's changed-row count for writes, and the selected-row count for reads. */
   async executeQuery(em: EntityManager, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
-    const stmt = this.#db.prepare(toSqliteSql(sql));
+    const sqliteSql = toSqliteSql(sql);
+    if (em.txn) return execute(this.#db.prepare(sqliteSql), bindings);
+    const stmt = this.#readDb.prepare(sqliteSql);
+    if (stmt.readonly) return execute(stmt, bindings);
     // Without a turn, this write would join another EntityManager's open transaction, and be lost if that rolls back
-    if (!em.txn && !stmt.readonly) return this.#takeTurn(async () => execute(stmt, bindings));
-    return execute(stmt, bindings);
+    return this.#takeTurn(async () => execute(this.#db.prepare(sqliteSql), bindings));
   }
 
   async transaction<T>(em: EntityManager, fn: (txn: Database.Database) => Promise<T>): Promise<T> {

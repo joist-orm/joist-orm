@@ -6,8 +6,14 @@ Runs Joist on SQLite, using [better-sqlite3](https://github.com/WiseLibs/better-
 import Database from "better-sqlite3";
 import { SqliteDriver } from "joist-driver-sqlite";
 
+const db = new Database("./app.db");
+// Without WAL, a large open transaction blocks other reads, and they fail with SQLITE_BUSY
+db.pragma("journal_mode = WAL");
+// Use a second connection for reads, so that EntityManagers don't see each other's uncommitted rows
+const readDb = new Database("./app.db", { readonly: true });
+
 // Create one driver per database, and share it between your EntityManagers
-const driver = new SqliteDriver(new Database("./app.db"));
+const driver = new SqliteDriver(db, { readDb });
 const em = new EntityManager(ctx, { driver });
 ```
 
@@ -29,8 +35,11 @@ SQLite allows one write transaction at a time, even with several connections, so
 - Flushes from several EntityManagers can overlap. Each one waits for the one before it.
 - Inside an open transaction, don't wait for another EntityManager to write. It waits for your transaction to finish, so
   both of them hang.
-- While a transaction is open, other EntityManagers can read its uncommitted rows. A flush without hooks never exposes
-  these, because it writes and commits before any other code can run.
+- Reads don't wait. Outside of a transaction, an EntityManager only reads committed rows, the same as in Postgres.
+- `:memory:` databases only support one connection, so don't pass a `readDb`. While a transaction is open, other
+  EntityManagers can read its uncommitted rows. To avoid this in tests, use a temporary file.
+
+If you add custom functions or attach databases, do it on both connections.
 
 ## Limitations
 

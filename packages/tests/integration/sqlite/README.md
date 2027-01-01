@@ -66,7 +66,7 @@ both expected counts explicitly and separately verifies that cached reads issue 
 `find.concurrent.test.ts` also checks SQLite's ordinary single-filter SQL with its own inline snapshot.
 Flush-lock tests pause at a `beforeBegin` hook instead of assuming a timer overlaps database I/O.
 
-`yarn test-sqlite` doesn't pass yet, and CI doesn't run it. As of January 2027, 3,366 tests pass and 331 fail:
+`yarn test-sqlite` doesn't pass yet, and CI doesn't run it. As of January 2027, 3,367 tests pass and 330 fail:
 
 - SQLite rejects the SQL in about 200 tests, mostly from `em.query` and `em.execute`. See the limitations in
   `packages/drivers/sqlite/README.md`.

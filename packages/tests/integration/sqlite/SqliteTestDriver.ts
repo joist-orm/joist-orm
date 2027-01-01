@@ -15,6 +15,7 @@ export class SqliteTestDriver implements TestDriver {
   readonly knex: Knex;
   readonly #directory = mkdtempSync(join(tmpdir(), "joist-integration-sqlite-"));
   readonly #db: Database.Database;
+  readonly #readDb: Database.Database;
   readonly #em: EntityManager;
   readonly #entityTables: string[];
 
@@ -22,12 +23,10 @@ export class SqliteTestDriver implements TestDriver {
     const filename = join(this.#directory, "test.db");
     // Leave the schema's own statements out of the tests' query counts
     let recordQueries = false;
-    this.#db = new Database(filename, {
-      timeout: 0,
-      verbose: (sql) => {
-        if (recordQueries) recordQuery(String(sql));
-      },
-    });
+    const verbose = (sql: unknown): void => {
+      if (recordQueries) recordQuery(String(sql));
+    };
+    this.#db = new Database(filename, { timeout: 0, verbose });
     skipDiskSyncs(this.#db);
     this.#db.exec(readFileSync(join(__dirname, "schema.sql"), "utf8"));
     const tables = this.#db
@@ -41,8 +40,9 @@ export class SqliteTestDriver implements TestDriver {
       })
       .map((table) => table.name);
 
+    this.#readDb = new Database(filename, { readonly: true, timeout: 0, verbose });
     recordQueries = true;
-    this.driver = new SqliteDriver(this.#db);
+    this.driver = new SqliteDriver(this.#db, { readDb: this.#readDb });
     this.#em = new EntityManager({}, this.driver);
     this.knex = createKnex({
       client: "better-sqlite3",
@@ -81,9 +81,10 @@ export class SqliteTestDriver implements TestDriver {
     }
   }
 
-  /** Releases both connections before removing this test environment's database. */
+  /** Releases every connection before removing this test environment's database. */
   async destroy(): Promise<void> {
     await this.knex.destroy();
+    this.#readDb.close();
     this.#db.close();
     rmSync(this.#directory, { recursive: true });
   }

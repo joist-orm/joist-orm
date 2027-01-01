@@ -129,7 +129,7 @@ export function findDataLoader<T extends Entity>(
         return results;
       },
       // Our filter/order tuple is a complex object, so use a stable cache key to ensure caching works.
-      { cacheKeyFn: queryFilterHash },
+      { cacheKeyFn: queryFilterHash, batch: em.driver.batchQueries },
     )
     .load(entry);
 }

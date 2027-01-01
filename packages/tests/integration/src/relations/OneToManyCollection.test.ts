@@ -775,15 +775,16 @@ describe("OneToManyCollection", () => {
     expect(b1).toBeInstanceOf(Book);
     expect(bNone).toBeUndefined();
     expect(b4).toBeInstanceOf(Book);
-    // And we used only a single query
+    // And we batched the three finds into one query
     expect(numberOfQueries).toEqual(1);
     // And we did not load the other books
     expect(em.entities.length).toEqual(4);
-    // And if we redo the find
+    // When we redo the find with query recording reset
+    resetQueryCount();
     const b1_2 = await a1.books.find("b:1");
     // Then it was cached
     expect(b1_2).toEqual(b1);
-    expect(numberOfQueries).toEqual(1);
+    expect(numberOfQueries).toEqual(0);
   });
 
   it("can find just added entities on new entities", async () => {
@@ -944,6 +945,7 @@ describe("OneToManyCollection", () => {
   });
 
   it("fails when o2m find hits the entityLimit", async () => {
+    // Given an Author has four Books that fill one batched query
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
     await insertBook({ title: "b2", author_id: 1 });
@@ -955,12 +957,15 @@ describe("OneToManyCollection", () => {
     const a1 = await em.load(Author, "a:1");
     // Set limit so the batched find query (4 concurrent finds = 4 rows) hits it
     em.entityLimit = 4;
+
+    // When all four collection finds execute concurrently
     const result = Promise.all([
       a1.books.find("b:1"),
       a1.books.find("b:2"),
       a1.books.find("b:3"),
       a1.books.find("b:4"),
     ]);
+    // Then their combined query hits the limit
     await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
   });
 

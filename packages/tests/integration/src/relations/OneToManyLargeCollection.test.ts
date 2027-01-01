@@ -149,15 +149,16 @@ describe("OneToManyLargeCollection", () => {
     expect(c1).toBeInstanceOf(Critic);
     expect(c2).toBeUndefined();
     expect(c3).toBeInstanceOf(Critic);
-    // And we used only a single query
+    // And we batched the three finds into one query
     expect(numberOfQueries).toEqual(1);
     // And we did not load the other publishers
     expect(em.entities.length).toEqual(4);
-    // And if we redo the find
+    // When we redo the find with query recording reset
+    resetQueryCount();
     const pg1_2 = await pg1.critics.find("c:1");
     // Then it was cached
     expect(pg1_2).toEqual(c1);
-    expect(numberOfQueries).toEqual(1);
+    expect(numberOfQueries).toEqual(0);
   });
 
   it("can find just added entities on new entities", async () => {

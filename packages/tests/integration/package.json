@@ -17,11 +17,15 @@
     "test-classic": "TEST_VARIANT=classic DATABASE_URL=postgres://joist:local@localhost/joist_classic JOIST_DRIVER=pg JOIST_ROW_DATA=0 ../../../run.sh jest --runInBand --logHeapUsage",
     "test-postgrejs": "TEST_VARIANT=postgrejs DATABASE_URL=postgres://joist:local@localhost/joist_postgrejs JOIST_DRIVER=postgrejs ../../../run.sh jest --runInBand --logHeapUsage",
     "test-postgres": "TEST_VARIANT=postgres DATABASE_URL=postgres://joist:local@localhost/joist_postgres JOIST_DRIVER=postgres ../../../run.sh jest --runInBand --logHeapUsage",
+    "test-sqlite": "TEST_DRIVER=sqlite TEST_VARIANT=sqlite jest --runInBand --logHeapUsage",
+    "sqlite:export-schema": "../../../run.sh env-cmd tsx sqlite/exportSchema.mts",
     "codegen": "../../../run.sh env-cmd tsx ../../codegen && graphql-codegen --config graphql-codegen.mjs",
     "docker:up": "docker compose up -d db",
     "docker:reset": "docker compose exec db ./reset.sh"
   },
   "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "joist-driver-sqlite": "workspace:*",
     "joist-graphql-resolver-utils": "workspace:*",
     "joist-orm": "workspace:*",
     "knex": "3.3.0",
@@ -37,6 +41,7 @@
     "@homebound/graphql-typescript-simple-resolvers": "^1.60.0",
     "@swc/core": "1.16.31",
     "@swc/jest": "^0.2.39",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
     "concurrently": "^10.1.0",

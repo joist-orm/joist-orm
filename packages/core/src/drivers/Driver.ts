@@ -10,6 +10,14 @@ import { type RowData } from "src/RowData.ts";
  */
 export interface Driver<TX = unknown> {
   /**
+   * Whether `em.find`s in the same tick can share one SQL statement. Defaults to true.
+   *
+   * Set this to false if the database doesn't support `unnest`, because the shared statements rely on it. Joist then runs
+   * each find on its own, but `em.load` and `em.populate` still load many entities per statement.
+   */
+  readonly batchQueries?: boolean;
+
+  /**
    * Executes a low-level `ParsedFindQuery` against the database and returns the rows.
    *
    * Drivers must return canonical `DbId` values for primary and foreign key columns across `executeFind`,

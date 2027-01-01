@@ -7,8 +7,8 @@ import {
   getMetadata,
   newRequiredRule,
 } from "joist-orm";
-import { Author, LargePublisher, Publisher, SmallPublisher, newAuthor, newPublisher } from "src/entities";
-import { insertAuthor, insertPublisher } from "src/entities/inserts";
+import { Author, LargePublisher, ParentGroup, Publisher, SmallPublisher, newAuthor, newPublisher } from "src/entities";
+import { insertAuthor, insertParentGroup, insertPublisher } from "src/entities/inserts";
 import { newEntityManager } from "src/testEm";
 
 describe("ValidationErrors", () => {
@@ -92,6 +92,26 @@ describe("ValidationErrors", () => {
       a.publisher.set(newPublisher(em));
       const rule = cannotBeChanged("publisher");
       expect(await rule(a)).toMatchObject({ message: "publisher cannot be changed" });
+    });
+
+    it("allows a caller to set an unloaded lazy field before loading it", async () => {
+      // Given a persisted parent group whose lazy bulkData column is still unloaded
+      await insertParentGroup({ name: "pg1", bulk_data: { key: "old" } });
+      const em = newEntityManager();
+      const pg = await em.load(ParentGroup, "parentGroup:1");
+      // When we set bulkData without loading it first
+      pg.bulkData.set({ key: "new" });
+      // Then cannotBeChanged passes because the original value of an unloaded lazy column is unknown
+      expect(cannotBeChanged("bulkData")(pg)).toBeUndefined();
+    });
+
+    it("throws when used on a collection field", async () => {
+      // Given an author entity
+      const em = newEntityManager();
+      const a = newAuthor(em);
+      // When we run cannotBeChanged on the books collection
+      // Then Joist rejects collection fields
+      expect(() => cannotBeChanged("books")(a)).toThrow("cannotBeChanged is only supported on primitive & m2o fields");
     });
   });
 

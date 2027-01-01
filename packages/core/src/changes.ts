@@ -5,7 +5,6 @@ import { getField, isChangeableField } from "src/fields.ts";
 import type { JoinColumnValue, JoinRows } from "src/flush/JoinRows.ts";
 import {
   type DbId,
-  type Field,
   type ManyToManyCollection,
   type ManyToManyEnumField,
   type ManyToManyField,
@@ -25,7 +24,7 @@ import {
 import { stateOf } from "src/InstanceData.ts";
 import { type EnumCollectionImpl } from "src/relations/EnumCollection.ts";
 import { notLoadedValue } from "src/relations/LazyField.ts";
-import { type FieldsOf, type OptsOf } from "src/typeMap.ts";
+import { type FieldsOf } from "src/typeMap.ts";
 import { EMPTY_FROZEN } from "src/utils.ts";
 
 /** Exposes a field's changed/original value in each entity's `this.changes` property. */
@@ -55,12 +54,7 @@ abstract class BaseFieldStatusImpl<T> {
   }
 
   get originalValue(): T | undefined {
-    const { originalData, data } = getInstanceData(this.entity);
-    // If `p` is in originalData, always respect that, even if it's undefined
-    const value =
-      this.fieldName in originalData ? originalData[this.fieldName] : getField(this.entity, this.fieldName as any);
-    // An unloaded lazy column's original value is unknown
-    return value === notLoadedValue ? undefined : value;
+    return getOriginalFieldValue(this.entity, this.fieldName) as T | undefined;
   }
 
   get hasChanged(): boolean {
@@ -71,8 +65,7 @@ abstract class BaseFieldStatusImpl<T> {
   }
 
   get hasUpdated(): boolean {
-    const { originalData } = getInstanceData(this.entity);
-    return !this.entity.isNewEntity && this.fieldName in originalData;
+    return hasFieldUpdated(this.entity, this.fieldName);
   }
 }
 
@@ -189,7 +182,7 @@ class ManyToManyFieldStatusImpl<T extends Entity, U extends Entity> implements M
   }
 
   get hasUpdated(): boolean {
-    return !this.#entity.isNewEntity && this.hasChanged;
+    return hasFieldUpdated(this.#entity, this.#field.fieldName);
   }
 
   get originalEntities(): Promise<readonly U[]> {
@@ -261,7 +254,7 @@ class EnumCollectionFieldStatusImpl<T extends Entity, E> implements EnumCollecti
   }
 
   get hasUpdated(): boolean {
-    return !this.#entity.isNewEntity && this.hasChanged;
+    return hasFieldUpdated(this.#entity, this.#field.fieldName);
   }
 
   get originalValues(): Promise<readonly E[]> {
@@ -333,7 +326,7 @@ class OneToManyFieldStatusImpl<T extends Entity, U extends Entity> implements On
   }
 
   get hasUpdated(): boolean {
-    return !this.#entity.isNewEntity && this.hasChanged;
+    return hasFieldUpdated(this.#entity, this.#field.fieldName);
   }
 
   get originalEntities(): Promise<readonly U[]> {
@@ -414,84 +407,101 @@ export interface EntityChanges<T extends Entity> {
   changes: Changes<T>;
 }
 
-export function newChangesProxy<T extends Entity>(entity: T): Changes<T> {
-  return new Proxy(entity, {
-    get(
-      target,
-      p: PropertyKey & string,
-    ):
-      | FieldStatus<any>
-      | ManyToOneFieldStatus<any>
-      | ManyToManyFieldStatus<any>
-      | OneToManyFieldStatus<any>
-      | (keyof OptsOf<T>)[] {
-      if (p === "fields") {
-        return getChangedFieldNames(entity, true);
-      } else if (p === "fieldsWithoutRelations") {
-        return getChangedFieldNames(entity, false);
-      } else if (typeof p === "symbol") {
-        throw new Error(`Unsupported call to ${String(p)}`);
-      }
-      const field = getMetadata(entity).allFields[p];
-      if (field?.kind === "m2m") {
-        return new ManyToManyFieldStatusImpl(entity, field);
-      } else if (field?.kind === "m2mEnum") {
-        return new EnumCollectionFieldStatusImpl(entity, field);
-      } else if (field?.kind === "o2m") {
-        return new OneToManyFieldStatusImpl(entity, field);
-      } else if (!isChangeableField(entity, p as any) || !field) {
-        throw new Error(`Invalid changes field ${p}`);
-      } else if (field.kind === "m2o" || field.kind === "poly") {
-        return new ManyToOneFieldStatusImpl(entity, p);
-      } else if (field.kind === "enum" || field.kind === "primitive" || field.kind === "primaryKey") {
-        return new PrimitiveFieldStatusImpl(entity, p);
-      } else if (field.kind === "lo2m" || field.kind === "o2o") {
-        throw new Error(`changes are not supported for ${field.kind} ${p}`);
-      } else {
-        return assertNever(field);
-      }
-    },
-  }) as any;
-}
-
-const addOriginalEntity: Record<Field["kind"], boolean> = {
-  m2o: true,
-  poly: true,
-  m2mEnum: false,
-  enum: false,
-  lo2m: false,
-  m2m: false,
-  o2m: false,
-  o2o: false,
-  primaryKey: false,
-  primitive: false,
+const changesProxyHandler: ProxyHandler<Entity> = {
+  get(
+    entity,
+    p: PropertyKey & string,
+  ):
+    | FieldStatus<any>
+    | ManyToOneFieldStatus<any>
+    | ManyToManyFieldStatus<any>
+    | EnumCollectionFieldStatus<any>
+    | OneToManyFieldStatus<any>
+    | string[] {
+    if (p === "fields") {
+      return getChangedFieldNames(entity, true);
+    } else if (p === "fieldsWithoutRelations") {
+      return getChangedFieldNames(entity, false);
+    } else if (typeof p === "symbol") {
+      throw new Error(`Unsupported call to ${String(p)}`);
+    }
+    const field = getMetadata(entity).allFields[p];
+    if (field?.kind === "m2m") {
+      return new ManyToManyFieldStatusImpl(entity, field);
+    } else if (field?.kind === "m2mEnum") {
+      return new EnumCollectionFieldStatusImpl(entity, field);
+    } else if (field?.kind === "o2m") {
+      return new OneToManyFieldStatusImpl(entity, field);
+    } else if (!isChangeableField(entity, p as any) || !field) {
+      throw new Error(`Invalid changes field ${p}`);
+    } else if (field.kind === "m2o" || field.kind === "poly") {
+      return new ManyToOneFieldStatusImpl(entity, p);
+    } else if (field.kind === "enum" || field.kind === "primitive" || field.kind === "primaryKey") {
+      return new PrimitiveFieldStatusImpl(entity, p);
+    } else if (field.kind === "lo2m" || field.kind === "o2o") {
+      throw new Error(`changes are not supported for ${field.kind} ${p}`);
+    } else {
+      return assertNever(field);
+    }
+  },
 };
 
-/** Scans `entity` for changes primitive + m2m/o2m fields. */
-function getChangedFieldNames<T extends Entity>(entity: T, includeRelations: boolean): (keyof OptsOf<T>)[] {
-  const fieldsChanged = entity.isNewEntity
-    ? // Cloning sometimes leaves unset keys in data as undefined, so drop them
-      Object.entries(getInstanceData(entity).data)
-        .filter(([, value]) => value !== undefined)
-        .map(([key]) => key)
-    : Object.keys(getInstanceData(entity).originalData);
+export function newChangesProxy<T extends Entity>(entity: T): Changes<T> {
+  return new Proxy(entity, changesProxyHandler) as any;
+}
+
+/** Returns the raw pre-edit value of `fieldName` on `entity`, or `undefined` for an unloaded lazy column. */
+export function getOriginalFieldValue(entity: Entity, fieldName: string): unknown {
+  const { originalData } = getInstanceData(entity);
+  // If `fieldName` is in originalData, always respect that, even if it's undefined.
+  const value = fieldName in originalData ? originalData[fieldName] : getField(entity, fieldName as any);
+  // An unloaded lazy column's original value is unknown.
+  return value === notLoadedValue ? undefined : value;
+}
+
+/**
+ * Checks `entity.changes[fieldName].hasUpdated` without allocating a `Proxy` or status object.
+ *
+ * Returns `false` for new entities.
+ */
+export function hasFieldUpdated(entity: Entity, fieldName: string): boolean {
+  const field = getMetadata(entity).allFields[fieldName];
+  if (field?.kind === "m2m" || field?.kind === "m2mEnum") {
+    return !entity.isNewEntity && hasManyToManyChanges(entity, field);
+  } else if (field?.kind === "o2m") {
+    return !entity.isNewEntity && hasOneToManyChanges(entity, field);
+  } else if (!field?.serde) {
+    throw new Error(`Invalid changes field ${fieldName}`);
+  }
+  return !entity.isNewEntity && fieldName in getInstanceData(entity).originalData;
+}
+
+/** Returns the names of changed fields on `entity`, including collection fields when `includeRelations` is true. */
+function getChangedFieldNames(entity: Entity, includeRelations: boolean): string[] {
+  let fieldsChanged: string[];
+  if (entity.isNewEntity) {
+    // Cloning can leave unset keys in `data` as `undefined`, so skip them.
+    fieldsChanged = [];
+    const data = getInstanceData(entity).data;
+    for (const key in data) {
+      if (data[key] !== undefined) fieldsChanged.push(key);
+    }
+  } else {
+    fieldsChanged = Object.keys(getInstanceData(entity).originalData);
+  }
 
   // Calling `hasChanged` on these can be expensive, and we call this in a loop during em.flush
   if (includeRelations) {
-    for (const field of Object.values(getMetadata(entity).allFields)) {
-      if (field.kind === "m2m" || field.kind === "m2mEnum") {
-        if (hasManyToManyChanges(entity, field)) {
-          fieldsChanged.push(field.fieldName);
-        }
-      } else if (field.kind === "o2m") {
-        if (hasOneToManyChanges(entity, field)) {
-          fieldsChanged.push(field.fieldName);
-        }
+    const collectionFields = getMetadata(entity).collectionChangeFields!;
+    for (let i = 0; i < collectionFields.length; i++) {
+      const field = collectionFields[i];
+      if (field.kind === "o2m" ? hasOneToManyChanges(entity, field) : hasManyToManyChanges(entity, field)) {
+        fieldsChanged.push(field.fieldName);
       }
     }
   }
 
-  return fieldsChanged as any;
+  return fieldsChanged;
 }
 
 const entityCompare: (a: Entity, b: Entity) => number = (a, b) => {

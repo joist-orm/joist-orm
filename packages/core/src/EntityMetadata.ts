@@ -137,6 +137,11 @@ export interface EntityMetadata<T extends Entity = any> {
    * `configureMetadata` leaves an entry undefined when only other types in the family have that field.
    */
   fieldsByIndex?: readonly (Field | undefined)[];
+  /**
+   * The `m2m`, `m2mEnum`, and `o2m` fields from `allFields`.
+   * `configureMetadata` caches this list lazily so `changes.fields` avoids scanning every field.
+   */
+  collectionChangeFields?: readonly (ManyToManyField | ManyToManyEnumField | OneToManyField)[];
   /** Codegen-assigned number of first-read words to initialize on each entity in this inheritance family. */
   readonly fieldReadWordCount: number;
   /** The lazy STI discriminator column name, i.e. `Task.metadata.stiDiscriminatorColumnName`. */

@@ -1,5 +1,5 @@
 import { Plugin } from "joist-orm";
-import { Author, Book, BookReview, Tag } from "src/entities";
+import { Author, Book, BookReview, Critic, Tag, TaskItem } from "src/entities";
 import {
   insertAuthor,
   insertBook,
@@ -9,7 +9,10 @@ import {
   insertCritic,
   insertLargePublisher,
   insertPublisher,
+  insertPublisherGroup,
   insertTag,
+  insertTask,
+  insertTaskItem,
   update,
 } from "src/entities/inserts";
 import { knex, newEntityManager, queries, resetQueryCount } from "src/testEm";
@@ -156,6 +159,37 @@ describe("sqlJoin", () => {
   });
 
   describe("many-to-one roots", () => {
+    it("starts nested relation queries before the root many-to-one query returns", async () => {
+      // Given Ann has publisher p1 and a reviewed book
+      await insertPublisher({ name: "p1" });
+      await insertAuthor({ first_name: "Ann", publisher_id: 1 });
+      await insertBook({ title: "b1", author_id: 1 });
+      await insertBookReview({ book_id: 1, rating: 5 });
+      const em = newEntityManager();
+      const b1 = await em.load(Book, "b:1");
+      // And a plugin records the queries that have started when the authors query returns
+      let queriesAtAuthorLoad: string[] = [];
+      em.addPlugin(
+        new (class extends Plugin {
+          afterFind(meta: { tableName: string }): void {
+            if (meta.tableName === "authors") queriesAtAuthorLoad = [...queries];
+          }
+        })(),
+      );
+      resetQueryCount();
+      // When the caller populates b1's unloaded author along with Ann's publisher, books, and reviews
+      await em.populate(b1, { author: { publisher: {}, books: "reviews" } });
+      // Then the queries for publisher, books, and reviews had all started before the authors query returned
+      expect(queriesAtAuthorLoad).toMatchInlineSnapshot(`
+       [
+         "SELECT "a".* FROM authors AS a WHERE a.id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+         "SELECT "p".*, p_s0.*, p_s1.*, p.id as id, COALESCE(p_s0.shared_column, p_s1.shared_column) as shared_column, CASE WHEN p_s0.id IS NOT NULL THEN 'LargePublisher' WHEN p_s1.id IS NOT NULL THEN 'SmallPublisher' ELSE '_' END as __class FROM publishers AS p LEFT OUTER JOIN large_publishers AS p_s0 ON p.id = p_s0.id LEFT OUTER JOIN small_publishers AS p_s1 ON p.id = p_s1.id WHERE EXISTS (SELECT 1 FROM authors AS _sj0 WHERE _sj0.publisher_id = p.id AND _sj0.id = ANY($1)) ORDER BY p.id ASC LIMIT $2",
+         "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+         "SELECT "br".* FROM book_reviews AS br JOIN books AS _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1) ORDER BY br.id ASC LIMIT $2",
+       ]
+      `);
+    });
+
     it("loads nested relations in parallel from a root m2o step without instantiating wrappers", async () => {
       // Given Ann has publisher p1 and books b1 and b2, and critic c1 wrote a review for b2
       await insertPublisher({ name: "p1" });
@@ -533,6 +567,73 @@ describe("sqlJoin", () => {
       `);
       const loadedB2 = loaded.books.get.find((b) => b.title === "b2")!;
       expect(loadedB2.reviews.get.map((r) => r.rating)).toEqual([4]);
+    });
+
+    it("falls back to per-hop queries when a hint exceeds three intermediate joins", async () => {
+      // Given a five-author mentor chain where the fifth author has a book
+      await insertAuthor({ first_name: "a1" });
+      await insertAuthor({ first_name: "a2", mentor_id: 1 });
+      await insertAuthor({ first_name: "a3", mentor_id: 2 });
+      await insertAuthor({ first_name: "a4", mentor_id: 3 });
+      await insertAuthor({ first_name: "a5", mentor_id: 4 });
+      await insertBook({ title: "b1", author_id: 5 });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1");
+      resetQueryCount();
+      // When the caller populates four mentee hops and then the fifth author's books
+      const loaded = await em.populate(a1, { mentees: { mentees: { mentees: { mentees: "books" } } } });
+      // Then the SQL-join batch loads the four mentee hops, reaching the three-join limit.
+      // Populate then loads the fifth author's books in a separate per-hop query.
+      expect(queries).toMatchInlineSnapshot(`
+       [
+         "SELECT "a".* FROM authors AS a WHERE a.mentor_id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+         "SELECT "a".* FROM authors AS a JOIN authors AS _sj0 ON a.mentor_id = _sj0.id WHERE _sj0.mentor_id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+         "SELECT "a".* FROM authors AS a JOIN authors AS _sj0 ON a.mentor_id = _sj0.id JOIN authors AS _sj1 ON _sj0.mentor_id = _sj1.id WHERE _sj1.mentor_id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+         "SELECT "a".* FROM authors AS a JOIN authors AS _sj0 ON a.mentor_id = _sj0.id JOIN authors AS _sj1 ON _sj0.mentor_id = _sj1.id JOIN authors AS _sj2 ON _sj1.mentor_id = _sj2.id WHERE _sj2.mentor_id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+         "SELECT "b".* FROM books AS b WHERE b.author_id = ANY($1) ORDER BY b.id ASC LIMIT $2",
+       ]
+      `);
+      expect(loaded.mentees.get[0].mentees.get[0].mentees.get[0].mentees.get[0].books.get[0].title).toEqual("b1");
+    });
+
+    it("falls back to per-hop queries when the root relation targets an STI subtype", async () => {
+      // Given Ann owns a TaskNew (an STI subtype) and a TaskItem points to it
+      await insertAuthor({ first_name: "Ann" });
+      await insertTask({ type: "NEW", author_id: 1 });
+      await insertTaskItem({ new_task_id: 1 });
+      const em = newEntityManager();
+      const ti = await em.load(TaskItem, "ti:1");
+      resetQueryCount();
+      // When the caller populates the TaskItem's STI newTask and that task's author
+      const loaded = await em.populate(ti, { newTask: "author" });
+      // Then populate loads newTask and its author in separate per-hop queries without a SQL-join EXISTS query
+      expect(queries).toMatchInlineSnapshot(`
+       [
+         "SELECT "t".* FROM tasks AS t WHERE t.id = ANY($1) ORDER BY t.id ASC LIMIT $2",
+         "SELECT "a".* FROM authors AS a WHERE a.id = ANY($1) ORDER BY a.id ASC LIMIT $2",
+       ]
+      `);
+      expect(loaded.newTask.get?.author.get.firstName).toEqual("Ann");
+    });
+
+    it("falls back to per-hop queries when a CTI base table holds the foreign key", async () => {
+      // Given Critic c1 has favoriteLargePublisher lp1, which belongs to PublisherGroup pg1 via publishers.group_id
+      await insertPublisherGroup({ name: "pg1" });
+      await insertLargePublisher({ name: "lp1", group_id: 1 });
+      await insertCritic({ name: "c1", favorite_large_publisher_id: 1 });
+      const em = newEntityManager();
+      const critic = await em.load(Critic, "c:1");
+      resetQueryCount();
+      // When the caller populates c1's favoriteLargePublisher and its inherited group
+      const loaded = await em.populate(critic, { favoriteLargePublisher: "group" });
+      // Then populate skips the SQL join on the base-table FK and loads publisher_groups per hop
+      expect(queries).toMatchInlineSnapshot(`
+       [
+         "SELECT "lp".*, lp_b0.*, lp.id as id FROM large_publishers AS lp LEFT OUTER JOIN publishers AS lp_b0 ON lp.id = lp_b0.id WHERE lp.id = ANY($1) ORDER BY lp.id ASC LIMIT $2",
+         "SELECT "pg".*, pg_s0.*, pg.id as id, CASE WHEN pg_s0.id IS NOT NULL THEN 'SmallPublisherGroup' ELSE '_' END as __class FROM publisher_groups AS pg LEFT OUTER JOIN small_publisher_groups AS pg_s0 ON pg.id = pg_s0.id WHERE pg.id = ANY($1) ORDER BY pg.id ASC LIMIT $2",
+       ]
+      `);
+      expect(loaded.favoriteLargePublisher.get?.group.get?.name).toEqual("pg1");
     });
   });
 });

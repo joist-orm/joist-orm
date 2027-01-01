@@ -1,15 +1,34 @@
 import type { RowData } from "joist-core";
 
-/** One column's RowDescription-derived metadata, resolved once per query. */
-type WireColumn = {
+/** Metadata for one column from a `RowDescription` message. Joist resolves it once per query or reuses a cached layout. */
+export type WireColumn = {
   name: string;
   ordinal: number;
   /** Decodes this column's cell bytes to its value; supplied by the selected driver. */
   decode: (chunk: Buffer, start: number, length: number) => any;
 };
 
+/**
+ * An immutable column layout for queries that return identical `RowDescription` packets.
+ *
+ * `PostgresDriver` caches layouts in two places for binary queries:
+ * - On each connection by prepared statement name, so later runs skip the `Describe` message.
+ * - In a process-wide cache using the raw `RowDescription` bytes, for unprepared queries and first runs.
+ *
+ * Both caches record the binary registry version and rebuild when a parser changes.
+ * If a migration alters a table, Postgres rejects the prepared statement with `RevalidateCachedQuery`,
+ * and `PostgresDriver` retries unprepared with a fresh `Describe`.
+ */
+export type WireColumnLayout = {
+  readonly fields: readonly WireColumn[];
+  readonly columns: ReadonlyMap<string, WireColumn>;
+};
+
 // Each row is three consecutive entries in the `#rowSlices` table: chunk index, start, length
 const ROW_STRIDE = 3;
+
+/** `addRow` allocates this many row slots on the first row so zero-row queries avoid allocating a slice array. */
+const INITIAL_ROW_CAPACITY = 4;
 
 /** The row-length sentinel for rows dropped by `finalize` compaction. */
 const DROPPED = 0xffffffff;
@@ -23,6 +42,25 @@ const COMPACT_THRESHOLD = 0.2;
  * and narrow reads never pay the 6 bytes/row.
  */
 const SCAN_CURSOR_MIN_ORDINAL = 8;
+
+const EMPTY_SLICES: Uint32Array<ArrayBufferLike> = new Uint32Array(0);
+const EMPTY_FIELDS: readonly WireColumn[] = [];
+const EMPTY_COLUMNS: ReadonlyMap<string, WireColumn> = new Map();
+
+/** Builds an immutable {@link WireColumnLayout} in one pass over `fields`. */
+export function buildWireColumnLayout(
+  fields: ReadonlyArray<{ name: string; decode: WireColumn["decode"] }>,
+): WireColumnLayout {
+  const wireFields = new Array<WireColumn>(fields.length);
+  const columns = new Map<string, WireColumn>();
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    const column: WireColumn = { name: field.name, decode: field.decode, ordinal: i };
+    wireFields[i] = column;
+    columns.set(field.name, column);
+  }
+  return { fields: wireFields, columns };
+}
 
 /**
  * A lazy wire-row {@link RowData} over raw Postgres `DataRow` payload bytes.
@@ -73,19 +111,24 @@ export class WireRowData implements RowData {
 
   /** Installs decoders supplied by a driver with a public raw-row API. */
   setColumnDecoders(fields: Array<{ name: string; decode: WireColumn["decode"] }>): void {
-    this.#fields = fields.map((field, ordinal) => ({ ...field, ordinal }));
-    this.#columns = new Map(this.#fields.map((field) => [field.name, field]));
+    this.setColumnLayout(buildWireColumnLayout(fields));
+  }
+
+  /** Installs an immutable {@link WireColumnLayout} so repeated queries can reuse the same column metadata. */
+  setColumnLayout(layout: WireColumnLayout): void {
+    this.#fields = layout.fields;
+    this.#columns = layout.columns;
   }
 
   #chunks: Buffer[] = [];
   /** Where each row's bytes live: `(chunk index, start, length)` slices, `ROW_STRIDE` entries per row. */
-  #rowSlices: Uint32Array<ArrayBufferLike> = new Uint32Array(16 * ROW_STRIDE);
+  #rowSlices: Uint32Array<ArrayBufferLike> = EMPTY_SLICES;
   #rowCount = 0;
   #payloadBytes = 0;
   #retained: number[] | undefined = undefined;
-  #columns: Map<string, WireColumn> = new Map();
-  #fields: WireColumn[] = [];
-  /** The adaptive scan cursor: per row, the furthest scanned ordinal + its offset (see #readCell). */
+  #columns: ReadonlyMap<string, WireColumn> = EMPTY_COLUMNS;
+  #fields: readonly WireColumn[] = EMPTY_FIELDS;
+  /** The per-row scan cursor storing the next column ordinal and its row-relative offset after the last read (see `#readCell`). */
   #scanOrdinal: Uint16Array | undefined = undefined;
   #scanOffset: Uint32Array | undefined = undefined;
 
@@ -125,7 +168,7 @@ export class WireRowData implements RowData {
     const row: Record<string, any> = {};
     let pos = start + this.rowHeaderBytes;
     for (const field of this.#fields) {
-      const len = this.#cellLength(chunk, pos, end, rowIndex);
+      const len = readCellLength(chunk, pos, end, rowIndex);
       pos += 4;
       if (len === -1) {
         row[field.name] = null;
@@ -164,8 +207,9 @@ export class WireRowData implements RowData {
     let slices = this.#rowSlices;
     const base = this.#rowCount * ROW_STRIDE;
     if (base === slices.length) {
-      const grown = new Uint32Array(slices.length * 2);
-      grown.set(slices);
+      const nextLen = slices.length === 0 ? INITIAL_ROW_CAPACITY * ROW_STRIDE : slices.length * 2;
+      const grown = new Uint32Array(nextLen);
+      if (slices.length > 0) grown.set(slices);
       slices = this.#rowSlices = grown;
     }
     slices[base] = chunkIndex;
@@ -252,16 +296,17 @@ export class WireRowData implements RowData {
   /**
    * Scans a row's cells to `column`'s ordinal and decodes it.
    *
-   * An adaptive per-row scan cursor caches the furthest cell boundary already scanned — the
-   * ordinal whose row-relative offset is known (`#scanOrdinal`/`#scanOffset`) — so ascending
-   * reads resume instead of re-scanning from the row start: a dense in-order read of all C
-   * columns costs one linear pass rather than O(C^2) length-prefix skips. Out-of-order
-   * (descending) faults simply scan from the start, i.e. never worse than without the cursor.
-   * The arrays are a fixed 6 bytes/row, allocated lazily on the first fault deep enough for
-   * resuming to matter, and — being row-relative — stay valid across compaction.
+   * A per-row scan cursor (`#scanOrdinal` and `#scanOffset`) caches the cell boundary right after the
+   * last read cell. Ascending reads resume from that boundary instead of re-scanning from the row start,
+   * even after a high-ordinal read jumps back to a lower ordinal. I.e. a caller can read an FK or
+   * timestamp first and still scan scalar columns in ascending order without re-scanning from column 0.
+   * Joist allocates these 6-byte-per-row arrays lazily at `SCAN_CURSOR_MIN_ORDINAL`, and their
+   * row-relative offsets stay valid across compaction.
    */
   #readCell(chunk: Buffer, start: number, end: number, column: WireColumn, rowIndex: number): any {
-    const fieldCount = this.rowHeaderBytes === 2 ? chunk.readInt16BE(start) : this.#fields.length;
+    // Decode the big-endian int16 field count inline (`<< 16 >> 16` sign-extends it) to skip Buffer's bounds check.
+    const fieldCount =
+      this.rowHeaderBytes === 2 ? (((chunk[start] << 8) | chunk[start + 1]) << 16) >> 16 : this.#fields.length;
     const { ordinal } = column;
     if (ordinal >= fieldCount) {
       throw new Error(`Row ${rowIndex} has ${fieldCount} cells but column ${column.name} is #${column.ordinal}`);
@@ -283,26 +328,27 @@ export class WireRowData implements RowData {
       }
     }
     for (; c < ordinal; c++) {
-      const len = this.#cellLength(chunk, pos, end, rowIndex);
+      const len = readCellLength(chunk, pos, end, rowIndex);
       pos += len > 0 ? len + 4 : 4;
     }
-    const len = this.#cellLength(chunk, pos, end, rowIndex);
-    if (scanOrdinal !== undefined && rowIndex < scanOrdinal.length && ordinal + 1 > scanOrdinal[rowIndex]) {
-      // advance-only: after reading cell #ordinal we know where cell #ordinal+1 starts
+    const len = readCellLength(chunk, pos, end, rowIndex);
+    if (scanOrdinal !== undefined && rowIndex < scanOrdinal.length) {
+      // After reading cell #ordinal we know where cell #ordinal+1 starts, so subsequent ascending reads resume here.
       scanOrdinal[rowIndex] = ordinal + 1;
       this.#scanOffset![rowIndex] = pos + 4 + (len > 0 ? len : 0) - start;
     }
     if (len === -1) return null;
     return column.decode(chunk, pos + 4, len);
   }
+}
 
-  /** Reads + validates one cell's length prefix. */
-  #cellLength(chunk: Buffer, pos: number, end: number, rowIndex: number): number {
-    if (pos + 4 > end) throw new Error(`Truncated DataRow payload in row ${rowIndex}`);
-    const len = chunk.readInt32BE(pos);
-    if (len < -1 || (len > 0 && pos + 4 + len > end)) {
-      throw new Error(`Malformed cell length ${len} in row ${rowIndex}`);
-    }
-    return len;
+/** Reads and validates one cell's length prefix. */
+function readCellLength(chunk: Buffer, pos: number, end: number, rowIndex: number): number {
+  if (pos + 4 > end) throw new Error(`Truncated DataRow payload in row ${rowIndex}`);
+  // The guard above already verified `pos + 4 <= end <= chunk.length`, so decode the big-endian int32 directly and skip Buffer's bounds check.
+  const len = (chunk[pos] << 24) | (chunk[pos + 1] << 16) | (chunk[pos + 2] << 8) | chunk[pos + 3];
+  if (len < -1 || (len > 0 && pos + 4 + len > end)) {
+    throw new Error(`Malformed cell length ${len} in row ${rowIndex}`);
   }
+  return len;
 }

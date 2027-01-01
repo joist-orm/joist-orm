@@ -255,15 +255,25 @@ export function failIfRolledBack(command: string | undefined): void {
   );
 }
 
-const questionMarks = /(?<!@)\?/g;
-
 /**
  * Converts our knex-style `?` placeholders to pg-native `$1, $2, ...` numbered parameters.
  *
- * We skipping postgres operators like `@?`. */
+ * Skips JSON path operators in Postgres like `@?`.
+ */
 export function toPgParams(sql: string): string {
+  let idx = sql.indexOf("?");
+  if (idx === -1) return sql;
+  let out = "";
+  let last = 0;
   let i = 0;
-  return sql.replace(questionMarks, () => `$${++i}`);
+  while (idx !== -1) {
+    if (idx === 0 || sql.charCodeAt(idx - 1) !== 64 /* '@' */) {
+      out += sql.slice(last, idx) + "$" + ++i;
+      last = idx + 1;
+    }
+    idx = sql.indexOf("?", idx + 1);
+  }
+  return last === 0 ? sql : out + sql.slice(last);
 }
 
 /** Tells the user how to install `joist_oplock_failure`, if `err` is Postgres saying that it doesn't exist. */

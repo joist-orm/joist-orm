@@ -26,6 +26,12 @@ import { requireTemporal } from "joist-core";
  */
 export function setBinaryTypeParser(oid: number, parse: BinaryParse): void {
   parsers.set(oid, parse);
+  binaryRegistryVersion++;
+}
+
+/** Returns a monotonic counter that increments whenever `setBinaryTypeParser` changes the registry. */
+export function getBinaryRegistryVersion(): number {
+  return binaryRegistryVersion;
 }
 
 /** Returns the registered binary parser for `oid`, i.e. for tests to save/restore. */
@@ -51,7 +57,7 @@ export async function registerDatabaseBinaryParsers(client: {
   const [{ rows: settings }, { rows }] = await Promise.all([
     client.query(`select current_setting('TimeZone') as tz`),
     client.query(
-      `select t.oid, t.typarray, t.typname
+      `select t.oid, t.typarray, t.typname, t.typtype
        from pg_type t
        where t.typtype = 'e'
           or t.typname = 'citext'
@@ -63,7 +69,13 @@ export async function registerDatabaseBinaryParsers(client: {
   for (const row of rows) {
     const oid = Number(row.oid);
     if (getBinaryTypeParser(oid) === undefined) {
-      setBinaryTypeParser(oid, row.typname === "vector" ? binaryVectorParser : binaryTextParser);
+      const parser =
+        row.typname === "vector"
+          ? binaryVectorParser
+          : row.typtype === "e"
+            ? createBinaryEnumParser()
+            : binaryTextParser;
+      setBinaryTypeParser(oid, parser);
     }
     const arrayOid = Number(row.typarray);
     if (arrayOid !== 0 && getBinaryTypeParser(arrayOid) === undefined) {
@@ -85,7 +97,7 @@ let sessionTimeZone = "UTC";
 
 /** Decodes a cell's bytes as utf8 text, i.e. for text-like custom types (enums, citext, domains). */
 export function binaryTextParser(chunk: Buffer, start: number, length: number): string {
-  return chunk.toString("utf8", start, start + length);
+  return decodeUtf8(chunk, start, length);
 }
 
 /**
@@ -97,39 +109,38 @@ export function binaryTextParser(chunk: Buffer, start: number, length: number): 
  * standard `_type` oids below; register it for custom array oids as needed.
  */
 export function binaryArrayParser(chunk: Buffer, start: number, length: number): any[] {
-  const nDims = chunk.readInt32BE(start);
+  const nDims = readInt32BE(chunk, start);
   if (nDims === 0) return [];
-  const elemOid = chunk.readInt32BE(start + 8);
+  const elemOid = readInt32BE(chunk, start + 8);
   const parse =
     parsers.get(elemOid) ??
     fail(`joist-orm: no binary type parser registered for array element oid ${elemOid}; see setBinaryTypeParser`);
-  const dims: number[] = [];
-  for (let d = 0; d < nDims; d++) dims.push(chunk.readInt32BE(start + 12 + d * 8));
-  let pos = start + 12 + nDims * 8;
-  function readDim(dim: number): any[] {
-    const values: any[] = [];
-    for (let i = 0; i < dims[dim]; i++) {
-      if (dim < nDims - 1) {
-        values.push(readDim(dim + 1));
+  // Nearly all Postgres array columns are 1D, so decode them in a flat loop without allocating a dims array or closure.
+  if (nDims === 1) {
+    const count = readInt32BE(chunk, start + 12);
+    const values = new Array<any>(count);
+    let pos = start + 20;
+    for (let i = 0; i < count; i++) {
+      const len = readInt32BE(chunk, pos);
+      pos += 4;
+      if (len === -1) {
+        values[i] = null;
       } else {
-        const len = chunk.readInt32BE(pos);
-        pos += 4;
-        if (len === -1) {
-          values.push(null);
-        } else {
-          values.push(parse(chunk, pos, len));
-          pos += len;
-        }
+        values[i] = parse(chunk, pos, len);
+        pos += len;
       }
     }
     return values;
   }
-  return readDim(0);
+  const dims = new Array<number>(nDims);
+  for (let d = 0; d < nDims; d++) dims[d] = readInt32BE(chunk, start + 12 + d * 8);
+  const state = { pos: start + 12 + nDims * 8 };
+  return readMultiDimArray(chunk, dims, 0, parse, state);
 }
 
 /** Decodes binary `date` cells to `Date`s, matching postgres-date's text semantics; Date mode. */
 export function binaryDateToDate(chunk: Buffer, start: number): any {
-  const days = chunk.readInt32BE(start);
+  const days = readInt32BE(chunk, start);
   if (days === INFINITY_DAYS) return Infinity;
   if (days === NEG_INFINITY_DAYS) return -Infinity;
   const [year, month, day] = civilFromDays(days + PG_EPOCH_DAYS);
@@ -141,10 +152,9 @@ export function binaryDateToDate(chunk: Buffer, start: number): any {
 
 /** Decodes binary `timestamp` (without zone) cells to local-time `Date`s; Date mode. */
 export function binaryTimestampToDate(chunk: Buffer, start: number): any {
-  const pgMicros = chunk.readBigInt64BE(start);
-  if (pgMicros === INFINITY_US) return Infinity;
-  if (pgMicros === NEG_INFINITY_US) return -Infinity;
-  const { days, us } = splitPgMicros(pgMicros);
+  const split = splitPgMicrosFromBuffer(chunk, start);
+  if (typeof split === "number") return split;
+  const { days, us } = split;
   const [year, month, day] = civilFromDays(days);
   const seconds = Math.floor(us / 1_000_000);
   const date = new Date(
@@ -162,6 +172,14 @@ export function binaryTimestampToDate(chunk: Buffer, start: number): any {
 
 /** Decodes binary `timestamptz` cells to `Date`s (µs floor to ms, like the text parse); Date mode. */
 export function binaryTimestamptzToDate(chunk: Buffer, start: number): any {
+  const hi = readInt32BE(chunk, start);
+  // Normal timestamps (~1755-2245) keep `epochMicros` under 2^53, so avoid BigInt allocations.
+  if (hi >= -SAFE_TS_HI && hi <= SAFE_TS_HI) {
+    const epochMicros = hi * TWO_POW_32 + readUInt32BE(chunk, start + 4) + PG_EPOCH_US_NUM;
+    // Subtract the remainder before dividing so float64 rounding never rounds `.999` up, then floor negative remainders for pre-1970 timestamps.
+    const rem = epochMicros % 1000;
+    return new Date((epochMicros - rem) / 1000 - (rem < 0 ? 1 : 0));
+  }
   const pgMicros = chunk.readBigInt64BE(start);
   if (pgMicros === INFINITY_US) return Infinity;
   if (pgMicros === NEG_INFINITY_US) return -Infinity;
@@ -183,13 +201,14 @@ export function binaryTimestamptzToDate(chunk: Buffer, start: number): any {
 export function registerTemporalBinaryParsers(): void {
   const { Temporal: t } = requireTemporal();
   setBinaryTypeParser(oids.DATE, (chunk, start) => {
-    const days = chunk.readInt32BE(start);
+    const days = readInt32BE(chunk, start);
     if (days === INFINITY_DAYS || days === NEG_INFINITY_DAYS) failTemporalInfinity("date");
     const [year, month, day] = civilFromDays(days + PG_EPOCH_DAYS);
     return new t.PlainDate(year, month, day);
   });
   setBinaryTypeParser(1083 /* time */, (chunk, start) => {
-    const us = Number(chunk.readBigInt64BE(start));
+    // Postgres `time` values stay within [0, 86_400_000_000] µs (37 bits), so they always fit in a safe integer.
+    const us = readInt32BE(chunk, start) * TWO_POW_32 + readUInt32BE(chunk, start + 4);
     const seconds = Math.floor(us / 1_000_000);
     return new t.PlainTime(
       Math.floor(seconds / 3600),
@@ -200,9 +219,9 @@ export function registerTemporalBinaryParsers(): void {
     );
   });
   setBinaryTypeParser(oids.TIMESTAMP, (chunk, start) => {
-    const pgMicros = chunk.readBigInt64BE(start);
-    if (pgMicros === INFINITY_US || pgMicros === NEG_INFINITY_US) failTemporalInfinity("timestamp");
-    const { days, us } = splitPgMicros(pgMicros);
+    const split = splitPgMicrosFromBuffer(chunk, start);
+    if (typeof split === "number") failTemporalInfinity("timestamp");
+    const { days, us } = split;
     const [year, month, day] = civilFromDays(days);
     const seconds = Math.floor(us / 1_000_000);
     return new t.PlainDateTime(
@@ -226,13 +245,26 @@ export function registerTemporalBinaryParsers(): void {
 
 // Microseconds between the Postgres epoch (2000-01-01) and the Unix epoch (1970-01-01)
 const PG_EPOCH_US = 946_684_800_000_000n;
+const PG_EPOCH_US_NUM = 946_684_800_000_000;
 const PG_EPOCH_DAYS = 10_957;
 const US_PER_DAY = 86_400_000_000n;
+const US_PER_DAY_NUM = 86_400_000_000;
+const TWO_POW_32 = 4_294_967_296;
+// The upper 32-bit bound that keeps `|hi * 2^32 + lo + PG_EPOCH_US_NUM| < 2^53` (~1755-2245 AD).
+const SAFE_TS_HI = 1_800_000;
+// The upper 32-bit bound that keeps `|hi * 2^32 + lo| <= Number.MAX_SAFE_INTEGER`.
+const SAFE_INT8_HI = 2_097_151;
 // The wire sentinels for `infinity` / `-infinity` timestamps and dates
 const INFINITY_US = 0x7fffffffffffffffn;
 const NEG_INFINITY_US = -0x8000000000000000n;
 const INFINITY_DAYS = 0x7fffffff;
 const NEG_INFINITY_DAYS = -0x80000000;
+// The slot count for each native enum's direct-mapped cache. It must stay a power of two for the bitmask.
+const ENUM_CACHE_SIZE = 64;
+const ENUM_CACHE_MASK = ENUM_CACHE_SIZE - 1;
+// Prefer Node's internal `utf8Slice` directly to skip `Buffer.prototype.toString`'s encoding dispatch.
+const hasUtf8Slice = typeof (Buffer.prototype as any).utf8Slice === "function";
+const HEX_BYTES = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
 
 // pg's builtin oids, inlined to avoid importing pg here (these are protocol constants)
 const oids = {
@@ -256,29 +288,28 @@ const oids = {
   JSONB: 3802,
 };
 
+let binaryRegistryVersion = 0;
 const parsers = new Map<number, BinaryParse>();
 
 // The standard scalar builtins; values match what the classic text path produces for the same
 // column, i.e. int8/numeric stay strings, bytea stays a Buffer (byte-exact, where classic pg's
 // binary handling is utf8-lossy)
 setBinaryTypeParser(oids.BOOL, (chunk, start) => chunk[start] !== 0);
-setBinaryTypeParser(oids.INT2, (chunk, start) => chunk.readInt16BE(start));
-setBinaryTypeParser(oids.INT4, (chunk, start) => chunk.readInt32BE(start));
-setBinaryTypeParser(oids.OID, (chunk, start) => chunk.readUInt32BE(start));
-setBinaryTypeParser(oids.INT8, (chunk, start) => chunk.readBigInt64BE(start).toString());
+setBinaryTypeParser(oids.INT2, readInt16BE);
+setBinaryTypeParser(oids.INT4, readInt32BE);
+setBinaryTypeParser(oids.OID, readUInt32BE);
+setBinaryTypeParser(oids.INT8, readInt8);
 setBinaryTypeParser(oids.FLOAT4, (chunk, start) => readFloat4(chunk, start));
 setBinaryTypeParser(oids.FLOAT8, (chunk, start) => chunk.readDoubleBE(start));
 setBinaryTypeParser(oids.TEXT, binaryTextParser);
 setBinaryTypeParser(oids.VARCHAR, binaryTextParser);
 setBinaryTypeParser(oids.BPCHAR, binaryTextParser);
 setBinaryTypeParser(19 /* name */, binaryTextParser);
-setBinaryTypeParser(oids.UUID, (chunk, start) => renderUuid(chunk, start));
+setBinaryTypeParser(oids.UUID, renderUuid);
 setBinaryTypeParser(oids.BYTEA, copyBytes);
-setBinaryTypeParser(oids.JSON, (chunk, start, length) => JSON.parse(chunk.toString("utf8", start, start + length)));
+setBinaryTypeParser(oids.JSON, (chunk, start, length) => JSON.parse(decodeUtf8(chunk, start, length)));
 // jsonb payloads have a 1-byte version prefix before the JSON text
-setBinaryTypeParser(oids.JSONB, (chunk, start, length) =>
-  JSON.parse(chunk.toString("utf8", start + 1, start + length)),
-);
+setBinaryTypeParser(oids.JSONB, (chunk, start, length) => JSON.parse(decodeUtf8(chunk, start + 1, length - 1)));
 setBinaryTypeParser(oids.NUMERIC, renderNumeric);
 setBinaryTypeParser(3614 /* tsvector */, renderTsVector);
 setBinaryTypeParser(3910 /* tstzrange */, (chunk, start) =>
@@ -289,7 +320,9 @@ setBinaryTypeParser(3910 /* tstzrange */, (chunk, start) =>
   }),
 );
 // Rendered like pg's text output, which is also what the classic text path yields (no parser)
-setBinaryTypeParser(1083 /* time */, (chunk, start) => renderTimeOfDay(Number(chunk.readBigInt64BE(start))));
+setBinaryTypeParser(1083 /* time */, (chunk, start) =>
+  renderTimeOfDay(readInt32BE(chunk, start) * TWO_POW_32 + readUInt32BE(chunk, start + 4)),
+);
 
 // The standard `_type` array oids; elements decode through the registry (see binaryArrayParser)
 for (const arrayOid of [
@@ -322,6 +355,27 @@ for (const arrayOid of [
 setBinaryTypeParser(oids.DATE, binaryDateToDate);
 setBinaryTypeParser(oids.TIMESTAMP, binaryTimestampToDate);
 setBinaryTypeParser(oids.TIMESTAMPTZ, binaryTimestamptzToDate);
+
+/** Splits a binary timestamp cell into days-since-1970 and µs-within-day, or returns `±Infinity` for sentinels. */
+function splitPgMicrosFromBuffer(chunk: Buffer, start: number): { days: number; us: number } | number {
+  const hi = readInt32BE(chunk, start);
+  // Normal timestamps (~1755-2245) fit in 53-bit safe integers, so skip BigInt allocations.
+  if (hi >= -SAFE_TS_HI && hi <= SAFE_TS_HI) {
+    const epochMicros = hi * TWO_POW_32 + readUInt32BE(chunk, start + 4) + PG_EPOCH_US_NUM;
+    let us = epochMicros % US_PER_DAY_NUM;
+    let days = (epochMicros - us) / US_PER_DAY_NUM;
+    // JS `%` keeps the negative sign for pre-1970 timestamps, so borrow one day to keep `us` non-negative.
+    if (us < 0) {
+      days -= 1;
+      us += US_PER_DAY_NUM;
+    }
+    return { days, us };
+  }
+  const pgMicros = chunk.readBigInt64BE(start);
+  if (pgMicros === INFINITY_US) return Infinity;
+  if (pgMicros === NEG_INFINITY_US) return -Infinity;
+  return splitPgMicros(pgMicros);
+}
 
 /** Splits pg timestamp µs into days-since-1970 and µs-within-day, flooring correctly pre-epoch. */
 function splitPgMicros(pgMicros: bigint): { days: number; us: number } {
@@ -378,8 +432,29 @@ function copyBytes(chunk: Buffer, start: number, length: number): Buffer {
 
 /** Renders a binary uuid (16 bytes) as the canonical dashed-hex string. */
 function renderUuid(chunk: Buffer, start: number): string {
-  const hex = chunk.toString("hex", start, start + 16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  // Use a precomputed byte table to stay in JS instead of calling C++ `toString("hex")` plus five `.slice()`s.
+  return (
+    HEX_BYTES[chunk[start]] +
+    HEX_BYTES[chunk[start + 1]] +
+    HEX_BYTES[chunk[start + 2]] +
+    HEX_BYTES[chunk[start + 3]] +
+    "-" +
+    HEX_BYTES[chunk[start + 4]] +
+    HEX_BYTES[chunk[start + 5]] +
+    "-" +
+    HEX_BYTES[chunk[start + 6]] +
+    HEX_BYTES[chunk[start + 7]] +
+    "-" +
+    HEX_BYTES[chunk[start + 8]] +
+    HEX_BYTES[chunk[start + 9]] +
+    "-" +
+    HEX_BYTES[chunk[start + 10]] +
+    HEX_BYTES[chunk[start + 11]] +
+    HEX_BYTES[chunk[start + 12]] +
+    HEX_BYTES[chunk[start + 13]] +
+    HEX_BYTES[chunk[start + 14]] +
+    HEX_BYTES[chunk[start + 15]]
+  );
 }
 
 /** Renders a binary numeric (base-10000 digit groups) to pg's text form, i.e. `-12.340`. */
@@ -513,4 +588,311 @@ function civilFromDays(epochDays: number): [number, number, number] {
 /** Throws an `Error` with `message`. */
 function fail(message: string): never {
   throw new Error(message);
+}
+
+/** Decodes `length` UTF-8 bytes from `chunk` at `start`. */
+export function decodeUtf8(chunk: Buffer, start: number, length: number): string {
+  if (length === 0) return "";
+  // Decode short ASCII strings (1-16 bytes) in JS with `String.fromCharCode` to skip `utf8Slice`'s C++ call overhead.
+  // Longer or non-ASCII inputs fall through below.
+  if (length <= 16) {
+    let b0: number, b1: number, b2: number, b3: number, b4: number, b5: number, b6: number, b7: number;
+    let b8: number, b9: number, b10: number, b11: number, b12: number, b13: number, b14: number, b15: number;
+    switch (length) {
+      case 1:
+        b0 = chunk[start];
+        if (b0 < 0x80) return String.fromCharCode(b0);
+        break;
+      case 2:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        if ((b0 | b1) < 0x80) return String.fromCharCode(b0, b1);
+        break;
+      case 3:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        if ((b0 | b1 | b2) < 0x80) return String.fromCharCode(b0, b1, b2);
+        break;
+      case 4:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        if ((b0 | b1 | b2 | b3) < 0x80) return String.fromCharCode(b0, b1, b2, b3);
+        break;
+      case 5:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        if ((b0 | b1 | b2 | b3 | b4) < 0x80) return String.fromCharCode(b0, b1, b2, b3, b4);
+        break;
+      case 6:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        if ((b0 | b1 | b2 | b3 | b4 | b5) < 0x80) return String.fromCharCode(b0, b1, b2, b3, b4, b5);
+        break;
+      case 7:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6) < 0x80) return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6);
+        break;
+      case 8:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7);
+        }
+        break;
+      case 9:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8);
+        }
+        break;
+      case 10:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9);
+        }
+        break;
+      case 11:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        b10 = chunk[start + 10];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10);
+        }
+        break;
+      case 12:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        b10 = chunk[start + 10];
+        b11 = chunk[start + 11];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11);
+        }
+        break;
+      case 13:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        b10 = chunk[start + 10];
+        b11 = chunk[start + 11];
+        b12 = chunk[start + 12];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12);
+        }
+        break;
+      case 14:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        b10 = chunk[start + 10];
+        b11 = chunk[start + 11];
+        b12 = chunk[start + 12];
+        b13 = chunk[start + 13];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 | b13) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13);
+        }
+        break;
+      case 15:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        b10 = chunk[start + 10];
+        b11 = chunk[start + 11];
+        b12 = chunk[start + 12];
+        b13 = chunk[start + 13];
+        b14 = chunk[start + 14];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 | b13 | b14) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14);
+        }
+        break;
+      case 16:
+        b0 = chunk[start];
+        b1 = chunk[start + 1];
+        b2 = chunk[start + 2];
+        b3 = chunk[start + 3];
+        b4 = chunk[start + 4];
+        b5 = chunk[start + 5];
+        b6 = chunk[start + 6];
+        b7 = chunk[start + 7];
+        b8 = chunk[start + 8];
+        b9 = chunk[start + 9];
+        b10 = chunk[start + 10];
+        b11 = chunk[start + 11];
+        b12 = chunk[start + 12];
+        b13 = chunk[start + 13];
+        b14 = chunk[start + 14];
+        b15 = chunk[start + 15];
+        if ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 | b13 | b14 | b15) < 0x80) {
+          return String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15);
+        }
+        break;
+    }
+  }
+  return hasUtf8Slice ? (chunk as any).utf8Slice(start, start + length) : chunk.toString("utf8", start, start + length);
+}
+
+/**
+ * Returns a parser for one Postgres enum OID that caches its ASCII labels in a direct-mapped table.
+ *
+ * Enum columns repeat a small set of values across many rows, so reusing cached strings avoids both
+ * UTF-8 decoding and duplicate string allocations.
+ */
+function createBinaryEnumParser(): BinaryParse {
+  const cache = new Array<string | undefined>(ENUM_CACHE_SIZE);
+  return function binaryEnumParser(chunk: Buffer, start: number, length: number): string {
+    if (length === 0) return "";
+    // Hash the length plus the first, middle, and last bytes to index the 64-slot table in O(1).
+    const slot =
+      (length * 31 + chunk[start] * 17 + chunk[start + (length >> 1)] * 7 + chunk[start + length - 1]) &
+      ENUM_CACHE_MASK;
+    const cached = cache[slot];
+    if (cached !== undefined && cached.length === length) {
+      let match = true;
+      for (let i = 0; i < length; i++) {
+        if (cached.charCodeAt(i) !== chunk[start + i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return cached;
+    }
+    const value = decodeUtf8(chunk, start, length);
+    // Only cache pure-ASCII strings so the `charCodeAt` comparison above proves exact byte equality.
+    if (value.length === length) {
+      let or = 0;
+      for (let i = 0; i < length; i++) or |= chunk[start + i];
+      if (or < 0x80) cache[slot] = value;
+    }
+    return value;
+  };
+}
+
+/** Recursively decodes multi-dimensional Postgres arrays (`nDims > 1`) from binary wire bytes. */
+function readMultiDimArray(
+  chunk: Buffer,
+  dims: number[],
+  dim: number,
+  parse: BinaryParse,
+  state: { pos: number },
+): any[] {
+  const count = dims[dim];
+  const values = new Array<any>(count);
+  if (dim < dims.length - 1) {
+    for (let i = 0; i < count; i++) {
+      values[i] = readMultiDimArray(chunk, dims, dim + 1, parse, state);
+    }
+  } else {
+    let pos = state.pos;
+    for (let i = 0; i < count; i++) {
+      const len = readInt32BE(chunk, pos);
+      pos += 4;
+      if (len === -1) {
+        values[i] = null;
+      } else {
+        values[i] = parse(chunk, pos, len);
+        pos += len;
+      }
+    }
+    state.pos = pos;
+  }
+  return values;
+}
+
+/** Reads a big-endian int16 directly from `chunk`, skipping `Buffer`'s bounds check because callers already validated cell length. */
+function readInt16BE(chunk: Buffer, start: number): number {
+  return (((chunk[start] << 8) | chunk[start + 1]) << 16) >> 16;
+}
+
+/** Reads a big-endian int32 directly from `chunk`, skipping `Buffer`'s bounds check because callers already validated cell length. */
+function readInt32BE(chunk: Buffer, start: number): number {
+  return (chunk[start] << 24) | (chunk[start + 1] << 16) | (chunk[start + 2] << 8) | chunk[start + 3];
+}
+
+/** Reads a big-endian uint32 directly from `chunk`, skipping `Buffer`'s bounds check because callers already validated cell length. */
+function readUInt32BE(chunk: Buffer, start: number): number {
+  return ((chunk[start] << 24) | (chunk[start + 1] << 16) | (chunk[start + 2] << 8) | chunk[start + 3]) >>> 0;
+}
+
+/** Decodes a binary `int8` cell to a decimal string, avoiding `BigInt` for 53-bit safe integers. */
+function readInt8(chunk: Buffer, start: number): string {
+  const hi = readInt32BE(chunk, start);
+  if (hi >= -SAFE_INT8_HI && hi <= SAFE_INT8_HI) {
+    return String(hi * TWO_POW_32 + readUInt32BE(chunk, start + 4));
+  }
+  return chunk.readBigInt64BE(start).toString();
 }

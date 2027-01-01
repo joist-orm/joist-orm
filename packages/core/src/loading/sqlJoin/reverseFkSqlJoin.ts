@@ -1,11 +1,6 @@
 import { getDbId } from "src/BaseEntity.ts";
 import type { BatchLoader } from "src/batchloaders/BatchLoader.ts";
-import { buildEntityLoadQuery } from "src/batchloaders/loadBatchLoader.ts";
-import {
-  groupChildrenByOwner,
-  oneToManyLoadOperation,
-  oneToOneLoadOperation,
-} from "src/batchloaders/reverseFkBatchLoader.ts";
+import { loadReverseFkChildren } from "src/batchloaders/reverseFkBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
 import type { DbId } from "src/keys.ts";
@@ -20,17 +15,10 @@ export function sqlJoinReverseFkBatchLoader(
 ): BatchLoader<DbId, (parents: readonly Entity[], collected: Entity[] | undefined) => void> {
   return em.getBatchLoader(sqlJoinBatchOperation, relQuery.batchKey, async (keys) => {
     const { field, ownerMeta } = relQuery.step;
-    const isO2m = relQuery.kind === "o2m";
-    const targetMeta = field.otherMetadata();
-    const alias = abbreviation(targetMeta.tableName);
+    const alias = abbreviation(relQuery.path.tableName);
     const { tables, rootFilter } = buildJoinTables(relQuery.path, alias, keys);
-    const query = buildEntityLoadQuery(targetMeta, tables, rootFilter, isO2m);
-
     const api = getEmInternalApi(em);
-    const operation = isO2m ? oneToManyLoadOperation : oneToOneLoadOperation;
-    const rowData = await api.executeFindRowData(targetMeta, operation, query, {});
-    const children = api.hydrateAndFinalize(targetMeta.cstr, rowData);
-    const byParentId = groupChildrenByOwner(children, ownerMeta, field);
+    const byParentId = await loadReverseFkChildren(api, ownerMeta, field, tables, rootFilter);
     return (parents, collected) => deliverReverseFkQuery(api, relQuery, byParentId, parents, collected);
   });
 }

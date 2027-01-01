@@ -196,6 +196,61 @@ describe("OneToManyCollection", () => {
       expect(a1.changes.books.hasUpdated).toBe(true);
       expect(a1.changes.fields).toContain("books");
     });
+
+    it("reads changes without allocating relations, and reports later additions on a saved status", async () => {
+      // Given a persisted author with untouched collections
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1");
+      // When we capture a1.changes.books and read hasChanged, added, removed, and fields
+      const status = a1.changes.books;
+      expect(status.hasChanged).toBe(false);
+      expect(status.added).toEqual([]);
+      expect(status.removed).toEqual([]);
+      expect(a1.changes.fields).toEqual([]);
+      // Then Joist has not allocated `__relations` on the author
+      expect((a1 as any).__relations).toBeUndefined();
+      // When we create a book for the author
+      const b1 = em.create(Book, { title: "b1", author: a1 });
+      // Then the captured status and fields report the new book
+      expect(status.hasChanged).toBe(true);
+      expect(status.added).toMatchEntity([b1]);
+      expect(a1.changes.fields).toEqual(["books"]);
+    });
+
+    it("reports a removed book without allocating relations when the book moves before its author loads", async () => {
+      // Given we move a persisted book to a new author before the original author loads
+      await insertAuthor({ first_name: "a1" });
+      await insertBook({ title: "b1", author_id: 1 });
+      const em = newEntityManager();
+      const b1 = await em.load(Book, "b:1");
+      b1.author.set(newAuthor(em));
+      // When we load the original author and inspect its changes
+      const a1 = await em.load(Author, "a:1");
+      expect(a1.changes.books.hasChanged).toBe(true);
+      expect(a1.changes.books.removed).toMatchEntity([b1]);
+      expect(a1.changes.fields).toEqual(["books"]);
+      // Then Joist has not allocated `__relations` on the author
+      expect((a1 as any).__relations).toBeUndefined();
+    });
+
+    it("reports a change on an unloaded collection only when a caller sets at least one book", async () => {
+      // Given a persisted author with unloaded books and a new book
+      await insertAuthor({ first_name: "a1" });
+      const em = newEntityManager();
+      const a1 = await em.load(Author, "a:1");
+      const b1 = em.create(Book, { title: "b1" });
+      // When we set the unloaded books collection to include b1
+      a1.books.set([b1]);
+      // Then the author reports books as changed
+      expect(a1.changes.books.hasChanged).toBe(true);
+      expect(a1.changes.fields).toEqual(["books"]);
+      // When we set the unloaded books collection to an empty list
+      a1.books.set([]);
+      // Then the author does not report books as changed before loading
+      expect(a1.changes.books.hasChanged).toBe(false);
+      expect(a1.changes.fields).toEqual([]);
+    });
   });
 
   it("loads collections with instances already in the UoW", async () => {

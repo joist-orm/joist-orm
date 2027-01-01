@@ -11,6 +11,7 @@ import {
   type ManyToManyField,
   type ManyToOneField,
   type OneToManyCollection,
+  type OneToManyField,
   type PolymorphicField,
   type RelationsOf,
   assertNever,
@@ -21,6 +22,7 @@ import {
   isId,
   keyToTaggedId,
 } from "src/index.ts";
+import { stateOf } from "src/InstanceData.ts";
 import { type EnumCollectionImpl } from "src/relations/EnumCollection.ts";
 import { notLoadedValue } from "src/relations/LazyField.ts";
 import { type FieldsOf, type OptsOf } from "src/typeMap.ts";
@@ -299,31 +301,35 @@ export interface OneToManyFieldStatus<U extends Entity> {
 class OneToManyFieldStatusImpl<T extends Entity, U extends Entity> implements OneToManyFieldStatus<U> {
   readonly kind = "o2m";
   readonly #entity: T;
-  readonly #o2m: OneToManyCollection<T, U>;
+  readonly #field: OneToManyField;
 
-  constructor(entity: T, fieldName: keyof T) {
+  constructor(entity: T, field: OneToManyField) {
     this.#entity = entity;
-    this.#o2m = entity[fieldName] as OneToManyCollection<T, U>;
+    this.#field = field;
   }
 
   // This doesn't have to be a promise, b/c even if o2m is unloaded, to mutate
   // the o2m (calling `add(other)` or `remove(other)` or `other.otherField = me`), all
   // require having the "other entity" in memory.
   get added(): U[] {
-    return this.#added.sort(entityCompare);
+    const added = this._added;
+    return added.length > 1 ? (added as U[]).sort(entityCompare) : (added as U[]);
   }
 
   get removed(): U[] {
-    return this.#removed.sort(entityCompare);
+    const removed = this._removed;
+    return removed.length > 1 ? (removed as U[]).sort(entityCompare) : (removed as U[]);
   }
 
   get changed(): U[] {
-    return [...this.added, ...this.removed].sort(entityCompare);
+    const added = this._added;
+    const removed = this._removed;
+    if (added.length === 0 && removed.length === 0) return EMPTY_FROZEN as unknown as U[];
+    return [...added, ...removed].sort(entityCompare);
   }
 
   get hasChanged(): boolean {
-    // Calculating `changed: U[]` can be expensive if we sort, so just look at added/removed
-    return this.#added.length > 0 || this.#removed.length > 0;
+    return hasOneToManyChanges(this.#entity, this.#field);
   }
 
   get hasUpdated(): boolean {
@@ -331,10 +337,11 @@ class OneToManyFieldStatusImpl<T extends Entity, U extends Entity> implements On
   }
 
   get originalEntities(): Promise<readonly U[]> {
-    return this.#o2m.load().then((list) => {
-      const set = new Set(this.added);
+    const o2m = this.#entity[this.#field.fieldName as keyof T] as OneToManyCollection<T, U>;
+    return o2m.load().then((list) => {
+      const set = new Set(this._added);
       const copy = list.filter((e) => !set.has(e));
-      copy.push(...this.removed);
+      copy.push(...this._removed);
       return copy.sort(entityCompare);
     });
   }
@@ -342,16 +349,18 @@ class OneToManyFieldStatusImpl<T extends Entity, U extends Entity> implements On
   // This doesn't have to be a promise, b/c even if o2m is unloaded, to mutate
   // the o2m (calling `add(other)` or `remove(other)` or `other.otherField = me`), all
   // require having the "other entity" in memory.
-  get #added(): U[] {
-    if (this.#entity.isNewEntity) return [...this.#o2m.added()];
-    const pending = getEmInternalApi(this.#entity.em).pendingPercolate.get(this.#entity, this.#o2m.fieldName);
-    return [...this.#o2m.added(), ...((pending?.adds as U[]) ?? [])];
+  private get _added(): readonly U[] {
+    const o2m = maybeGetOneToMany<T, U>(this.#entity, this.#field);
+    if (o2m) return o2m.added();
+    const adds = getPendingOneToManyEdits(this.#entity, this.#field)?.adds;
+    return adds && adds.length > 0 ? ([...adds] as U[]) : EMPTY_FROZEN;
   }
 
-  get #removed(): U[] {
-    if (this.#entity.isNewEntity) return [...this.#o2m.removed()];
-    const pending = getEmInternalApi(this.#entity.em).pendingPercolate.get(this.#entity, this.#o2m.fieldName);
-    return [...this.#o2m.removed(), ...((pending?.removes as U[]) ?? [])];
+  private get _removed(): readonly U[] {
+    const o2m = maybeGetOneToMany<T, U>(this.#entity, this.#field);
+    if (o2m) return o2m.removed();
+    const removes = getPendingOneToManyEdits(this.#entity, this.#field)?.removes;
+    return removes && removes.length > 0 ? ([...removes] as U[]) : EMPTY_FROZEN;
   }
 }
 
@@ -429,7 +438,7 @@ export function newChangesProxy<T extends Entity>(entity: T): Changes<T> {
       } else if (field?.kind === "m2mEnum") {
         return new EnumCollectionFieldStatusImpl(entity, field);
       } else if (field?.kind === "o2m") {
-        return new OneToManyFieldStatusImpl(entity, p as keyof T);
+        return new OneToManyFieldStatusImpl(entity, field);
       } else if (!isChangeableField(entity, p as any) || !field) {
         throw new Error(`Invalid changes field ${p}`);
       } else if (field.kind === "m2o" || field.kind === "poly") {
@@ -475,8 +484,7 @@ function getChangedFieldNames<T extends Entity>(entity: T, includeRelations: boo
           fieldsChanged.push(field.fieldName);
         }
       } else if (field.kind === "o2m") {
-        const status = new OneToManyFieldStatusImpl(entity, field.fieldName as keyof T);
-        if (status.hasChanged) {
+        if (hasOneToManyChanges(entity, field)) {
           fieldsChanged.push(field.fieldName);
         }
       }
@@ -498,4 +506,29 @@ function getJoinRows(entity: Entity, field: ManyToManyField | ManyToManyEnumFiel
 /** Returns whether `entity` has any added or removed join rows for `field`. */
 function hasManyToManyChanges(entity: Entity, field: ManyToManyField | ManyToManyEnumField): boolean {
   return getJoinRows(entity, field)?.hasChangesFor(field.columnNames[0], entity) ?? false;
+}
+
+/** Returns the instantiated one-to-many collection for `field` without triggering `lazyField`. */
+function maybeGetOneToMany<T extends Entity, U extends Entity>(
+  entity: T,
+  field: OneToManyField,
+): OneToManyCollection<T, U> | undefined {
+  return stateOf(entity).__relations?.[field.fieldName] as OneToManyCollection<T, U> | undefined;
+}
+
+/** Returns any pending percolated edits recorded before `entity[field.fieldName]` was instantiated. */
+function getPendingOneToManyEdits(entity: Entity, field: OneToManyField) {
+  if (entity.isNewEntity) return undefined;
+  return getEmInternalApi(entity.em).pendingPercolate.get(entity, field.fieldName);
+}
+
+/** Returns whether `entity` has any unflushed additions or removals on the one-to-many `field`. */
+function hasOneToManyChanges(entity: Entity, field: OneToManyField): boolean {
+  // Check `__relations` directly so reading `hasChanged` or `changes.fields` does not trigger
+  // `lazyField` and allocate a `OneToManyCollection` for every untouched relation. Once the
+  // collection exists, its constructor has already taken any `pendingPercolate` entry.
+  const o2m = maybeGetOneToMany(entity, field);
+  if (o2m) return o2m.hasChanges;
+  const pending = getPendingOneToManyEdits(entity, field);
+  return pending !== undefined && (pending.adds.length > 0 || pending.removes.length > 0);
 }

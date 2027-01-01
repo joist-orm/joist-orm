@@ -303,15 +303,23 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
   }
 
   // `entity.changes` reads these edits before flush. A pending `set()` supplies all proposed additions.
-  added(): U[] {
-    if (this._isUnloadedSet) {
-      return [...(this.#loaded as Set<U>)];
-    }
-    return this.#extra?.added ? [...this.#extra.added] : [];
+  added(): readonly U[] {
+    const set = this._addedSet;
+    return set && set.size > 0 ? [...set] : EMPTY_FROZEN;
   }
 
-  removed(): U[] {
-    return this.#extra?.removed ? [...this.#extra.removed] : [];
+  removed(): readonly U[] {
+    const set = this.#extra?.removed;
+    return set && set.size > 0 ? [...set] : EMPTY_FROZEN;
+  }
+
+  /** Returns whether this collection has any unflushed additions or removals. */
+  get hasChanges(): boolean {
+    return (this._addedSet?.size ?? 0) > 0 || (this.#extra?.removed?.size ?? 0) > 0;
+  }
+
+  private get _addedSet(): Set<U> | undefined {
+    return this._isUnloadedSet ? (this.#loaded as Set<U>) : this.#extra?.added;
   }
 
   /** Clears tracked additions and removals after `em.flush` saves them. */

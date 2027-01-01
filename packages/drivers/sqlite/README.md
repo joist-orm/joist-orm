@@ -33,8 +33,8 @@ To generate entities, set `DATABASE_URL=sqlite:./app.db`, or `databaseUrl` in `j
 SQLite allows one write transaction at a time, even with several connections, so flushes take turns:
 
 - Flushes from several EntityManagers can overlap. Each one waits for the one before it.
-- Inside an open transaction, don't wait for another EntityManager to write. It waits for your transaction to finish, so
-  both of them hang.
+- Inside an open transaction, you can't write with another EntityManager, and the driver throws an error if you try. Write
+  with the transaction's own EntityManager, or after it commits, i.e. in an `afterCommit` hook.
 - Reads don't wait. Outside of a transaction, an EntityManager only reads committed rows, the same as in Postgres.
 - `:memory:` databases only support one connection, so don't pass a `readDb`. While a transaction is open, other
   EntityManagers can read its uncommitted rows. To avoid this in tests, use a temporary file.

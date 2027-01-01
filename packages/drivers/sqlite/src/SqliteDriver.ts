@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import type Database from "better-sqlite3";
 import {
   type Driver,
@@ -57,6 +59,8 @@ export class SqliteDriver implements Driver<Database.Database> {
   readonly #idAssigner: IdAssigner;
   /** Resolves once every `EntityManager` that has asked to write so far is done. */
   #lastTurn: Promise<unknown> = Promise.resolve();
+  /** The turn that started the current async work, even if that turn is already done. Undefined outside of any turn. */
+  readonly #currentTurn = new AsyncLocalStorage<{ done: boolean }>();
 
   constructor(db: Database.Database, opts?: SqliteDriverOpts) {
     const readDb = opts?.readDb ?? db;
@@ -163,13 +167,26 @@ export class SqliteDriver implements Driver<Database.Database> {
    * SQLite can't open a second transaction on the same connection. I.e. while author 1's flush awaits a hook, author 2's
    * flush would fail with "cannot start a transaction within a transaction".
    *
-   * If `fn` itself waits for another `EntityManager` to write, neither can finish.
+   * Fails if the caller is already inside of another `EntityManager`'s turn.
    */
-  #takeTurn<T>(fn: () => Promise<T>): Promise<T> {
-    const turn = this.#lastTurn.then(fn);
+  async #takeTurn<T>(fn: () => Promise<T>): Promise<T> {
+    // I.e. em1's transaction awaits em2's flush. em2 would wait for em1's turn to end, while em1 waits for em2, so both
+    // would hang, and so would every later write. We can't tell whether em1 awaits em2, so fail even if it doesn't.
+    //
+    // If em1's turn is done, then em1 only started this work, and it's safe to wait.
+    if (this.#currentTurn.getStore()?.done === false) {
+      throw new Error(
+        "SqliteDriver can't write with a second EntityManager inside of an open transaction, because SQLite only " +
+          "allows one write transaction at a time. Write with the transaction's own EntityManager, or write after it " +
+          "commits, i.e. in an `afterCommit` hook.",
+      );
+    }
+
+    const turn = { done: false };
+    const result = this.#lastTurn.then(() => this.#currentTurn.run(turn, fn)).finally(() => (turn.done = true));
     // If our turn fails, our caller gets the error, and the next turn should still run
-    this.#lastTurn = turn.catch(() => {});
-    return turn;
+    this.#lastTurn = result.catch(() => {});
+    return result;
   }
 }
 

@@ -77,6 +77,35 @@ describe("SqliteDriver", () => {
       expect(selectFirstNames()).toEqual(["a1", "a2"]);
     });
 
+    it("fails when another EntityManager writes inside of an open transaction", async () => {
+      // Given two EntityManagers
+      const em1 = newEntityManager();
+      const em2 = newEntityManager();
+      newAuthor(em2, { firstName: "a2" });
+      // When the second one flushes inside of the first one's transaction
+      const nested = em1.transaction(async () => {
+        newAuthor(em1, { firstName: "a1" });
+        await em1.flush();
+        await em2.flush();
+      });
+      // Then it fails instead of waiting forever, and neither author is saved
+      await expect(nested).rejects.toThrow("SqliteDriver can't write with a second EntityManager");
+      expect(selectFirstNames()).toEqual([]);
+    });
+
+    it("lets work that started in a transaction write once the transaction is done", async () => {
+      // Given a transaction that starts some work, but doesn't wait for it
+      const em = newEntityManager();
+      let work!: Promise<void>;
+      await em.transaction(async () => {
+        work = sleep(5).then(() => flushAuthor("a1"));
+      });
+      // When the work flushes another EntityManager, after the transaction has committed
+      await work;
+      // Then its author is saved
+      expect(selectFirstNames()).toEqual(["a1"]);
+    });
+
     it("saves nothing when the COMMIT finds a broken foreign key", async () => {
       // Given a new author
       const em = newEntityManager();

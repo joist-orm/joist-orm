@@ -1,3 +1,5 @@
+import { types } from "node:util";
+
 import { BaseEntity } from "src/BaseEntity.ts";
 import { type Entity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager } from "src/EntityManager.ts";
@@ -63,8 +65,12 @@ function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
     });
   }
   const transientFieldsValue = getTransientFields(meta);
-  // Most entities have no transientFields, so skip the structuredClone for the empty default
+  // Most entities have no transientFields, so skip cloning for the empty default.
   const needsClone = hasAnyKey(transientFieldsValue);
+  // Prefer a compiled JS cloner over C++ `structuredClone` when the template only uses supported types.
+  const cloneTransientFields = needsClone
+    ? (createTransientFieldsCloner(transientFieldsValue!) ?? (() => structuredClone(transientFieldsValue)))
+    : () => ({});
   Object.defineProperty(cstr.prototype, "transientFields", {
     get(this: any) {
       // This prototype-level `get` will only ever be called once per instance, b/c when we're
@@ -73,7 +79,7 @@ function moveRelationsToGetters(cstr: EntityConstructor<any>): void {
       //
       // This has the pleasant upshot of making the instance-level `transientFields` lazy, and
       // they will not be created on an instance until they're actually asked for.
-      const copy = needsClone ? structuredClone(transientFieldsValue) : {};
+      const copy = cloneTransientFields();
       Object.defineProperty(this, "transientFields", { value: copy });
       return copy;
     },
@@ -154,4 +160,62 @@ export class LazyRelation<T extends Entity> {
   create(entity: T, fieldName: string, field: Field | undefined) {
     return this.#fn(entity, fieldName, field, this);
   }
+}
+
+/**
+ * Compiles a JS cloner for `value` so callers can avoid `structuredClone`.
+ *
+ * Supports primitives, plain objects, and empty arrays, `Map`s, and `Set`s. Returns `undefined` when `value` needs
+ * `structuredClone` semantics.
+ */
+function createTransientFieldsCloner(value: object, seen = new Set<object>()): (() => any) | undefined {
+  // Bail out on proxies, circular references, or shared references so we don't loop forever and `structuredClone`
+  // keeps them aliased or throws `DataCloneError`.
+  if (types.isProxy(value) || seen.has(value)) return undefined;
+  seen.add(value);
+  const proto = Object.getPrototypeOf(value);
+  if (Array.isArray(value)) {
+    // Only clone empty plain arrays with no extra own keys; delegate populated or customized arrays to `structuredClone`.
+    if (
+      proto === Array.prototype &&
+      value.length === 0 &&
+      Object.getOwnPropertySymbols(value).length === 0 &&
+      Object.getOwnPropertyNames(value).length === 1
+    ) {
+      return () => [];
+    }
+    return undefined;
+  }
+  if (proto === Map.prototype) return (value as Map<unknown, unknown>).size === 0 ? () => new Map() : undefined;
+  if (proto === Set.prototype) return (value as Set<unknown>).size === 0 ? () => new Set() : undefined;
+  if (proto !== Object.prototype) return undefined;
+  if (Object.getOwnPropertySymbols(value).length > 0) return undefined;
+  // Build a clone plan once per entity class: `{ ...template }` copies primitive fields, and `nested` lists the
+  // object, array, `Map`, or `Set` keys that need a fresh instance on each clone (i.e. `taggedBooks` on `Author`).
+  const nested: Array<{ key: string; clone: () => any }> = [];
+  for (const key of Object.getOwnPropertyNames(value)) {
+    const desc = Object.getOwnPropertyDescriptor(value, key)!;
+    // Bail out on accessors, non-enumerable properties, functions, or symbols so `structuredClone` preserves getter
+    // semantics and still throws `DataCloneError` for unclonable values.
+    if (!desc.enumerable || desc.get !== undefined || desc.set !== undefined) return undefined;
+    const prop = desc.value;
+    if (prop !== null && typeof prop === "object") {
+      const clone = createTransientFieldsCloner(prop, seen);
+      if (clone === undefined) return undefined;
+      nested.push({ key, clone });
+    } else if (typeof prop === "function" || typeof prop === "symbol") {
+      return undefined;
+    }
+  }
+  // Snapshot the plain object now so later mutations to `value` cannot leak shared references across entity instances.
+  const template: Record<string, any> = { ...value };
+  if (nested.length === 0) return () => ({ ...template });
+  return () => {
+    const copy: Record<string, any> = { ...template };
+    for (let i = 0; i < nested.length; i++) {
+      const entry = nested[i];
+      copy[entry.key] = entry.clone();
+    }
+    return copy;
+  };
 }

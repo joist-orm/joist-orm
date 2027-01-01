@@ -6,6 +6,7 @@ import {
   getField,
   isInTrustedContext,
   runInTrustedContext,
+  runInUntrustedContext,
 } from "joist-orm";
 import { Author, Book, ParentGroup } from "src/entities";
 import {
@@ -844,6 +845,33 @@ describe("EntityManager.visibility", () => {
     // Then that caller gets the book, but the guarded caller's read fails
     expect(openBook).toMatchEntity({ title: "b1" });
     expect(() => guardedAuthor.favoriteBook.get).toThrow("No read permission for Author.favoriteBook target");
+  });
+
+  it("preserves trusted state across nested trusted and untrusted scopes", () => {
+    // Given an untrusted caller
+    expect(isInTrustedContext()).toBe(false);
+    // When we nest untrusted, trusted, and inner untrusted scopes
+    const observed: boolean[] = [];
+    runInUntrustedContext(() => {
+      observed.push(isInTrustedContext());
+      runInTrustedContext(() => {
+        observed.push(isInTrustedContext());
+        runInTrustedContext(() => {
+          observed.push(isInTrustedContext());
+        });
+        runInUntrustedContext(() => {
+          observed.push(isInTrustedContext());
+          runInUntrustedContext(() => {
+            observed.push(isInTrustedContext());
+          });
+        });
+        observed.push(isInTrustedContext());
+      });
+      observed.push(isInTrustedContext());
+    });
+    // Then each scope observes its own trusted state and restores the outer scope on exit
+    expect(observed).toEqual([false, true, true, false, false, true, false]);
+    expect(isInTrustedContext()).toBe(false);
   });
 });
 

@@ -2708,11 +2708,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           .find((reaction) => reaction.name === reactionName);
         return reaction ?? fail(`Reaction '${reactionName}' not found on ${getMetadata(entity).type}`);
       });
-      await runInTrustedContext(() =>
-        Promise.allSettled(reactions.map((reaction, i) => reaction.fn(entities[i], this.ctx))).then(failIfAnyRejected),
-      );
-      // Finding the downstream fields can cross entities that this caller can't view, as it can in `em.flush`
-      await runInTrustedContext(() => this.#rm.recalcPendingReactables("reactables"));
+      await runInTrustedContext(async () => {
+        await Promise.allSettled(reactions.map((reaction, i) => reaction.fn(entities[i], this.ctx))).then(
+          failIfAnyRejected,
+        );
+        // Keep this inside the trusted context because downstream fields can read hidden entities, as in `em.flush`.
+        await this.#rm.recalcPendingReactables("reactables");
+      });
       return;
     }
 

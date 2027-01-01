@@ -356,6 +356,75 @@ describe("EnumCollection", () => {
       expect(p.changes.logoColors.hasUpdated).toBe(false);
       expect(await p.changes.logoColors.originalValues).toEqual([]);
     });
+
+    it("reports no logoColors change on an unchanged publisher when another publisher edits its colors", async () => {
+      // Given two persisted publishers that each have Red loaded in logoColors
+      await insertPublisher({ id: 1, name: "p1" });
+      await insertPublisher({ id: 2, name: "p2" });
+      await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
+      await insertPublisherLogoColor({ publisher_id: 2, logo_color_id: 1 });
+      const em = newEntityManager();
+      const [p1, p2] = await em.loadAll(SmallPublisher, ["p:1", "p:2"], "logoColors");
+      // When the second publisher swaps Red for Blue
+      p2.logoColors.remove(Color.Red);
+      p2.logoColors.add(Color.Blue);
+      // Then the first publisher reports no change while the second publisher reports logoColors
+      expect(p1.changes.logoColors.hasChanged).toBe(false);
+      expect(p1.changes.fields).toEqual([]);
+      expect(p2.changes.logoColors.hasChanged).toBe(true);
+      expect(p2.changes.fields).toEqual(["logoColors"]);
+    });
+
+    it("clears a logoColors change after a caller removes a color and flushes", async () => {
+      // Given a persisted publisher with Red loaded in logoColors
+      await insertPublisher({ id: 1, name: "p1" });
+      await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
+      const em = newEntityManager();
+      const p = await em.load(SmallPublisher, "p:1", "logoColors");
+      // When we remove Red and flush
+      p.logoColors.remove(Color.Red);
+      await em.flush();
+      // Then the publisher reports no logoColors change after the flush completes
+      expect(p.changes.logoColors.hasChanged).toBe(false);
+      expect(p.changes.fields).toEqual([]);
+      expect(p.changes.logoColors.removed).toEqual([]);
+    });
+
+    it("reports no logoColors change when a caller force-reloads after another writer deletes a color", async () => {
+      // Given a persisted publisher with Red loaded in logoColors
+      await insertPublisher({ id: 1, name: "p1" });
+      await insertPublisherLogoColor({ publisher_id: 1, logo_color_id: 1 });
+      const em = newEntityManager();
+      const p = await em.load(SmallPublisher, "p:1", "logoColors");
+      // And another writer deletes the color link in the database
+      await del("publisher_logo_colors", 1);
+      // When we force-reload the publisher's logoColors
+      await p.populate({ hint: "logoColors", forceReload: true });
+      // Then the publisher no longer has Red and reports no local change
+      expect(p.logoColors.get).toEqual([]);
+      expect(p.changes.logoColors.hasChanged).toBe(false);
+      expect(p.changes.fields).toEqual([]);
+      expect(p.changes.logoColors.removed).toEqual([]);
+    });
+
+    it("does not create JoinRows until a caller edits logoColors, and still updates a captured status", async () => {
+      // Given a persisted publisher before Joist loads or edits publisher_logo_colors
+      await insertPublisher({ id: 1, name: "p1" });
+      const em = newEntityManager();
+      const p = await em.load(SmallPublisher, "p:1");
+      // When we capture p.changes.logoColors and check hasChanged and fields
+      const status = p.changes.logoColors;
+      expect(status.hasChanged).toBe(false);
+      expect(p.changes.fields).toEqual([]);
+      // Then the EntityManager still has no JoinRows for publisher_logo_colors
+      expect((em as any).__api.getJoinRows("publisher_logo_colors")).toBeUndefined();
+      // When we add Blue to logoColors
+      p.logoColors.add(Color.Blue);
+      // Then the captured status reports Blue
+      expect(status.hasChanged).toBe(true);
+      expect(status.added).toEqual([Color.Blue]);
+      expect(p.changes.fields).toEqual(["logoColors"]);
+    });
   });
 
   describe("reactions", () => {

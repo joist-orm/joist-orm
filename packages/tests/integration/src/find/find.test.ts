@@ -2767,8 +2767,8 @@ describe("em.find", () => {
     expect(a1!.firstName).toEqual("a1");
     expect(a2!.firstName).toEqual("a2");
     expect(a3).toBeUndefined();
-    // And PostgreSQL batches the lookups while SQLite executes each one separately
-    expect(numberOfQueries).toEqual(isSqlite ? 3 : 1);
+    // And we batched the lookups into one query
+    expect(numberOfQueries).toEqual(1);
     // @ts-expect-error
     const f1 = { firstName: "a1" } satisfies UniqueFilter<Author>;
     // @ts-expect-error
@@ -2786,8 +2786,8 @@ describe("em.find", () => {
     expect(foundAuthor).toBeUndefined();
   });
 
-  it("applies the findByUnique entityLimit per SQL query", async () => {
-    // Given four unique Author SSNs fill one PostgreSQL batched query
+  it("fails when findByUnique hits the entityLimit", async () => {
+    // Given four unique Author SSNs that fill one batched query
     await insertAuthor({ first_name: "a1", ssn: "11" });
     await insertAuthor({ first_name: "a2", ssn: "12" });
     await insertAuthor({ first_name: "a3", ssn: "13" });
@@ -2805,12 +2805,8 @@ describe("em.find", () => {
       em.findByUnique(Author, { ssn: "13" }),
       em.findByUnique(Author, { ssn: "14" }),
     ]);
-    // Then PostgreSQL hits the combined-query limit, while each SQLite query stays below it
-    if (isSqlite) {
-      expect(await result).toMatchEntity([{ id: "a:1" }, { id: "a:2" }, { id: "a:3" }, { id: "a:4" }]);
-    } else {
-      await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
-    }
+    // Then their combined query hits the limit
+    await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
   });
 
   it("can use jsonb path exists", async () => {

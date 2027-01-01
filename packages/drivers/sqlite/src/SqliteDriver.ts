@@ -1,73 +1,53 @@
 import type Database from "better-sqlite3";
 import {
-  type DeleteOp,
   type Driver,
   type DriverQueryResult,
   type EntityManager,
   type IdAssigner,
-  type InsertOp,
-  JoinRowOperation,
   type JoinRowTodo,
   type ParsedFindQuery,
-  type PreloadPlugin,
   type Todo,
-  type UpdateOp,
   buildRawQuery,
-  cleanSql,
-  driverAfterBegin,
+  driverAfterBeginAsync,
+  driverAfterBeginSql,
   driverAfterCommit,
   driverBeforeBegin,
   driverBeforeCommit,
-  fail,
-  generateOps,
-  getRuntimeConfig,
-  kq,
-  kqDot,
-  partition,
 } from "joist-core";
 
-import { SqliteAutoIncrementIdAssigner } from "./SqliteIdAssigner.ts";
+import { toBinding } from "./bindings.ts";
+import { parseRows } from "./parseRows.ts";
+import { SqliteIdAssigner } from "./SqliteIdAssigner.ts";
+import { toSqliteSql } from "./toSqliteSql.ts";
+import { writeTodos } from "./writeTodos.ts";
 
 export interface SqliteDriverOpts {
+  /** Assigns the ids of new entities. Defaults to {@link SqliteIdAssigner}, which needs AUTOINCREMENT ids. */
   idAssigner?: IdAssigner;
-  preloadPlugin?: PreloadPlugin;
 }
 
 /**
- * Transaction type for SQLite - wraps the database instance during a transaction.
+ * SQLite over better-sqlite3.
  *
- * better-sqlite3 uses synchronous transactions, so we wrap the db reference
- * to indicate we're in a transaction context.
- */
-export interface SqliteTransaction {
-  db: Database.Database;
-  inTransaction: boolean;
-}
-
-/**
- * Implements the `Driver` interface for SQLite using better-sqlite3.
+ * Create one driver per database connection, and share it between `EntityManager`s. SQLite allows one transaction per
+ * connection, so the driver makes `EntityManager`s take turns to write (see `#takeTurn`).
  *
- * Key differences from PostgreSQL:
- * - Uses prepared row statements inside a transaction for bulk writes
- * - Foreign keys are disabled by default; use PRAGMA foreign_keys = ON
- * - Supports deferred foreign keys when declared by the schema
- * - No native array types - arrays stored as JSON
+ * While one `EntityManager` has an open transaction, other `EntityManager`s can read its uncommitted rows, because they
+ * share the connection.
  */
-export class SqliteDriver implements Driver<SqliteTransaction> {
-  // SQLite has no network round trips to amortize, and the combined find queries use PostgreSQL-only SQL.
+export class SqliteDriver implements Driver<Database.Database> {
+  /** SQLite doesn't have `unnest`. It also runs in this process, so batching finds wouldn't save round trips. */
   readonly batchQueries = false;
-
   readonly #db: Database.Database;
   readonly #idAssigner: IdAssigner;
-  readonly #preloadPlugin: PreloadPlugin | undefined;
+  /** Resolves once every `EntityManager` that has asked to write so far is done. */
+  #lastTurn: Promise<unknown> = Promise.resolve();
 
   constructor(db: Database.Database, opts?: SqliteDriverOpts) {
     this.#db = db;
-    this.#idAssigner = opts?.idAssigner ?? new SqliteAutoIncrementIdAssigner(db);
-    this.#preloadPlugin = opts?.preloadPlugin;
-
-    // Enable foreign key constraints
-    this.#db.pragma("foreign_keys = ON");
+    this.#idAssigner = opts?.idAssigner ?? new SqliteIdAssigner(db);
+    // SQLite ignores foreign keys unless each connection asks for them
+    db.pragma("foreign_keys = ON");
   }
 
   async executeFind(
@@ -75,287 +55,124 @@ export class SqliteDriver implements Driver<SqliteTransaction> {
     parsed: ParsedFindQuery,
     settings: { limit?: number; offset?: number },
   ): Promise<any[]> {
-    const { sql, bindings } = buildRawQuery(parsed, { limit: em.entityLimit, ...settings });
+    const { sql, bindings } = buildRawQuery(withoutDistinctOn(parsed), { limit: em.entityLimit, ...settings });
     return (await this.executeQuery(em, sql, bindings)).rows;
   }
 
   /** Returns SQLite's changed-row count for writes, and the selected-row count for reads. */
-  async executeQuery(em: EntityManager, sql: string, bindings: readonly any[]): Promise<DriverQueryResult> {
-    const stmt = this.#getDb(em).prepare(adaptSqlForSqlite(sql));
-    // Convert bindings: replace undefined with null, handle arrays as JSON
-    const adaptedBindings = bindings.map(adaptBinding);
-    // `reader` is true for SELECTs and for writes with a RETURNING clause
-    if (stmt.reader) {
-      const rows = stmt.all(...adaptedBindings);
-      parseRows(stmt, rows);
-      return { rowCount: rows.length, rows };
-    }
-    return { rowCount: stmt.run(...adaptedBindings).changes, rows: [] };
+  async executeQuery(em: EntityManager, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
+    const stmt = this.#db.prepare(toSqliteSql(sql));
+    // Without a turn, this write would join another EntityManager's open transaction, and be lost if that rolls back
+    if (!em.txn && !stmt.readonly) return this.#takeTurn(async () => execute(stmt, bindings));
+    return execute(stmt, bindings);
   }
 
-  async transaction<T>(em: EntityManager, fn: (txn: SqliteTransaction) => Promise<T>): Promise<T> {
-    if (em.txn) {
-      return fn(em.txn as SqliteTransaction);
-    }
-
-    const txn: SqliteTransaction = { db: this.#db, inTransaction: true };
-    await driverBeforeBegin(em, txn);
-
-    // better-sqlite3 uses synchronous transactions, but we need async for hooks
-    // Use manual BEGIN/COMMIT/ROLLBACK for async compatibility
-    this.#db.exec("BEGIN IMMEDIATE");
-    em.txn = txn;
-    let result: T;
-    try {
-      await driverAfterBegin(em, txn);
-      result = await fn(txn);
-      await driverBeforeCommit(em, txn);
-      this.#db.exec("COMMIT");
-    } catch (e) {
-      this.#db.exec("ROLLBACK");
-      throw e;
-    } finally {
-      em.txn = undefined;
-    }
-    await driverAfterCommit(em, txn);
+  async transaction<T>(em: EntityManager, fn: (txn: Database.Database) => Promise<T>): Promise<T> {
+    const db = this.#db;
+    if (em.txn) return fn(db);
+    // Run the `beforeBegin` and `afterCommit` hooks outside of our turn, so that they can use other EntityManagers to
+    // write. Inside of our turn, those writes would wait for us, while we wait for the hook.
+    await driverBeforeBegin(em, db);
+    const result = await this.#takeTurn(async () => {
+      // Lock the database for writing now. A plain BEGIN waits until our first write, and if another process has written
+      // since our first read, that write fails.
+      db.exec("BEGIN IMMEDIATE");
+      em.txn = db;
+      try {
+        for (const { sql, bindings } of driverAfterBeginSql(em)) await this.executeQuery(em, sql, bindings);
+        await driverAfterBeginAsync(em, db);
+        const result = await fn(db);
+        // If `em.txn` is unset, `flush` has already committed
+        if (em.txn) {
+          await driverBeforeCommit(em, db);
+          db.exec("COMMIT");
+        }
+        return result;
+      } catch (e) {
+        // After some errors, i.e. a full disk, SQLite has already rolled back, and another ROLLBACK would throw
+        if (db.inTransaction) db.exec("ROLLBACK");
+        throw e;
+      } finally {
+        em.txn = undefined;
+      }
+    });
+    await driverAfterCommit(em, db);
     return result;
   }
 
-  async assignNewIds(_: EntityManager, todos: Record<string, Todo>): Promise<void> {
-    return this.#idAssigner.assignNewIds(todos);
+  async assignNewIds(em: EntityManager, todos: Record<string, Todo>): Promise<void> {
+    if (em.txn) return this.#idAssigner.assignNewIds(todos, em.txn);
+    return this.#takeTurn(() => this.#idAssigner.assignNewIds(todos, undefined));
   }
 
   async flush(
     em: EntityManager,
     entityTodos: Record<string, Todo>,
     joinRows: Record<string, JoinRowTodo>,
+    commit: boolean = false,
   ): Promise<void> {
-    const { db } = (em.txn ?? fail("Expected EntityManager.txn to be set")) as SqliteTransaction;
-    await this.#idAssigner.assignNewIds(entityTodos);
-    const ops = generateOps(entityTodos);
-
-    // Do INSERTs+UPDATEs first so that we avoid DELETE cascades invalidating oplocks
-    // See https://github.com/joist-orm/joist-orm/issues/591
-    // SQLite is single-threaded, so running these serially loses nothing.
-    for (const op of ops.inserts) batchInsert(db, op);
-    for (const op of ops.updates) batchUpdate(db, op);
-    for (const op of ops.deletes) batchDelete(db, op);
-    for (const [joinTableName, todo] of Object.entries(joinRows)) {
-      m2mBatchInsert(db, joinTableName, todo);
-      m2mBatchDelete(db, joinTableName, todo);
+    const db = this.#db;
+    if (!em.txn) {
+      // `transaction: false` saves Postgres the round trips of BEGIN and COMMIT. SQLite doesn't have round trips, and
+      // without a transaction it would sync every row to disk, so still use one.
+      return this.#takeTurn(async () => {
+        await this.#idAssigner.assignNewIds(entityTodos, undefined);
+        db.transaction(() => writeTodos(db, entityTodos, joinRows)).immediate();
+      });
+    }
+    await this.#idAssigner.assignNewIds(entityTodos, em.txn);
+    writeTodos(db, entityTodos, joinRows);
+    // Commit before we return to the event loop, so that other EntityManagers can't read these writes until they're
+    // committed. The `transaction` method sees that `em.txn` is unset, and doesn't commit again.
+    if (commit) {
+      db.exec("COMMIT");
+      em.txn = undefined;
     }
   }
 
-  get defaultPlugins() {
-    return { preloadPlugin: this.#preloadPlugin };
-  }
-
-  #getDb(em: EntityManager): Database.Database {
-    return (em.txn as SqliteTransaction | undefined)?.db ?? this.#db;
+  /**
+   * Runs `fn` once every earlier `EntityManager` has finished writing.
+   *
+   * SQLite can't open a second transaction on the same connection. I.e. while author 1's flush awaits a hook, author 2's
+   * flush would fail with "cannot start a transaction within a transaction".
+   *
+   * If `fn` itself waits for another `EntityManager` to write, neither can finish.
+   */
+  #takeTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const turn = this.#lastTurn.then(fn);
+    // If our turn fails, our caller gets the error, and the next turn should still run
+    this.#lastTurn = turn.catch(() => {});
+    return turn;
   }
 }
 
-/** Inserts each row with native bindings, reusing one prepared statement within the flush transaction. */
-function batchInsert(db: Database.Database, op: InsertOp): void {
-  const { tableName, columns, columnValues } = op;
-  if (columnValues.length === 0 || columnValues[0].length === 0) return;
-
-  // Joining one json_each per column can produce a combinatorial scan for wide entities such as Author.
-  const stmt = db.prepare(
-    cleanSql(`
-    INSERT INTO ${kq(tableName)} (${columns.map((c) => kq(c.columnName)).join(", ")})
-    VALUES (${columns.map(() => "?").join(", ")})
-  `),
-  );
-  for (let row = 0; row < columnValues[0].length; row++) {
-    stmt.run(...columnValues.map((values) => adaptBinding(values[row])));
-  }
+/** Runs `stmt`, and converts its rows to the right JS types for Joist's serdes. */
+function execute(stmt: Database.Statement, bindings: readonly unknown[]): DriverQueryResult {
+  const values = bindings.map(toBinding);
+  // `reader` is true for SELECTs, and for writes with a RETURNING clause
+  if (!stmt.reader) return { rowCount: stmt.run(...values).changes, rows: [] };
+  const rows = parseRows(stmt, values);
+  return { rowCount: rows.length, rows };
 }
 
 /**
- * Updates each row with a reused prepared statement and checks its optimistic lock.
+ * Replaces `buildRawQuery`'s `DISTINCT ON` with an equivalent `GROUP BY`.
  *
- * The enclosing flush transaction rolls back all rows if any original timestamp no longer matches.
+ * Joining to a collection can return an author once per book, so Joist asks Postgres for `DISTINCT ON (a.id) a.*`.
+ * SQLite doesn't have `DISTINCT ON`, but unlike Postgres, it can select columns that aren't in the `GROUP BY`.
  */
-function batchUpdate(db: Database.Database, op: UpdateOp): void {
-  const { tableName, columns, columnValues, updatedAt } = op;
-  if (columnValues.length === 0 || columnValues[0].length === 0) return;
-
-  const idIndex = columns.findIndex((column) => column.columnName === "id");
-  const originalUpdatedAtIndex = columns.findIndex((column) => column.columnName === "__original_updated_at");
-  const fields = columns
-    .map((column, index) => ({ column, index }))
-    .filter((field) => field.index !== idIndex && field.index !== originalUpdatedAtIndex);
-  const stmt = db.prepare(
-    cleanSql(`
-    UPDATE ${kq(tableName)}
-    SET ${fields.map((field) => `${kq(field.column.columnName)} = ?`).join(", ")}
-    WHERE id = ?${updatedAt ? ` AND ${kqDot(tableName, updatedAt)} = ?` : ""}
-  `),
-  );
-
-  let changes = 0;
-  const ids = columnValues[idIndex];
-  for (let row = 0; row < ids.length; row++) {
-    const bindings = fields.map((field) => adaptBinding(columnValues[field.index][row]));
-    bindings.push(adaptBinding(ids[row]));
-    if (updatedAt) bindings.push(adaptBinding(columnValues[originalUpdatedAtIndex][row]));
-    changes += stmt.run(...bindings).changes;
+function withoutDistinctOn(parsed: ParsedFindQuery): ParsedFindQuery {
+  if (!parsed.tables.some((t) => t.join === "outer" && t.distinct !== false)) return parsed;
+  const tables = parsed.tables.map((t) => (t.join === "outer" ? { ...t, distinct: false } : t));
+  // Counts already have their own `count(distinct ...)`, and a `GROUP BY` would return one count per row
+  if (parsed.groupBys?.length || parsed.selects.some((s) => typeof s === "string" && s.startsWith("count("))) {
+    return { ...parsed, tables };
   }
-  if (changes !== ids.length) {
-    throw new Error(`Oplock failure for ${tableName}: expected ${ids.length} updates, got ${changes}`);
-  }
-}
-
-function batchDelete(db: Database.Database, op: DeleteOp): void {
-  const { tableName, ids } = op;
-  if (ids.length === 0) return;
-  db.prepare(`DELETE FROM ${kq(tableName)} WHERE id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(ids));
-}
-
-function m2mBatchInsert(db: Database.Database, joinTableName: string, todo: JoinRowTodo): void {
-  const { m2m, newRows } = todo;
-  if (newRows.length === 0) return;
-
-  const col1 = kq(m2m.columnName);
-  const col2 = kq(m2m.otherColumnName);
-  const bindings = newRows.flatMap((row) => [
-    todo.dbValue(row, m2m.columnName),
-    todo.dbValue(row, m2m.otherColumnName),
-  ]);
-  const values = newRows.map(() => "(?, ?)").join(", ");
-
-  if (m2m.hasJoinTableId) {
-    // The no-op `DO UPDATE` (instead of `DO NOTHING`) makes RETURNING include rows that already existed
-    const sql = cleanSql(`
-      INSERT INTO ${kq(joinTableName)} (${col1}, ${col2})
-      VALUES ${values}
-      ON CONFLICT (${col1}, ${col2}) DO UPDATE SET id = id
-      RETURNING id
-    `);
-    const rows = db.prepare(sql).all(...bindings) as { id: number }[];
-    for (let i = 0; i < rows.length; i++) {
-      newRows[i].id = rows[i].id;
-      newRows[i].op = JoinRowOperation.Flushed;
-      newRows[i].persisted = true;
-    }
-  } else {
-    // Id-less join tables have no surrogate id to return; the FK pair is the PK, so just
-    // insert and let any duplicate be a no-op.
-    const sql = cleanSql(`
-      INSERT INTO ${kq(joinTableName)} (${col1}, ${col2})
-      VALUES ${values}
-      ON CONFLICT (${col1}, ${col2}) DO NOTHING
-    `);
-    db.prepare(sql).run(...bindings);
-    for (const row of newRows) {
-      row.op = JoinRowOperation.Flushed;
-      row.persisted = true;
-    }
-  }
-}
-
-function m2mBatchDelete(db: Database.Database, joinTableName: string, todo: JoinRowTodo): void {
-  const { m2m, deletedRows } = todo;
-  if (deletedRows.length === 0) return;
-
-  // Rows with a surrogate id are deleted by id; rows without one — id-less tables, or `remove`s
-  // done against an unloaded ManyToManyCollection — are deleted by their (col1, col2) composite.
-  // See the PostgresDriver for why `id !== -1` is still checked.
-  const [haveIds, noIds] = partition(deletedRows, (r) => r.id !== undefined && r.id !== -1);
-  if (haveIds.length > 0) {
-    db.prepare(`DELETE FROM ${kq(joinTableName)} WHERE id IN (SELECT value FROM json_each(?))`).run(
-      JSON.stringify(haveIds.map((r) => r.id!)),
-    );
-  }
-
-  // Watch for m2m rows that got added-then-removed to entities that were themselves added-then-removed,
-  // as they have no db values, as we're skipping adding them to the database.
-  const validRows = noIds.filter((row) => !todo.isNew(row, m2m.columnName) && !todo.isNew(row, m2m.otherColumnName));
-  if (validRows.length > 0) {
-    const bindings = validRows.flatMap((row) => [
-      todo.dbValue(row, m2m.columnName),
-      todo.dbValue(row, m2m.otherColumnName),
-    ]);
-    db.prepare(`
-      DELETE FROM ${kq(joinTableName)}
-      WHERE (${kq(m2m.columnName)}, ${kq(m2m.otherColumnName)}) IN (VALUES ${validRows.map(() => "(?, ?)").join(", ")})
-    `).run(...bindings);
-  }
-
-  for (const row of deletedRows) {
-    row.id = undefined;
-    row.persisted = false;
-    row.op = JoinRowOperation.Flushed;
-  }
-}
-
-/**
- * Adapt JavaScript values for SQLite binding.
- */
-function adaptBinding(value: any): any {
-  if (value === undefined) return null;
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === "boolean") return value ? 1 : 0;
-  // Arrays and jsonb objects are stored as JSON text; Buffers are BLOBs, which SQLite binds natively
-  if (typeof value === "object" && value !== null && !Buffer.isBuffer(value)) {
-    return JSON.stringify(value, (_, item) => (typeof item === "bigint" ? item.toString() : item));
-  }
-  return value;
-}
-
-/**
- * Converts the values that SQLite returns as TEXT or INTEGER into the JS types that `pg` returns.
- *
- * Joist's serdes expect the driver to parse timestamps into `Date`s, booleans into `boolean`s, and
- * jsonb into objects, like `pg-types` does. SQLite stores all of them as TEXT/INTEGER, but each
- * result column still has its declared type, i.e. `created_at TIMESTAMPTZ`, so we parse by that.
- */
-function parseRows(stmt: Database.Statement, rows: any[]): void {
-  if (rows.length === 0) return;
-  const parsers: [string, (value: any) => unknown][] = [];
-  for (const column of stmt.columns()) {
-    // Expressions, i.e. `count(*)`, have no declared type
-    const parser = column.type ? columnParser(column.type.toLowerCase()) : undefined;
-    if (parser) parsers.push([column.name, parser]);
-  }
-  if (parsers.length === 0) return;
-  for (const row of rows) {
-    for (const [name, parse] of parsers) {
-      const value = row[name];
-      if (value !== null) row[name] = parse(value);
-    }
-  }
-}
-
-/** Returns the parser for a declared column type, or undefined if SQLite already returns the right JS type. */
-function columnParser(declaredType: string): ((value: any) => unknown) | undefined {
-  // Shared schemas can retain declared array types while storing the array itself as JSON text.
-  if (declaredType.endsWith("[]")) return JSON.parse;
-  if (declaredType.startsWith("bool")) return (value) => value === 1;
-  if (declaredType.startsWith("json")) return JSON.parse;
-  // With Temporal, the serdes parse the strings themselves, the same as with `pg`
-  const isDate = declaredType === "date" || declaredType.startsWith("timestamp") || declaredType === "datetime";
-  if (isDate && !getRuntimeConfig().temporal) return (value) => new Date(value);
-  return undefined;
-}
-
-/**
- * Adapt PostgreSQL-style SQL to SQLite dialect.
- *
- * - Replace $1, $2 with ?, for raw `em.execute` SQL written against Postgres
- * - Remove `::type` casts, because SQLite is loosely typed
- * - Remove DISTINCT ON (approximation)
- * - Replace `= ANY(?)` with a json_each lookup, because `adaptBinding` sends arrays as JSON
- */
-function adaptSqlForSqlite(sql: string): string {
-  return (
-    sql
-      .replace(/\$\d+/g, "?")
-      // This is a simple approach; complex casts may need manual handling
-      .replace(/::\w+(\[\])?/g, "")
-      // A proper implementation would need query rewriting
-      .replace(/DISTINCT ON \([^)]+\)\s*/gi, "")
-      .replace(/= ANY\(\?\)/gi, "IN (SELECT value FROM json_each(?))")
-  );
+  const primary = parsed.tables.find((t) => t.join === "primary")!;
+  // Group by the same columns as `buildRawQuery`'s `DISTINCT ON`, which are the ORDER BY columns and then the id
+  const groupBys = [
+    ...parsed.orderBys.map(({ alias, column }) => ({ alias, column })),
+    { alias: primary.alias, column: "id" },
+  ];
+  return { ...parsed, tables, groupBys };
 }

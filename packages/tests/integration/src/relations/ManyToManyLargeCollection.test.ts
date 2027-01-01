@@ -1,6 +1,6 @@
 import { Author, Tag, newAuthor, newTag } from "src/entities";
 import { insertAuthor, insertAuthorToTag, insertTag } from "src/entities/inserts";
-import { isSqlite, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
+import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("ManyToManyLargeCollection", () => {
   it("can percolate large to regular", async () => {
@@ -86,8 +86,8 @@ describe("ManyToManyLargeCollection", () => {
     expect(i2).toBe(false);
     expect(i3).toBe(true);
     expect(i4).toBe(false);
-    // And PostgreSQL batches the four checks while SQLite executes each check separately
-    expect(numberOfQueries).toEqual(isSqlite ? 4 : 1);
+    // And we batched the checks into one query
+    expect(numberOfQueries).toEqual(1);
     // And we did not load the other tags
     expect(em.entities.length).toEqual(3);
     // When we redo a .includes with query recording reset

@@ -651,8 +651,8 @@ describe("ManyToManyCollection", () => {
     expect(includes2).toBe(false);
     expect(includes3).toBe(true);
     expect(includes4).toBe(false);
-    // And PostgreSQL batches the four checks while SQLite executes each check separately
-    expect(numberOfQueries).toEqual(isSqlite ? 4 : 1);
+    // And we batched the checks into one query
+    expect(numberOfQueries).toEqual(1);
     // And we did not load the other tags
     expect(em.entities.length).toEqual(3);
     // When we redo a .includes with query recording reset
@@ -921,8 +921,8 @@ describe("ManyToManyCollection", () => {
     });
   });
 
-  it("applies the m2m includes entityLimit per SQL query", async () => {
-    // Given four Book-to-Tag links that fill one PostgreSQL batched query
+  it("fails when m2m includes hits the entityLimit", async () => {
+    // Given four Book-to-Tag links that fill one batched query
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
     await insertBook({ title: "b2", author_id: 1 });
@@ -947,12 +947,8 @@ describe("ManyToManyCollection", () => {
       b2.tags.includes(t3),
       b2.tags.includes(t4),
     ]);
-    // Then PostgreSQL hits the combined-query limit, while each SQLite query stays below it
-    if (isSqlite) {
-      await expect(result).resolves.toEqual([true, true, true, true]);
-    } else {
-      await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
-    }
+    // Then their combined query hits the limit
+    await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
   });
 
   it("m2m join table query does not use LIMIT", async () => {

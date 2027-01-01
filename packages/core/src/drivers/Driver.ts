@@ -9,7 +9,12 @@ import { type RowData } from "src/RowData.ts";
  * @typeParam TX - the connection library-specific `Transaction` type, i.e. `Knex.Transaction`
  */
 export interface Driver<TX = unknown> {
-  /** Set to false for in-process drivers to disable loader batching while retaining caching. Defaults to true. */
+  /**
+   * Whether `em.find`s in the same tick can share one SQL statement. Defaults to true.
+   *
+   * Set this to false if the database doesn't support `unnest`, because the shared statements rely on it. Joist then runs
+   * each find on its own, but `em.load` and `em.populate` still load many entities per statement.
+   */
   readonly batchQueries?: boolean;
 
   /**

@@ -25,10 +25,12 @@ INSERT INTO "advance_status" ("id", "code", "name") VALUES (3, 'PAID', 'Paid');
 CREATE TABLE "author_schedules" (
   "id" INTEGER PRIMARY KEY AUTOINCREMENT,
   "author_id" "int" NOT NULL,
+  "parent_id" "int",
   "overview" "text",
   "created_at" "timestamp with time zone" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   "updated_at" "timestamp with time zone" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  FOREIGN KEY ("author_id") REFERENCES "authors" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED
+  FOREIGN KEY ("author_id") REFERENCES "authors" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY ("parent_id") REFERENCES "author_schedules" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE TABLE "author_stats" (
@@ -323,10 +325,12 @@ CREATE TABLE "critics" (
   "favorite_large_publisher_id" "int",
   "created_at" "timestamp with time zone" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   "updated_at" "timestamp with time zone" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  "name_tag_id" "int",
   FOREIGN KEY ("favorite_large_publisher_id") REFERENCES "large_publishers" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY ("group_id") REFERENCES "publisher_groups" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY ("ignore_favourite_book_id") REFERENCES "books" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
-  FOREIGN KEY ("ignore_worst_book_id") REFERENCES "books" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED
+  FOREIGN KEY ("ignore_worst_book_id") REFERENCES "books" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY ("name_tag_id") REFERENCES "tags" ("id") ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE UNIQUE INDEX "critics_ignore_worst_book_id_key" ON "critics" ("ignore_worst_book_id");
@@ -351,7 +355,7 @@ CREATE TABLE "employee_to_managers_closure" (
   FOREIGN KEY ("manager_id") REFERENCES "employees" ("id") ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 
-CREATE UNIQUE INDEX "employee_to_managers_closure_manager_id_employee_id_unique_inde" ON "employee_to_managers_closure" ("manager_id", "employee_id");
+CREATE UNIQUE INDEX "employee_to_managers_closure_manager_id_employee_id_un_b496f5fc" ON "employee_to_managers_closure" ("manager_id", "employee_id");
 
 CREATE TABLE "employees" (
   "id" INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -653,6 +657,17 @@ CREATE TABLE "users" (
 
 CREATE UNIQUE INDEX "users_author_id_key" ON "users" ("author_id");
 
+CREATE TABLE "users_related_to_users_for_testing_long_index_name_clash" (
+  "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "related_from_user_id" "int" NOT NULL,
+  "related_to_user_id" "int" NOT NULL,
+  "created_at" "timestamp with time zone" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  FOREIGN KEY ("related_from_user_id") REFERENCES "users" ("id") ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY ("related_to_user_id") REFERENCES "users" ("id") ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE UNIQUE INDEX "users_related_to_users_for_testing_long_index_name_cla_ec92f229" ON "users_related_to_users_for_testing_long_index_name_clash" ("related_from_user_id", "related_to_user_id");
+
 CREATE TABLE "users_to_comments" (
   "id" INTEGER PRIMARY KEY AUTOINCREMENT,
   "liked_by_user_id" "int" NOT NULL,
@@ -674,3 +689,14 @@ CREATE TABLE "users_to_parents" (
 );
 
 CREATE UNIQUE INDEX "users_to_parents_child_id_parent_id_unique_index" ON "users_to_parents" ("child_id", "parent_id");
+
+CREATE TABLE "users_to_users_관련_사용자_with_long_index_clash" (
+  "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "korean_index_from_user_id" "int" NOT NULL,
+  "korean_index_to_user_id" "int" NOT NULL,
+  "created_at" "timestamp with time zone" NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  FOREIGN KEY ("korean_index_from_user_id") REFERENCES "users" ("id") ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY ("korean_index_to_user_id") REFERENCES "users" ("id") ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE UNIQUE INDEX "users_to_users_관련_사용자_with_long_index_clash__9e53bccf" ON "users_to_users_관련_사용자_with_long_index_clash" ("korean_index_from_user_id", "korean_index_to_user_id");

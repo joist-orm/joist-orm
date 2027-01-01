@@ -4,7 +4,7 @@ describe("sqliteTypeMap", () => {
   it("maps integer to the same type as a PostgreSQL int4", () => {
     // When we map an INTEGER column
     const type = sqliteColumnType("INTEGER");
-    // Then it has the `int` short name that foreign key serdes need
+    // Then it has the `int` short name for foreign key serdes
     expect(type).toEqual({ name: "integer", shortName: "int" });
   });
 
@@ -65,7 +65,7 @@ describe("sqliteTypeMap", () => {
   });
 
   it("falls back to text affinity", () => {
-    expect(sqliteColumnType("NVARCHAR(100)")).toEqual({ name: "text", shortName: "text" });
+    expect(sqliteColumnType("VARYING CHAR(100)")).toEqual({ name: "text", shortName: "text" });
   });
 
   it("falls back to numeric affinity", () => {

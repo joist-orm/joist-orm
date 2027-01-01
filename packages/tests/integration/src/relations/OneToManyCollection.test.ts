@@ -7,7 +7,7 @@ import {
   insertPublisher,
   select,
 } from "src/entities/inserts";
-import { isSqlite, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
+import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 import {
   Author,
@@ -775,8 +775,8 @@ describe("OneToManyCollection", () => {
     expect(b1).toBeInstanceOf(Book);
     expect(bNone).toBeUndefined();
     expect(b4).toBeInstanceOf(Book);
-    // And PostgreSQL batches the three finds while SQLite executes each find separately
-    expect(numberOfQueries).toEqual(isSqlite ? 3 : 1);
+    // And we batched the three finds into one query
+    expect(numberOfQueries).toEqual(1);
     // And we did not load the other books
     expect(em.entities.length).toEqual(4);
     // When we redo the find with query recording reset
@@ -944,8 +944,8 @@ describe("OneToManyCollection", () => {
     await expect(a1.books.load()).rejects.toThrow("Query returned more than 3 entityLimit rows");
   });
 
-  it("applies the o2m find entityLimit per SQL query", async () => {
-    // Given an Author has four Books that fill one PostgreSQL batched query
+  it("fails when o2m find hits the entityLimit", async () => {
+    // Given an Author has four Books that fill one batched query
     await insertAuthor({ first_name: "a1" });
     await insertBook({ title: "b1", author_id: 1 });
     await insertBook({ title: "b2", author_id: 1 });
@@ -965,12 +965,8 @@ describe("OneToManyCollection", () => {
       a1.books.find("b:3"),
       a1.books.find("b:4"),
     ]);
-    // Then PostgreSQL hits the combined-query limit, while each SQLite query stays below it
-    if (isSqlite) {
-      expect(await result).toMatchEntity([{ id: "b:1" }, { id: "b:2" }, { id: "b:3" }, { id: "b:4" }]);
-    } else {
-      await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
-    }
+    // Then their combined query hits the limit
+    await expect(result).rejects.toThrow("Query returned more than 4 entityLimit rows");
   });
 
   it("caches get access", async () => {

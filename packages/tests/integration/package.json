@@ -17,7 +17,7 @@
     "test-classic": "TEST_VARIANT=classic DATABASE_URL=postgres://joist:local@localhost/joist_classic JOIST_DRIVER=pg JOIST_ROW_DATA=0 ../../../run.sh jest --runInBand --logHeapUsage",
     "test-postgrejs": "TEST_VARIANT=postgrejs DATABASE_URL=postgres://joist:local@localhost/joist_postgrejs JOIST_DRIVER=postgrejs ../../../run.sh jest --runInBand --logHeapUsage",
     "test-postgres": "TEST_VARIANT=postgres DATABASE_URL=postgres://joist:local@localhost/joist_postgres JOIST_DRIVER=postgres ../../../run.sh jest --runInBand --logHeapUsage",
-    "test-sqlite": "TEST_DRIVER=sqlite TEST_VARIANT=sqlite JOIST_ROW_DATA=0 jest --runInBand --logHeapUsage",
+    "test-sqlite": "TEST_DRIVER=sqlite TEST_VARIANT=sqlite jest --runInBand --logHeapUsage",
     "sqlite:export-schema": "../../../run.sh env-cmd tsx sqlite/exportSchema.mts",
     "codegen": "../../../run.sh env-cmd tsx ../../codegen && graphql-codegen --config graphql-codegen.mjs",
     "docker:up": "docker compose up -d db",

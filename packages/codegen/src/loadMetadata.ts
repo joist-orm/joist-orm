@@ -51,7 +51,7 @@ export async function loadEnumMetadata(db: Db, client: EnumRowsClient, config: C
   return Object.fromEntries(await Promise.all(promises));
 }
 
-export async function loadPgEnumMetadata(db: Db, client: EnumRowsClient, config: Config): Promise<PgEnumMetadata> {
+export function loadPgEnumMetadata(db: Db): PgEnumMetadata {
   return db.types.reduce((all, type) => {
     if (type instanceof EnumType) {
       return {

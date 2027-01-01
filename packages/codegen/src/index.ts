@@ -65,7 +65,7 @@ export async function joistCodegen() {
     console.log(`  - the databaseUrl key in joist-config.json`);
     return;
   }
-  // A `sqlite:<path>` url reads the schema from that SQLite file, instead of connecting to PostgreSQL
+  // When DATABASE_URL starts with `sqlite:`, read the schema from that file instead of connecting to PostgreSQL
   const sqlite = await maybeOpenSqlite();
   const pgConfig = sqlite ? undefined : newPgConnectionConfig();
 
@@ -95,7 +95,7 @@ export async function joistCodegen() {
   // If we're not using deferred FKs, determine our DAG insert order
   await maybeSetForeignKeyOrdering(config, dbMetadata.entities);
 
-  // Generate the flush function for tests, which SQLite can't have, because it has no stored functions
+  // Generate the flush function for tests, but only for PostgreSQL, because SQLite doesn't have stored functions
   if (client instanceof Client) await maybeGenerateFlushFunctions(config, client, pgConfig!, dbMetadata);
 
   await (client instanceof Client ? client.end() : client.close());
@@ -155,10 +155,10 @@ async function loadSchemaMetadata(config: Config, client: Client | Database.Data
   // Load all user schemas so cross-schema foreign keys can be resolved. Codegen filters
   // non-public tables below; trigger functions in other schemas do not affect entities.
   const db = isPg ? await loadPgMetadata(client) : loadSqliteSchema(client);
-  // better-sqlite3 is synchronous, so wrap it in the async `query` shape that enum loading expects
+  // better-sqlite3 is synchronous, so wrap it in the async `EnumRowsClient` interface
   const queryClient = isPg ? client : { query: async (sql: string) => ({ rows: client.prepare(sql).all() }) };
   const enums = await loadEnumMetadata(db, queryClient, config);
-  const pgEnums = await loadPgEnumMetadata(db, queryClient, config);
+  const pgEnums = loadPgEnumMetadata(db);
   // The order also controls generated exports; sorting physical table names puts book_reviews
   // before books and changes initialization order for entity modules with circular imports.
   const entities = db.tables
@@ -185,7 +185,7 @@ async function maybeOpenSqlite(): Promise<Database.Database | undefined> {
   const url = process.env.DATABASE_URL;
   if (!url?.startsWith("sqlite:")) return undefined;
   const path = url.slice("sqlite:".length);
-  // Fail on a missing file, instead of creating an empty database and generating no entities
+  // Say what to do when the file is missing, because better-sqlite3 only says that it can't open it
   if (!existsSync(path)) {
     throw new Error(`SQLite database ${path} from DATABASE_URL does not exist, run your migrations first`);
   }

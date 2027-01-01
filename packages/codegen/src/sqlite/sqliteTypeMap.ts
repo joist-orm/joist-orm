@@ -3,17 +3,8 @@ import { sqlType } from "../pgMetadata.ts";
 /**
  * Maps declared SQLite column types to PostgreSQL's internal type names, i.e. `pg_type.typname`.
  *
- * SQLite uses "type affinity" - declared types are just hints, and SQLite
- * stores data as one of: INTEGER, REAL, TEXT, BLOB, or NULL. However, we
- * parse the declared types from CREATE TABLE statements to get better
- * TypeScript type mappings.
- *
- * Type affinity rules (from SQLite docs):
- * 1. If contains "INT" → INTEGER affinity
- * 2. If contains "CHAR", "CLOB", or "TEXT" → TEXT affinity
- * 3. If contains "BLOB" or no type → BLOB affinity
- * 4. If contains "REAL", "FLOA", or "DOUB" → REAL affinity
- * 5. Otherwise → NUMERIC affinity
+ * SQLite only stores integers, reals, text, and blobs, but its tables keep the declared types. Codegen uses those to
+ * create more specific TypeScript types, i.e. a `Date` for a `TIMESTAMPTZ` column.
  */
 const typeMapping: Record<string, string> = {
   // Integer types
@@ -70,7 +61,7 @@ const typeMapping: Record<string, string> = {
 };
 
 /**
- * Maps a declared SQLite column type to the `Column.type` that `loadPgMetadata` creates for the closest PostgreSQL type.
+ * Maps a declared SQLite column type to the `Column.type` of the closest PostgreSQL type.
  *
  * I.e. `VARCHAR(255)` becomes `{ name: "character varying" }`, the same as a PostgreSQL `varchar(255)` column.
  */

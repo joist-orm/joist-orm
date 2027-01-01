@@ -96,7 +96,7 @@ export function findPaginatedDataLoader<T extends Entity>(
         });
         return results;
       },
-      { cacheKeyFn: queryFilterHash },
+      { cacheKeyFn: queryFilterHash, batch: em.driver.batchQueries },
     )
     .load(entry);
 }

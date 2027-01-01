@@ -9,12 +9,13 @@ import {
   failNoIdYet,
   type FilterOf,
   type Flavor,
-  getField,
+  getColdField,
   type GraphQLFilterOf,
   hasOne,
   type IdOf,
   isLoaded,
   type JsonPayload,
+  keyToTaggedId,
   type Lens,
   type Loaded,
   type LoadHint,
@@ -33,6 +34,8 @@ import {
   toJSON,
   type ToJsonHint,
   updatePartial,
+  type ValidJsonHint,
+  type ValidLoadHint,
   type ValueFilter,
   type ValueGraphQLFilter,
 } from "joist-orm";
@@ -42,6 +45,7 @@ import {
   type AuthorId,
   type AuthorOrder,
   type Book,
+  bookMeta,
   type Entity,
   EntityManager,
   newBook,
@@ -130,7 +134,7 @@ declare module "joist-core" {
   }
 }
 
-export abstract class BookCodegen extends BaseEntity<EntityManager, string> implements Entity {
+export abstract class BookCodegen extends BaseEntity<EntityManager, string, number> implements Entity {
   static readonly tagName = "b";
   static readonly metadata: EntityMetadata<Book>;
 
@@ -139,7 +143,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string> impl
   readonly author: ManyToOneReference<Book, Author, never> = hasOne();
 
   get id(): BookId {
-    return this.idMaybe || failNoIdYet("Book");
+    return this.idMaybe ?? failNoIdYet("Book");
   }
 
   get idMaybe(): BookId | undefined {
@@ -151,15 +155,23 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string> impl
   }
 
   get idTaggedMaybe(): TaggedId | undefined {
-    return (this.__readFields & 2) !== 0 ? this.__data.data.id : getField(this, "id");
+    if ((this.__readFields & 2) !== 0 && this.__taggedId !== undefined) {
+      return this.__taggedId;
+    }
+    const id = this.idDbMaybe;
+    return id === undefined ? undefined : (this.__taggedId ??= keyToTaggedId(bookMeta, id)!);
+  }
+
+  get idDbMaybe(): number | undefined {
+    return (this.__readFields & 2) !== 0 ? this.__values.id : getColdField(this, "id", 1);
   }
 
   get title(): string {
-    return (this.__readFields & 4) !== 0 ? this.__data.data.title : getField(this, "title");
+    return (this.__readFields & 4) !== 0 ? this.__values.title : getColdField(this, "title", 2);
   }
 
   set title(title: string) {
-    setField(this, "title", title);
+    setField(this, 2, title);
   }
 
   /**
@@ -250,16 +262,21 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string> impl
     return loadLens(this as any as Book, fn, opts);
   }
 
+  populate<const H extends LoadHint<Book>>(
+    opts: { hint: H & ValidLoadHint<Book, H>; forceReload?: boolean },
+  ): Promise<Loaded<Book, H>>;
   /**
    * Hydrate this entity using a load hint
    *
    * @see {@link https://joist-orm.io/features/loading-entities#1-object-graph-navigation | Loading entities} on the Joist docs
    */
-  populate<const H extends LoadHint<Book>>(hint: H): Promise<Loaded<Book, H>>;
-  populate<const H extends LoadHint<Book>>(opts: { hint: H; forceReload?: boolean }): Promise<Loaded<Book, H>>;
-  populate<const H extends LoadHint<Book>, V>(hint: H, fn: (b: Loaded<Book, H>) => V): Promise<V>;
+  populate<const H extends LoadHint<Book>>(hint: H & ValidLoadHint<Book, H>): Promise<Loaded<Book, H>>;
   populate<const H extends LoadHint<Book>, V>(
-    opts: { hint: H; forceReload?: boolean },
+    opts: { hint: H & ValidLoadHint<Book, H>; forceReload?: boolean },
+    fn: (b: Loaded<Book, H>) => V,
+  ): Promise<V>;
+  populate<const H extends LoadHint<Book>, V>(
+    hint: H & ValidLoadHint<Book, H>,
     fn: (b: Loaded<Book, H>) => V,
   ): Promise<V>;
   populate<const H extends LoadHint<Book>, V>(
@@ -293,7 +310,7 @@ export abstract class BookCodegen extends BaseEntity<EntityManager, string> impl
    * @see {@link https://joist-orm.io/advanced/json-payloads | Json Payloads} on the Joist docs
    */
   toJSON(): object;
-  toJSON<const H extends ToJsonHint<Book>>(hint: H): Promise<JsonPayload<Book, H>>;
+  toJSON<const H extends ToJsonHint<Book>>(hint: H & ValidJsonHint<Book, H>): Promise<JsonPayload<Book, H>>;
   toJSON(hint?: any): object {
     return !hint || typeof hint === "string" ? super.toJSON() : toJSON(this, hint);
   }

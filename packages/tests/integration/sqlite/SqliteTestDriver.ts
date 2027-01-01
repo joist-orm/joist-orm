@@ -20,7 +20,7 @@ export class SqliteTestDriver implements TestDriver {
 
   constructor() {
     const filename = join(this.#directory, "test.db");
-    // Fixture creation is not part of the query counts asserted by tests.
+    // Leave the schema's own statements out of the tests' query counts
     let recordQueries = false;
     this.#db = new Database(filename, {
       timeout: 0,
@@ -28,10 +28,12 @@ export class SqliteTestDriver implements TestDriver {
         if (recordQueries) recordQuery(String(sql));
       },
     });
+    skipDiskSyncs(this.#db);
     this.#db.exec(readFileSync(join(__dirname, "schema.sql"), "utf8"));
     const tables = this.#db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
       .all() as { name: string }[];
+    // Skip the enum tables, which have a `code` column, so that they keep their rows between tests
     this.#entityTables = tables
       .filter((table) => {
         const columns = this.#db.prepare(`PRAGMA table_info(${kq(table.name)})`).all() as { name: string }[];
@@ -56,6 +58,7 @@ export class SqliteTestDriver implements TestDriver {
           // Fail conflicting writers immediately; waiting blocks the same JS thread that must release the lock.
           connection.pragma("busy_timeout = 0");
           connection.pragma("foreign_keys = ON");
+          skipDiskSyncs(connection);
           done(null, connection);
         },
       },
@@ -112,6 +115,11 @@ export class SqliteTestDriver implements TestDriver {
   }
 }
 
+/** Makes commits return before they're on disk, because each sync takes milliseconds and we delete the file anyway. */
+function skipDiskSyncs(db: Database.Database): void {
+  db.pragma("synchronous = OFF");
+}
+
 /** Encodes fixture values because Knex's SQLite bindings do not use PostgreSQL's native type parsers. */
 function sqliteRow(row: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
@@ -121,7 +129,7 @@ function sqliteRow(row: Record<string, unknown>): Record<string, unknown> {
         ? value.toISOString()
         : typeof value === "boolean"
           ? Number(value)
-          : value !== null && typeof value === "object" && !Buffer.isBuffer(value)
+          : value !== null && typeof value === "object" && !ArrayBuffer.isView(value)
             ? JSON.stringify(value, (_, item) => (typeof item === "bigint" ? item.toString() : item))
             : value,
     ]),

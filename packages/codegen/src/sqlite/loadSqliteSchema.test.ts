@@ -26,21 +26,56 @@ describe("loadSqliteSchema", () => {
     const db = newDb();
     // When we load the schema
     const { tables } = loadSqliteSchema(db);
-    // Then the constraint is found from SQLite's auto index
+    // Then we read the unique constraint on email from SQLite's auto index
     expect(tables.get("authors").uniqueConstraints.map((u) => u.columns.map((c) => c.name))).toEqual([["email"]]);
   });
 
-  it("reads deferrable foreign keys", () => {
-    // Given books.author_id is DEFERRABLE INITIALLY DEFERRED
+  it("doesn't treat a column as unique when its unique index also has an expression", () => {
+    // Given an author's books must have different titles
     const db = newDb();
+    db.exec("ALTER TABLE books ADD COLUMN title TEXT");
+    db.exec("CREATE UNIQUE INDEX books_title ON books (author_id, lower(title))");
     // When we load the schema
     const { tables } = loadSqliteSchema(db);
-    // Then the foreign key is deferred, which only the CREATE TABLE sql tells us
-    expect(tables.get("books").foreignKeys[0]).toMatchObject({
-      isDeferrable: true,
-      isDeferred: true,
-      onDelete: "CASCADE",
-    });
+    // Then an author can still have several books
+    expect(tables.get("books").columns.get("author_id").uniqueIndexes).toEqual([]);
+  });
+
+  it("ignores full-text search tables", () => {
+    // Given a search index on authors, so SQLite creates several extra tables for the index's data
+    const db = newDb();
+    db.exec("CREATE VIRTUAL TABLE authors_fts USING fts5(email)");
+    // When we load the schema
+    const { tables } = loadSqliteSchema(db);
+    // Then we only have the user's own tables
+    expect(tables.map((t) => t.name)).toEqual(["authors", "books"]);
+  });
+
+  it("reads each foreign key's own deferral", () => {
+    // Given book_reviews has foreign keys on its columns and on the table, and only some of them are deferred
+    const db = newDb();
+    // And its SQL has comments and strings with commas, parentheses, and keywords in them
+    db.exec(`
+      CREATE TABLE book_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        book_id INTEGER REFERENCES books DEFERRABLE INITIALLY DEFERRED, -- the book, i.e. not its REFERENCES :)
+        author_id INTEGER REFERENCES Authors (id) ON DELETE SET NULL, /* ) */
+        rating TEXT DEFAULT 'a, REFERENCES (b' CHECK (rating IN ('1', '2')),
+        editor_id INTEGER,
+        critic_id INTEGER,
+        CONSTRAINT critic_fk FOREIGN KEY (critic_id) REFERENCES authors (id) DEFERRABLE INITIALLY DEFERRED,
+        FOREIGN KEY (editor_id) REFERENCES authors (id) NOT DEFERRABLE
+      )`);
+    // When we load the schema
+    const { tables } = loadSqliteSchema(db);
+    // Then each foreign key has its own deferral and delete action
+    const fks = tables.get("book_reviews").foreignKeys;
+    expect(fks.map((fk) => [fk.columns[0].name, fk.referencedTable.name, fk.isDeferred, fk.onDelete])).toEqual([
+      ["book_id", "books", true, "NO ACTION"],
+      ["author_id", "authors", false, "SET NULL"],
+      ["critic_id", "authors", true, "NO ACTION"],
+      ["editor_id", "authors", false, "NO ACTION"],
+    ]);
   });
 });
 

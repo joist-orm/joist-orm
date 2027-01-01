@@ -1,7 +1,7 @@
 import { LoadHint } from "joist-orm";
 import { Critic, Publisher, PublisherGroup, newCritic, newPublisherGroup, newTag } from "src/entities";
 import { insertCritic, insertPublisher, insertPublisherGroup, select } from "src/entities/inserts";
-import { isSqlite, newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
+import { newEntityManager, numberOfQueries, resetQueryCount } from "src/testEm";
 
 describe("OneToManyLargeCollection", () => {
   it("can percolate large to entity", async () => {
@@ -149,8 +149,8 @@ describe("OneToManyLargeCollection", () => {
     expect(c1).toBeInstanceOf(Critic);
     expect(c2).toBeUndefined();
     expect(c3).toBeInstanceOf(Critic);
-    // And PostgreSQL batches the three finds while SQLite executes each find separately
-    expect(numberOfQueries).toEqual(isSqlite ? 3 : 1);
+    // And we batched the three finds into one query
+    expect(numberOfQueries).toEqual(1);
     // And we did not load the other publishers
     expect(em.entities.length).toEqual(4);
     // When we redo the find with query recording reset

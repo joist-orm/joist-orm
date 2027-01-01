@@ -6,9 +6,12 @@
 
 export * from "./codegen/AuthorCodegen";
 export * from "./codegen/BookCodegen";
+export * from "./codegen/PublisherCodegen";
 export * from "./Author";
 export * from "./Book";
+export * from "./Publisher";
 
 export * from "./factories/newAuthor";
 export * from "./factories/newBook";
+export * from "./factories/newPublisher";
 export * from "./codegen/metadata";

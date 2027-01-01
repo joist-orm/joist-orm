@@ -13,6 +13,21 @@ import type { SqlJoinPlan, SqlJoinQuery } from "src/loading/sqlJoin/SqlJoinPlan.
  */
 type DeliverFn = (parents: readonly Entity[], children: Entity[] | undefined) => void | Promise<void>;
 
+/** Return the compiled plan if this batch can run it now, or `undefined` to load one hop at a time. */
+export function getSqlJoinPlanIfRunnable(
+  api: EntityManagerInternalApi,
+  plan: SqlJoinPlan | undefined,
+  canPeek: boolean,
+): SqlJoinPlan | undefined {
+  // SQL-join delivery skips already-loaded relations, so `forceReload` must reload per hop.
+  // Writing directly to `#loadedRelations` would also bypass `beforeGetField` hooks.
+  if (!plan || !canPeek) return undefined;
+  if (hasPendingEdits(api)) return undefined;
+  // Joined intermediate tables bypass `beforeFind` hooks for those intermediate entity types.
+  if (api.pluginManager.hasHook("beforeFind")) return undefined;
+  return plan;
+}
+
 /**
  * Queue `plan.queries` alongside the caller's `firstHopPromise` using `rootDbIds`. Add the work to `promises`
  * so `populateCompiledLayer` waits for both SQL and delivery before visiting nested hints.
@@ -44,11 +59,16 @@ export function queueSqlJoinLoad(
       Promise.all(pending).then((deliveries) => {
         // If a caller changed an entity or queued a percolation edit while SQL ran, joins may miss new children.
         // Skip delivery so `populateCompiledLayer` loads their relations per hop instead of marking them empty.
-        if (api.hasPendingWrites || !api.pendingPercolate.isEmpty) return;
+        if (hasPendingEdits(api)) return;
         return deliverSqlJoinLoad(queries, deliveries, collectFirstHopChildren());
       }),
     );
   }
+}
+
+/** Postgres cannot see pending writes or percolation edits, so joins could miss newly attached children. */
+function hasPendingEdits(api: EntityManagerInternalApi): boolean {
+  return api.hasPendingWrites || !api.pendingPercolate.isEmpty;
 }
 
 /** Batch by SQL path so concurrent hints can share a query even when they request different descendants. */

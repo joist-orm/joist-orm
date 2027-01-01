@@ -124,15 +124,17 @@ describe("SqliteDriver", () => {
       // Then only the first can find it
       expect(own).toMatchEntity([{ firstName: "a1" }]);
       expect(others).toEqual([]);
-      // And once it's committed, the others can find it too
+      // And once the first commits, the others can find it too
       expect(await em3.find(Author, {})).toMatchEntity([{ firstName: "a1" }]);
     });
 
-    it("is required for database files", () => {
+    it("requires a readDb for database files", () => {
       // Given a database file
       // When we create a driver without a second connection
       // Then it fails, because its reads would see uncommitted rows
       expect(() => new SqliteDriver(fileDb)).toThrow("SqliteDriver needs a second connection for reads");
+      // And it also fails if we pass the same connection twice
+      expect(() => new SqliteDriver(fileDb, { readDb: fileDb })).toThrow("needs a second connection");
     });
   });
 

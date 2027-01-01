@@ -27,6 +27,8 @@ export class SqliteTestDriver implements TestDriver {
       if (recordQueries) recordQuery(String(sql));
     };
     this.#db = new Database(filename, { timeout: 0, verbose });
+    // Use WAL like the driver's README, so that a large open transaction doesn't block other reads
+    this.#db.pragma("journal_mode = WAL");
     skipDiskSyncs(this.#db);
     this.#db.exec(readFileSync(join(__dirname, "schema.sql"), "utf8"));
     const tables = this.#db

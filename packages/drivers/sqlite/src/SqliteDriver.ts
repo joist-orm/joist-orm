@@ -45,8 +45,8 @@ export interface SqliteDriverOpts {
  * IMMEDIATE` blocks the event loop, so the hook can't finish, and em2 fails with `SQLITE_BUSY`.
  *
  * Reads don't take turns. Within a transaction, an `EntityManager` reads from `db`, so that it sees its own writes.
- * Otherwise it reads from `readDb`, so that it only sees committed rows. `:memory:` databases have no `readDb`, so there
- * an `EntityManager` can read the uncommitted rows of another one's open transaction.
+ * Otherwise it reads from `readDb`, so that it only sees committed rows. `:memory:` databases have no `readDb`, so an
+ * `EntityManager` can read uncommitted rows from another `EntityManager`'s open transaction.
  */
 export class SqliteDriver implements Driver<Database.Database> {
   /** SQLite doesn't have `unnest`. It also runs in this process, so batching finds wouldn't save round trips. */
@@ -59,14 +59,15 @@ export class SqliteDriver implements Driver<Database.Database> {
   #lastTurn: Promise<unknown> = Promise.resolve();
 
   constructor(db: Database.Database, opts?: SqliteDriverOpts) {
-    if (!db.memory && !opts?.readDb) {
+    const readDb = opts?.readDb ?? db;
+    if (!db.memory && readDb === db) {
       throw new Error(
         "SqliteDriver needs a second connection for reads, so that they don't see uncommitted rows. " +
           "Pass `{ readDb: new Database(path, { readonly: true }) }`.",
       );
     }
     this.#db = db;
-    this.#readDb = opts?.readDb ?? db;
+    this.#readDb = readDb;
     this.#idAssigner = opts?.idAssigner ?? new SqliteIdAssigner(db);
     // SQLite ignores foreign keys unless each connection asks for them
     db.pragma("foreign_keys = ON");
@@ -85,6 +86,8 @@ export class SqliteDriver implements Driver<Database.Database> {
   async executeQuery(em: EntityManager, sql: string, bindings: readonly unknown[]): Promise<DriverQueryResult> {
     const sqliteSql = toSqliteSql(sql);
     if (em.txn) return execute(this.#db.prepare(sqliteSql), bindings);
+    // Prepare on `#readDb` to find out whether this is a read. SQLite allows this for writes too, and only fails if we run
+    // them there.
     const stmt = this.#readDb.prepare(sqliteSql);
     if (stmt.readonly) return execute(stmt, bindings);
     // Without a turn, this write would join another EntityManager's open transaction, and be lost if that rolls back
@@ -146,8 +149,8 @@ export class SqliteDriver implements Driver<Database.Database> {
     }
     await this.#idAssigner.assignNewIds(entityTodos, em.txn);
     writeTodos(db, entityTodos, joinRows);
-    // Commit before we return to the event loop, so that other EntityManagers can't read these writes until they're
-    // committed. The `transaction` method sees that `em.txn` is unset, and doesn't commit again.
+    // Commit before we return to the event loop. Otherwise, in `:memory:` databases, other EntityManagers could read these
+    // writes before we commit them. The `transaction` method sees that `em.txn` is unset, and doesn't commit again.
     if (commit) {
       db.exec("COMMIT");
       em.txn = undefined;

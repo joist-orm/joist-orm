@@ -1,347 +1,272 @@
-import type { EntityMetadata, OneToManyField, OneToOneField } from "src/EntityMetadata.ts";
+import type { EntityMetadata, ManyToOneField, OneToManyField, OneToOneField } from "src/EntityMetadata.ts";
 import type {
   CompiledHintPlan,
   CompiledM2mStep,
-  CompiledM2oStep,
   CompiledO2mStep,
   CompiledO2oStep,
 } from "src/loading/CompiledHintPlan.ts";
 
 /**
- * First-hop query at index `0` of a `SqlJoinPlan` for an `m2o` step (e.g. `author` in
- * `em.populate(books, { author: { books: "reviews" } })`).
+ * A chain of tables and columns from a nested query back to the batch's root IDs.
+ * Joist uses this path to load nested rows without waiting for earlier queries to return intermediate IDs.
  *
- * Because each already-loaded `Book` holds `author_id` in memory, nested queries (`queries[1..N]`) run in
- * parallel with `authors` using those `author_id` values directly as `$1`, without joining back to `books`.
+ * I.e. for `Author → books → reviews`, the reviews query starts at `book_reviews.book_id`.
+ * `buildJoinTables` follows `parent` to `books.author_id`, producing
+ * `JOIN books ON book_reviews.book_id = books.id WHERE books.author_id = ANY($1)`.
  */
-export type SqlJoinM2oRootQuery = {
-  readonly kind: "m2o";
-  readonly parentQueryIndex: undefined;
-  readonly step: CompiledM2oStep;
-  /** True when a later `o2m`, `o2o`, or `m2m` query in `SqlJoinPlan.queries` uses this query as its parent. */
-  hasChildren: boolean;
-};
-
-/**
- * SQL-join query for an `o2m` or `o2o` relation in a `SqlJoinPlan`.
- *
- * When `parentQueryIndex === 0` under a root `m2o` step (`queries[0].kind === "m2o"`), the query filters
- * the child table directly without an intermediate `INNER JOIN`.
- */
-export type SqlJoinReverseFkQuery = {
-  readonly kind: "o2m" | "o2o";
+export type SqlJoinPath = {
+  readonly tableName: string;
+  readonly column: string;
+  /** Join `column` to this table's `id`. When `parent` is undefined, filter `column` by the root IDs instead. */
+  readonly parent: SqlJoinPath | undefined;
   /**
-   * Index of the parent query in `SqlJoinPlan.queries`, or `undefined` for index `0` (the first-hop step).
-   *
-   * `deliverSqlJoinLoad` walks `queries` forward from index `1` to read parent entities delivered by
-   * `queries[parentQueryIndex]`, and `appendParentJoins` walks `parentQueryIndex` backward to build the
-   * `INNER JOIN` chain back to index `0`. I.e. for `Author -> books -> reviews -> comment`:
-   * - `queries[0]` is `books` (`parentQueryIndex: undefined`, loaded via `oneToManyBatchLoader`),
-   * - `queries[1]` is `reviews` (`parentQueryIndex: 0`, `hasChildren: true`),
-   * - `queries[2]` is `comment` (`parentQueryIndex: 1`).
+   * Postgres type of the root IDs in `$1`, i.e. `int` or `uuid`. An `m2o` first hop uses the target's ID type;
+   * an `o2m` or `o2o` first hop uses the owner's ID type.
    */
-  readonly parentQueryIndex: number | undefined;
-  readonly step: CompiledO2mStep | CompiledO2oStep;
-  /** `BatchLoader` cache key for nested queries (`i >= 1`); unused (`""`) on index `0`. */
+  readonly rootIdDbType: string;
+  /** Root-to-child path for batching, i.e. `books.author_id>book_reviews.book_id`. */
+  readonly key: string;
+  /** Number of tables in the path, including the starting table. */
+  readonly depth: number;
+};
+
+/** A nested query that delivers relation members to their parent entities after the SQL batch returns. */
+type RelationQuery = {
+  readonly path: SqlJoinPath;
+  /** Concurrent hints with the same batch key share one SQL query, even if their descendants differ. */
   readonly batchKey: string;
-  /** True when a later `o2m`, `o2o`, or `m2m` query in `SqlJoinPlan.queries` uses this query as its parent. */
+  /**
+   * Index of the query in `SqlJoinPlan.queries` that supplies the parent entities.
+   * `undefined` means the ordinary first-hop loader supplies them.
+   *
+   * `deliverSqlJoinLoad` walks `queries` forward, so each parent query precedes its children.
+   * I.e. for `Author → books → reviews → comment`:
+   * - The ordinary loader fetches `books` outside the plan.
+   * - `queries[0]` delivers `reviews` to those books (`parentIndex: undefined`, `hasChildren: true`).
+   * - `queries[1]` delivers `comment` to the reviews from `queries[0]` (`parentIndex: 0`).
+   *
+   * Joist can start all three queries together because `buildJoinTables` follows `path` back to the author IDs.
+   */
+  readonly parentIndex: number | undefined;
+};
+
+/**
+ * Load `o2m` or `o2o` children through the foreign key on the child table.
+ * Immediately below an `m2o` root, `path.parent` is undefined because the batch already has the target IDs.
+ * Joist filters the child table directly without an intermediate `INNER JOIN`.
+ */
+export type SqlJoinReverseFkQuery = RelationQuery & {
+  readonly kind: "o2m" | "o2o";
+  readonly step: CompiledO2mStep | CompiledO2oStep;
+  /** Collect the delivered entities only when a later relation needs them as parents. */
   hasChildren: boolean;
 };
 
 /**
- * SQL-join query for a nested `m2m` relation whose join table filters or joins back to the root IDs.
+ * Load the links for an `m2m` collection from its join table. A separate entity query normally loads the targets
+ * in parallel so `JoinRows.loadRows` can find them in the identity map during delivery.
  *
- * When `parentQueryIndex === 0` under a root `m2o` step (`queries[0].kind === "m2o"`), the query filters
- * the join table directly without an intermediate `INNER JOIN`.
+ * Immediately below an `m2o` root, `path.parent` is undefined. Joist filters the join table directly by the
+ * target IDs without an intermediate `INNER JOIN`. I.e. for `BookReview → book → tags`, the reviews already hold
+ * the book IDs, so the query only needs `WHERE books_to_tags.book_id = ANY($1)`.
  */
-export type SqlJoinM2mQuery = {
+export type SqlJoinM2mQuery = RelationQuery & {
   readonly kind: "m2m";
-  /** Index of the parent query in `SqlJoinPlan.queries`. */
-  readonly parentQueryIndex: number;
   readonly step: CompiledM2mStep;
-  readonly batchKey: string;
 };
 
 /**
- * Leaf SQL-join query that pre-hydrates target entities into `IdentityMap` with `WHERE EXISTS`.
+ * Load shared `m2o` or `m2m` targets into the identity map with `WHERE EXISTS`. The subquery starts at
+ * `path.tableName` as `_sj0`, matches `_sj0.<fkColumn> = target.id`, then follows the path to the root IDs.
  *
- * `sqlJoinEntityBatchLoader` starts the `EXISTS` subquery at `queries[parentQueryIndex]`'s table (as `_sj0`),
- * correlates `_sj0.<fkColumn> = target.id`, and walks `parentQueryIndex` up to `queries[0]` to emit any remaining
- * `INNER JOIN`s and the root `= ANY($1)` filter:
+ * I.e. `sqlJoinEntityBatchLoader` builds these subqueries for critics (`c`) and tags (`t`):
  *
- * - Nested `m2o` on hop 1 (`Author -> books -> publisher`): `queries[0]` is `books`; `publisher` has
- *   `parentQueryIndex: 0`, `fkColumn: "publisher_id"`, emitting:
- *   `SELECT p.* FROM publishers p WHERE EXISTS (SELECT 1 FROM books _sj0 WHERE _sj0.publisher_id = p.id AND _sj0.author_id = ANY($1))`
- * - Nested `m2o` on hop 2 (`Author -> books -> reviews -> critic`): `queries[0]` is `books`, `queries[1]` is
- *   `book_reviews`; `critic` has `parentQueryIndex: 1`, `fkColumn: "critic_id"`, emitting:
- *   `SELECT c.* FROM critics c WHERE EXISTS (SELECT 1 FROM book_reviews _sj0 JOIN books _sj1 ON _sj0.book_id = _sj1.id WHERE _sj0.critic_id = c.id AND _sj1.author_id = ANY($1))`
- * - Nested `m2m` target (`Author -> books -> tags`): `queries[0]` is `books`, `queries[1]` is the
- *   `books_to_tags` `m2m` query; `Tag` has `parentQueryIndex: 1`, `fkColumn: "tag_id"`, emitting:
- *   `SELECT t.* FROM tags t WHERE EXISTS (SELECT 1 FROM books_to_tags _sj0 JOIN books _sj1 ON _sj0.book_id = _sj1.id WHERE _sj0.tag_id = t.id AND _sj1.author_id = ANY($1))`
+ * - `Book → reviews → critic` (`m2o`): `book_reviews` holds both the critic FK and the root book IDs.
+ *   `SELECT 1 FROM book_reviews _sj0 WHERE _sj0.critic_id = c.id AND _sj0.book_id = ANY($1)`
+ * - `Author → books → reviews → critic` (`m2o`): join through `books` to reach the author IDs.
+ *   `SELECT 1 FROM book_reviews _sj0 JOIN books _sj1 ON _sj0.book_id = _sj1.id
+ *    WHERE _sj0.critic_id = c.id AND _sj1.author_id = ANY($1)`
+ * - `Author → books → tags` (`m2m`): the join table holds the tag FK.
+ *   `SELECT 1 FROM books_to_tags _sj0 JOIN books _sj1 ON _sj0.book_id = _sj1.id
+ *    WHERE _sj0.tag_id = t.id AND _sj1.author_id = ANY($1)`
  *
- * Entity queries need no parent delivery step (`review.critic` peeks `IdentityMap`, and `JoinRows.loadRows` reads
- * pre-hydrated `m2m` targets from `IdentityMap`) and never have children in this plan.
+ * Even if a critic wrote several reviews, the outer query returns that critic once. These queries have no
+ * delivery step or descendants. The `m2o` populator and `JoinRows.loadRows` read targets from the identity map,
+ * and `populateCompiledLayer` continues with any deeper hints.
  */
 export type SqlJoinEntityQuery = {
   readonly kind: "entity";
-  /** Index of the query in `SqlJoinPlan.queries` whose table holds `fkColumn`. */
-  readonly parentQueryIndex: number;
-  readonly targetMeta: EntityMetadata;
-  /** Foreign-key column on `queries[parentQueryIndex]`'s table pointing at `targetMeta`'s `id`. */
-  readonly fkColumn: string;
+  readonly path: SqlJoinPath;
   readonly batchKey: string;
+  readonly targetMeta: EntityMetadata;
+  /** The foreign key on `path.tableName` points to the target entity. */
+  readonly fkColumn: string;
 };
 
-/** One query node in a `SqlJoinPlan` tree. */
-export type SqlJoinQuery = SqlJoinM2oRootQuery | SqlJoinReverseFkQuery | SqlJoinM2mQuery | SqlJoinEntityQuery;
+/** One nested query in a `SqlJoinPlan`. */
+export type SqlJoinQuery = SqlJoinReverseFkQuery | SqlJoinM2mQuery | SqlJoinEntityQuery;
 
 /**
  * Precompiled SQL-join plan for an `m2o`, `o2m`, or `o2o` step.
  *
- * `queueSqlJoinLoad` fires nested queries (`1..N`) in parallel alongside index `0`'s single-hop load using the
- * root IDs:
- * - Index `0` is the first-hop step (`books` in `Author -> books -> reviews`, or `author` in
- *   `Book -> author -> books`), which runs via the normal single-hop batchloader so it still batches with
- *   standalone loads.
- * - Indices `1..N` are nested `o2m`/`o2o`/`m2m` relation queries (which filter or join back to index `0`) and
- *   leaf `entity` queries (which pre-hydrate `m2o` and `m2m` targets into `IdentityMap` via `WHERE EXISTS`).
+ * The ordinary loader handles the first hop outside `queries` so it can still batch with standalone loads.
+ * `queueSqlJoinLoad` starts all nested queries in parallel with that first hop using the same root IDs:
+ * - `o2m`, `o2o`, and `m2m` queries fetch children or join rows for later delivery to their parents.
+ * - Leaf `entity` queries use `WHERE EXISTS` to hydrate `m2o` and `m2m` targets in the identity map.
  *
- * `queries` is ordered parent-before-child (`parentQueryIndex < queryIndex`) for result delivery after the
- * queries return, not for SQL execution: `deliverSqlJoinLoad` walks `queries[1..N]` in one forward pass, and
- * each relation query reads the parent entities delivered by `queries[parentQueryIndex]`.
+ * For `o2m` and `o2o`, nested queries join back to the owner's IDs. For `m2o`, the owner already holds the
+ * target ID, so nested queries can use that ID directly. I.e. for `Book → author → books`, Joist uses
+ * the books' `author_id` values to query `authors.id` and `books.author_id` in parallel without joining `authors`.
  *
- * After delivery, `populateCompiledLayer` still walks `step.nested`, reading pre-loaded relations and entities
- * from memory and loading any skipped or deeper steps (such as hints nested under an `m2o`/`m2m` target) per hop.
+ * SQL can finish in any order. `deliverSqlJoinLoad` walks `queries` once from index 0 after all queries return.
+ * Each relation reads its parents from the first hop or an earlier query (`parentIndex < queryIndex`).
+ *
+ * After delivery, `populateCompiledLayer` still walks the full hint. It reuses loaded relations and fetches
+ * any missing relations for cached children, skipped steps, or hints beyond the join depth limit.
  */
 export type SqlJoinPlan = {
-  /**
-   * Postgres column type for `$1` in this plan's queries (e.g. `"int"` or `"uuid"`).
-   * Matches the target's `id` for an `m2o` step, or the owner's `id` for an `o2m`/`o2o` step.
-   */
-  readonly rootIdDbType: string;
   readonly queries: readonly SqlJoinQuery[];
+  /** False when every query hydrates the identity map directly, so delivery can skip collecting first-hop entities. */
+  readonly needsRootEntities: boolean;
 };
 
-// `collectSqlJoinQueries` caps the intermediate `INNER JOIN` chain at 3 tables (4 hops past the plan's root
-// IDs) so deep hints avoid wide multi-way joins. Deeper steps load naturally when `populateCompiledLayer` walks them.
+// Bound the number of intermediate joins so deep hints don't produce wide multi-way joins.
 const MAX_SQL_JOIN_HOPS = 3;
 
-/**
- * Compiles a parallel SQL-join plan for an `m2o` `firstHopStep` (whose FK target IDs are already in memory on the
- * entities being populated) and its `nested` subtree.
- *
- * I.e. for `em.populate(books, { author: { publisher: {}, books: "reviews" } })`, `queries[0]` is `author`
- * (loaded via `loadBatchLoader(em, Author).loadAll(authorIds)`), `queries[1]` is `publishers` (`WHERE EXISTS
- * (SELECT 1 FROM authors _sj0 WHERE _sj0.publisher_id = p.id AND _sj0.id = ANY($1))`), `queries[2]` is `books`
- * (`WHERE b.author_id = ANY($1)`), and `queries[3]` is `book_reviews` (`JOIN books _sj0 ...`).
- *
- * Returns `undefined` when `targetMeta` is an STI subtype or `nested` has zero eligible SQL-join steps.
- */
-export function compileM2oSqlJoinPlan(
-  firstHopStep: CompiledM2oStep,
-  nested: CompiledHintPlan,
-): SqlJoinPlan | undefined {
-  const targetMeta = firstHopStep.otherMeta;
-  // Skip STI subtypes because SQL-join queries omit the STI discriminator filter (see `eligibleReverseFkTargetMeta`).
-  if (targetMeta.stiDiscriminatorValue !== undefined) return undefined;
-  const firstHopQuery: SqlJoinM2oRootQuery = {
-    kind: "m2o",
-    parentQueryIndex: undefined,
-    step: firstHopStep,
-    hasChildren: false,
-  };
-  return buildSqlJoinPlan(targetMeta.idDbType, firstHopQuery, targetMeta, undefined, 0, "", nested);
-}
+type Parent = {
+  readonly meta: EntityMetadata;
+  /** A root m2o already supplies its target IDs, so its children need no intermediate join. */
+  readonly path: SqlJoinPath | undefined;
+  /** The previous hop loaded this back-reference's target. Undefined for an m2o root. */
+  readonly backRef: string | undefined;
+  /** Undefined for the ordinary first hop. */
+  readonly index: number | undefined;
+};
 
 /**
- * Compiles a parallel SQL-join plan for `firstHopStep` and its `nested` subtree.
+ * Compile the part of `nested` that can load in parallel with `field`. Return `undefined` if the first hop
+ * cannot support a join or no nested steps qualify.
  *
- * I.e. for `em.populate(authors, { books: { reviews: "critic" } })`, `queries[0]` is `books` (run via
- * `oneToManyBatchLoader` with `WHERE b.author_id = ANY($1)`), `queries[1]` is `book_reviews`
- * (`JOIN books _sj0 ON br.book_id = _sj0.id WHERE _sj0.author_id = ANY($1)`), and `queries[2]` is `critics`
- * (`WHERE EXISTS (... book_reviews _sj0 JOIN books _sj1 ... WHERE _sj1.author_id = ANY($1))`).
+ * I.e. for `em.populate(authors, { books: { reviews: "critic" } })`, the ordinary loader fetches books.
+ * `queries[0]` loads reviews by joining through books, and `queries[1]` loads critics via `WHERE EXISTS`.
+ * Both queries filter on `books.author_id` using the same author IDs as the first hop.
  *
- * Returns `undefined` when `firstHopStep.field` is ineligible or `nested` has zero eligible SQL-join steps.
+ * For `em.populate(books, { author: { publisher: {}, books: "reviews" } })`, `loadBatchLoader` loads authors
+ * by the books' `author_id` values. The nested queries use those same IDs:
+ * - `queries[0]` finds publishers via `EXISTS` on `authors`, filtering `authors.id = ANY($1)`.
+ * - `queries[1]` loads books with `books.author_id = ANY($1)`.
+ * - `queries[2]` joins reviews to books and applies the same filter on `books.author_id`.
  */
 export function compileSqlJoinPlan(
-  firstHopStep: CompiledO2mStep | CompiledO2oStep,
-  nested: CompiledHintPlan,
+  ownerMeta: EntityMetadata,
+  field: ManyToOneField | OneToManyField | OneToOneField,
+  nested: CompiledHintPlan | undefined,
 ): SqlJoinPlan | undefined {
-  const childMeta = eligibleReverseFkTargetMeta(firstHopStep.field);
-  if (childMeta === undefined) return undefined;
-  const firstHopQuery: SqlJoinReverseFkQuery = {
-    kind: firstHopStep.kind,
-    parentQueryIndex: undefined,
-    step: firstHopStep,
-    // Index 0 runs through `oneToManyBatchLoader`/`oneToOneBatchLoader` directly, not `sqlJoinLoader`.
-    batchKey: "",
-    hasChildren: false,
-  };
-  return buildSqlJoinPlan(
-    firstHopStep.ownerMeta.idDbType,
-    firstHopQuery,
-    childMeta,
-    firstHopStep.field.otherFieldName,
-    1,
-    `${childMeta.tableName}.${firstHopStep.field.otherColumnName}`,
-    nested,
-  );
-}
-
-/**
- * Builds a `SqlJoinPlan` for `nested` rooted at `firstHopQuery`, or returns `undefined` when `nested` has no
- * eligible SQL-join steps.
- */
-function buildSqlJoinPlan(
-  rootIdDbType: string,
-  firstHopQuery: SqlJoinM2oRootQuery | SqlJoinReverseFkQuery,
-  firstHopMeta: EntityMetadata,
-  parentBackRefKey: string | undefined,
-  initialDepth: number,
-  initialChainKey: string,
-  nested: CompiledHintPlan,
-): SqlJoinPlan | undefined {
-  const queries: SqlJoinQuery[] = [firstHopQuery];
-  firstHopQuery.hasChildren = collectSqlJoinQueries(
-    0,
-    firstHopMeta,
-    parentBackRefKey,
-    initialDepth,
-    initialChainKey,
-    nested,
-    queries,
-  );
-  if (queries.length === 1) return undefined;
-  return { rootIdDbType, queries };
-}
-
-/**
- * Returns `field`'s target metadata if a SQL-join can join directly on its table, or `undefined` otherwise.
- *
- * `appendParentJoins` joins only `targetMeta.tableName`, without CTI base tables or STI discriminator filters.
- * This guard skips CTI base-table FKs because the joined alias lacks that column. It also skips STI
- * subtypes because their shared table would match sibling subtypes.
- */
-function eligibleReverseFkTargetMeta(field: OneToManyField | OneToOneField): EntityMetadata | undefined {
-  const targetMeta = field.otherMetadata();
-  const otherField = targetMeta.allFields[field.otherFieldName];
-  if (otherField === undefined || otherField.aliasSuffix !== "" || targetMeta.stiDiscriminatorValue !== undefined) {
-    return undefined;
+  if (!nested) return undefined;
+  let root: Parent;
+  if (field.kind === "m2o") {
+    // Nested queries filter by ID alone. The ordinary loader can check the STI discriminator.
+    const meta = field.otherMetadata();
+    if (meta.stiDiscriminatorValue !== undefined) return undefined;
+    root = { meta, path: undefined, backRef: undefined, index: undefined };
+  } else {
+    const meta = reverseFkTarget(field);
+    if (!meta) return undefined;
+    const path = joinPath(undefined, meta.tableName, field.otherColumnName, ownerMeta.idDbType);
+    root = { meta, path, backRef: field.otherFieldName, index: undefined };
   }
-  return targetMeta;
+
+  const queries: SqlJoinQuery[] = [];
+  const needsRootEntities = collectQueries(root, nested, queries);
+  return queries.length ? { queries, needsRootEntities } : undefined;
 }
 
 /**
- * Walks `plan.steps` under `parentMeta`, appending `o2m`/`o2o`/`m2m` relation queries and leaf `entity`
- * `EXISTS` queries to `queries` in topological order (`parentQueryIndex < queryIndex`).
+ * Append nested relation queries and leaf `EXISTS` queries in parent-first order.
  *
- * Only `o2m` and `o2o` steps recurse deeper, because their inverse SQL joins are strictly N:1
- * (`child.fk = parent.id`), so every `INNER JOIN` matches at most one parent row without `DISTINCT`.
- * `m2o` and `m2m` steps stop here because recursing past them (e.g. `reviews -> critic -> comments`) would join
- * 1:N (`critics.id = book_reviews.critic_id`) and multiply rows whenever many parents share one target;
- * `populateCompiledLayer` loads anything nested under them on the next layer.
- *
- * Returns `true` if it appends a direct `o2m`, `o2o`, or `m2m` child under `parentQueryIndex`. The parent query
- * stores this flag in `hasChildren` so `deliverReverseFkQuery` knows to collect its children during delivery (and
- * `queueSqlJoinLoad` uses `queries[0].hasChildren` to skip delivery when a plan has only `entity` leaves).
- * `populateCompiledLayer` still loads any skipped step per hop when it walks `plan`.
+ * Return `true` if a direct `o2m`, `o2o`, or `m2m` child needs these parents for delivery. At the root this
+ * sets `needsRootEntities`. Deeper in the plan it sets `hasChildren` so `deliverSqlJoinLoad` collects the
+ * entities from this query for later delivery. An `entity` leaf only needs the SQL path.
  */
-function collectSqlJoinQueries(
-  parentQueryIndex: number,
-  parentMeta: EntityMetadata,
-  parentBackRefKey: string | undefined,
-  depth: number,
-  parentChainKey: string,
-  plan: CompiledHintPlan,
-  queries: SqlJoinQuery[],
-): boolean {
-  let addedChildForParent = false;
-
-  for (let i = 0; i < plan.steps.length; i++) {
-    const step = plan.steps[i];
-
-    // Skip back-ref `m2o`s (i.e. `books.author` or `reviews.book`) because the root input or an earlier hop
-    // already hydrates the parent. `m2oPopulator` still peeks the parent from memory and walks any nested hints.
-    if (step.kind === "m2o" && step.key === parentBackRefKey) continue;
-
+function collectQueries(parent: Parent, plan: CompiledHintPlan, queries: SqlJoinQuery[]): boolean {
+  let needsParents = false;
+  const { meta, path, index: parentIndex } = parent;
+  for (const step of plan.steps) {
     if (step.kind === "o2m" || step.kind === "o2o") {
-      // Skip CTI base-table FKs and STI targets (see `eligibleReverseFkTargetMeta`).
-      const targetMeta = eligibleReverseFkTargetMeta(step.field);
-      if (targetMeta === undefined) continue;
-
-      const queryIndex = queries.length;
-      const batchKey = `${step.kind}:${targetMeta.type}:${step.field.otherColumnName}|${parentChainKey}`;
-      // Reserve this slot before recursing so every descendant gets a higher index than its parent.
+      const target = reverseFkTarget(step.field);
+      if (!target) continue;
+      const childPath = joinPath(path, target.tableName, step.field.otherColumnName, meta.idDbType);
       const query: SqlJoinReverseFkQuery = {
         kind: step.kind,
-        parentQueryIndex,
         step,
-        batchKey,
+        path: childPath,
+        batchKey: `${step.kind}:${target.type}|${childPath.key}`,
+        parentIndex,
         hasChildren: false,
       };
-      queries.push(query);
-      addedChildForParent = true;
-
-      if (step.nested !== undefined && depth < MAX_SQL_JOIN_HOPS) {
-        const segment = `${targetMeta.tableName}.${step.field.otherColumnName}`;
-        const childChainKey = parentChainKey === "" ? segment : `${parentChainKey}>${segment}`;
-        query.hasChildren = collectSqlJoinQueries(
-          queryIndex,
-          targetMeta,
-          step.field.otherFieldName,
-          depth + 1,
-          childChainKey,
-          step.nested,
-          queries,
-        );
+      // Reserve the parent's slot before walking its children so delivery can make one forward pass.
+      const index = queries.push(query) - 1;
+      needsParents = true;
+      // Reverse FKs join on child.fk = parent.id, so each child matches at most one parent without DISTINCT.
+      // Joining back through a shared m2o or m2m target could repeat a child for each owner.
+      // `populateCompiledLayer` loads hints below those targets on the next layer.
+      // At depth three, the next query joins through three intermediate tables.
+      if (step.nested && childPath.depth <= MAX_SQL_JOIN_HOPS) {
+        const child = { meta: target, path: childPath, backRef: step.field.otherFieldName, index };
+        query.hasChildren = collectQueries(child, step.nested, queries);
       }
-      continue;
-    }
-
-    if (step.kind === "m2o") {
-      // Skip CTI base-table FKs and STI targets (see `eligibleReverseFkTargetMeta`).
-      const parentField = parentMeta.allFields[step.key];
-      if (
-        parentField === undefined ||
-        parentField.aliasSuffix !== "" ||
-        step.otherMeta.stiDiscriminatorValue !== undefined
-      ) {
-        continue;
-      }
-      const entityChainKey = parentChainKey === "" ? `${parentMeta.tableName}.id` : parentChainKey;
-      const batchKey = `exists:${step.otherMeta.type}:${step.columnName}|${entityChainKey}`;
-      queries.push({
-        kind: "entity",
-        parentQueryIndex,
-        targetMeta: step.otherMeta,
-        fkColumn: step.columnName,
-        batchKey,
-      });
-      continue;
-    }
-
-    if (step.kind === "m2m") {
-      const { m2mMeta, otherMeta } = step;
-      const m2mQueryIndex = queries.length;
-      const batchKey = `m2m:${m2mMeta.joinTableName}:${m2mMeta.columnName}:${m2mMeta.otherColumnName}|${parentChainKey}`;
-      queries.push({ kind: "m2m", parentQueryIndex, step, batchKey });
-      addedChildForParent = true;
-      // Pre-hydrate target entities in parallel so `JoinRows.loadRows` finds them in `IdentityMap` without a
-      // second round trip. STI targets fall back to `JoinRows.loadRows` because `buildExistsTargetQuery` omits
-      // the discriminator filter.
-      if (otherMeta.stiDiscriminatorValue === undefined) {
-        const segment = `${m2mMeta.joinTableName}.${m2mMeta.columnName}`;
-        const entityChainKey = parentChainKey === "" ? segment : `${parentChainKey}>${segment}`;
-        queries.push({
-          kind: "entity",
-          parentQueryIndex: m2mQueryIndex,
-          targetMeta: otherMeta,
-          fkColumn: m2mMeta.otherColumnName,
-          batchKey: `exists:${otherMeta.type}:${m2mMeta.otherColumnName}|${entityChainKey}`,
-        });
-      }
+    } else if (step.kind === "m2o") {
+      // The previous hop already loaded the back-reference's target. `m2oPopulator` still reads the target
+      // from memory and walks any nested hints.
+      // EXISTS reads the current table directly, so it cannot follow an inherited FK on a CTI base table.
+      if (step.key === parent.backRef || meta.allFields[step.key]?.aliasSuffix !== "") continue;
+      // For an m2o root we have the target IDs, but EXISTS still needs the target table to read the next FK.
+      const source = path ?? joinPath(undefined, meta.tableName, "id", meta.idDbType);
+      addEntityQuery(queries, source, step.otherMeta, step.columnName);
+    } else if (step.kind === "m2m") {
+      const { joinTableName, columnName, otherColumnName } = step.m2mMeta;
+      const join = joinPath(path, joinTableName, columnName, meta.idDbType);
+      const batchKey = `m2m:${otherColumnName}|${join.key}`;
+      queries.push({ kind: "m2m", step, path: join, batchKey, parentIndex });
+      needsParents = true;
+      addEntityQuery(queries, join, step.otherMeta, otherColumnName);
     }
   }
+  return needsParents;
+}
 
-  return addedChildForParent;
+/**
+ * Return the target metadata when `buildJoinTables` can join directly on the target table, or `undefined` otherwise.
+ * A CTI base table can hold the FK, leaving the joined table without that column. An STI subtype shares its
+ * table with sibling subtypes, so joining without a discriminator could return rows from those siblings.
+ */
+function reverseFkTarget(field: OneToManyField | OneToOneField): EntityMetadata | undefined {
+  const meta = field.otherMetadata();
+  const other = meta.allFields[field.otherFieldName];
+  return other?.aliasSuffix === "" && meta.stiDiscriminatorValue === undefined ? meta : undefined;
+}
+
+/** Preload shared targets once. Ordinary loaders handle STI subtypes because EXISTS omits the discriminator. */
+function addEntityQuery(
+  queries: SqlJoinQuery[],
+  path: SqlJoinPath,
+  targetMeta: EntityMetadata,
+  fkColumn: string,
+): void {
+  if (targetMeta.stiDiscriminatorValue !== undefined) return;
+  const batchKey = `exists:${targetMeta.type}:${fkColumn}|${path.key}`;
+  queries.push({ kind: "entity", path, targetMeta, fkColumn, batchKey });
+}
+
+/** Build the path key in root-to-child order, i.e. `parent.root_id>child.parent_id`. */
+function joinPath(parent: SqlJoinPath | undefined, tableName: string, column: string, idDbType: string): SqlJoinPath {
+  const segment = `${tableName}.${column}`;
+  return {
+    tableName,
+    column,
+    parent,
+    rootIdDbType: parent?.rootIdDbType ?? idDbType,
+    key: parent ? `${parent.key}>${segment}` : segment,
+    depth: (parent?.depth ?? 0) + 1,
+  };
 }

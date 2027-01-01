@@ -1,38 +1,25 @@
-import type { BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import type { EntityManager, EntityManagerInternalApi } from "src/EntityManager.ts";
 import type { DbId } from "src/keys.ts";
 import { sqlJoinEntityBatchLoader } from "src/loading/sqlJoin/entitySqlJoin.ts";
 import { sqlJoinM2mBatchLoader } from "src/loading/sqlJoin/m2mSqlJoin.ts";
 import { sqlJoinReverseFkBatchLoader } from "src/loading/sqlJoin/reverseFkSqlJoin.ts";
-import type {
-  SqlJoinM2oRootQuery,
-  SqlJoinPlan,
-  SqlJoinQuery,
-  SqlJoinReverseFkQuery,
-} from "src/loading/sqlJoin/SqlJoinPlan.ts";
-import { fail } from "src/utils.ts";
+import type { SqlJoinPlan, SqlJoinQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
 
 /**
- * Delivers one SQL-join batch's results onto `parents`.
- *
- * Returns delivered child entities when `collectChildren` is true, a `Promise<void>` for `m2m` queries that
- * invoke `JoinRows.loadRows`, or `undefined` otherwise.
+ * Deliver a shared SQL batch's results to one caller's `parents`. Each caller can request different descendants.
+ * Reverse FK queries append to `children` when a later relation needs those entities as parents.
+ * Otherwise the caller passes `undefined`. Only `m2m` delivery can return a promise.
  */
-export type DeliverFn = (
-  parents: readonly Entity[],
-  collectChildren: boolean,
-) => readonly Entity[] | Promise<void> | void;
+type DeliverFn = (parents: readonly Entity[], children: Entity[] | undefined) => void | Promise<void>;
 
 /**
- * Queues `plan`'s nested queries (`queries[1..N]`) in parallel alongside the caller's `firstHopPromise` using
- * `rootDbIds`, and pushes the resulting promise(s) onto `promises`.
+ * Queue `plan.queries` alongside the caller's `firstHopPromise` using `rootDbIds`. Add the work to `promises`
+ * so `populateCompiledLayer` waits for both SQL and delivery before visiting nested hints.
  *
- * When `plan.queries[0].hasChildren` is true (there are nested `o2m`/`o2o`/`m2m` queries to deliver), waits for
- * `firstHopPromise` and all nested queries to resolve, then calls `collectFirstHopChildren()` to read the loaded
- * first-hop entities and delivers nested relations into `#loadedRelations`, existing wrappers, and `JoinRows`
- * before `promises` settles. When `plan.queries[0].hasChildren` is false (only `entity` leaves), pushes each
- * promise straight onto `promises` because entities hydrate directly into `IdentityMap` with no delivery step.
+ * If `needsRootEntities` is true, wait for the first hop and all nested queries before calling
+ * `collectFirstHopChildren()`. This gives relation queries their parents and lets `m2m` delivery reuse targets
+ * from the parallel `EXISTS` queries. Entity-only plans hydrate the identity map directly and skip delivery.
  */
 export function queueSqlJoinLoad(
   em: EntityManager,
@@ -43,90 +30,71 @@ export function queueSqlJoinLoad(
   collectFirstHopChildren: () => readonly Entity[],
   promises: Promise<unknown>[],
 ): void {
-  const { queries } = plan;
-  const firstHop = queries[0] as SqlJoinM2oRootQuery | SqlJoinReverseFkQuery;
-
-  if (!firstHop.hasChildren) {
-    promises.push(firstHopPromise);
-    for (let i = 1; i < queries.length; i++) {
-      promises.push(getSqlJoinBatchLoader(em, plan, queries[i]).loadAll(rootDbIds));
-    }
-    return;
+  const { queries, needsRootEntities } = plan;
+  // Entity queries hydrate the identity map directly. Only plans with relations need a separate delivery list.
+  const pending: Promise<DeliverFn | void>[] | undefined = needsRootEntities ? [] : undefined;
+  const destination = pending ?? promises;
+  for (const query of queries) {
+    destination.push(loadQuery(em, query, rootDbIds));
   }
-
-  const stepPromises: Promise<DeliverFn | void>[] = [firstHopPromise];
-  for (let i = 1; i < queries.length; i++) {
-    stepPromises.push(getSqlJoinBatchLoader(em, plan, queries[i]).loadAll(rootDbIds));
+  // Keep the nested results aligned with their query indices.
+  destination.push(firstHopPromise);
+  if (pending) {
+    promises.push(
+      Promise.all(pending).then((deliveries) => {
+        // If a caller changed an entity or queued a percolation edit while SQL ran, joins may miss new children.
+        // Skip delivery so `populateCompiledLayer` loads their relations per hop instead of marking them empty.
+        if (api.hasPendingWrites || !api.pendingPercolate.isEmpty) return;
+        return deliverSqlJoinLoad(queries, deliveries, collectFirstHopChildren());
+      }),
+    );
   }
+}
 
-  promises.push(
-    Promise.all(stepPromises).then((deliverFns) =>
-      deliverSqlJoinLoad(api, queries, deliverFns, collectFirstHopChildren()),
-    ),
-  );
+/** Batch by SQL path so concurrent hints can share a query even when they request different descendants. */
+function loadQuery(em: EntityManager, query: SqlJoinQuery, ids: DbId[]): Promise<DeliverFn | void> {
+  switch (query.kind) {
+    case "entity":
+      return sqlJoinEntityBatchLoader(em, query).loadAll(ids);
+    case "m2m":
+      return sqlJoinM2mBatchLoader(em, query).loadAll(ids);
+    case "o2m":
+    case "o2o":
+      return sqlJoinReverseFkBatchLoader(em, query).loadAll(ids);
+  }
 }
 
 /**
- * Delivers a resolved SQL-join load into `#loadedRelations`, existing wrappers, and `JoinRows` so
- * `populateCompiledLayer` finds every pre-loaded relation in memory without re-querying.
+ * Deliver relations in parent order to `#loadedRelations`, existing wrappers, and `JoinRows` so the next
+ * `populateCompiledLayer` pass can read them from memory.
  *
- * Returns a `Promise` only when an `m2m` delivery awaits `JoinRows.loadRows` (rare: STI `m2m` targets or
- * `READ COMMITTED` snapshot skew; in the common case all targets are already in `IdentityMap` and `loadRows`
- * issues zero SQL); returns `undefined` synchronously otherwise.
+ * Return a promise only when `m2m` delivery calls `JoinRows.loadRows`. It usually finds all targets in the
+ * identity map, but can issue SQL for STI subtypes or when parallel queries see different `READ COMMITTED` snapshots.
  */
 function deliverSqlJoinLoad(
-  api: EntityManagerInternalApi,
   queries: readonly SqlJoinQuery[],
-  deliverFns: readonly (DeliverFn | void)[],
-  firstHopEntities: readonly Entity[],
+  deliveries: readonly (DeliverFn | void)[],
+  roots: readonly Entity[],
 ): Promise<void> | void {
-  // If the caller mutated an entity or queued a percolation edit while the SQL-join queries ran, those queries
-  // missed any newly attached children. Skip delivery so `populateCompiledLayer` loads per hop instead of
-  // marking those children's nested relations empty.
-  if (firstHopEntities.length === 0 || api.hasPendingWrites || !api.pendingPercolate.isEmpty) return;
-
-  let deliveredEntities: (readonly Entity[] | undefined)[] | undefined;
-  let asyncDeliveries: Promise<void>[] | undefined;
-
-  // Index `0` was already delivered by its single-hop batchloader; invoke nested delivery callbacks from index `1`.
-  for (let i = 1; i < queries.length; i++) {
-    const deliver = deliverFns[i];
-    if (deliver === undefined) continue;
+  if (roots.length === 0) return;
+  let children: Entity[][] | undefined;
+  let pending: Promise<void>[] | undefined;
+  for (let i = 0; i < queries.length; i++) {
     const query = queries[i];
-    const parentIndex = query.parentQueryIndex!;
-    const parents = parentIndex === 0 ? firstHopEntities : deliveredEntities?.[parentIndex];
-    if (parents === undefined || parents.length === 0) continue;
+    if (query.kind === "entity") continue;
+    const parents = query.parentIndex === undefined ? roots : children?.[query.parentIndex];
+    if (!parents?.length) continue;
 
-    const collectChildren = (query.kind === "o2m" || query.kind === "o2o") && query.hasChildren;
-    const result = deliver(parents, collectChildren);
-    if (result === undefined) continue;
-    if (result instanceof Promise) {
-      (asyncDeliveries ??= []).push(result);
-    } else {
-      (deliveredEntities ??= new Array(queries.length))[i] = result;
+    // Two hints can share a loader but only one may need to walk the delivered children.
+    let collected: Entity[] | undefined;
+    if (query.kind !== "m2m" && query.hasChildren) {
+      collected = [];
+      (children ??= [])[i] = collected;
     }
+    const deliver = deliveries[i];
+    if (!deliver) throw new Error(`Missing delivery for ${query.batchKey}`);
+    const result = deliver(parents, collected);
+    if (result) (pending ??= []).push(result);
   }
-
-  if (asyncDeliveries !== undefined) {
-    return asyncDeliveries.length === 1 ? asyncDeliveries[0] : Promise.all(asyncDeliveries).then(() => undefined);
-  }
-}
-
-/** Returns the SQL-join `BatchLoader` for a nested `o2m`, `o2o`, `m2m`, or `entity` query. */
-function getSqlJoinBatchLoader(
-  em: EntityManager,
-  plan: SqlJoinPlan,
-  query: SqlJoinQuery,
-): BatchLoader<DbId, DeliverFn> | BatchLoader<DbId, void> {
-  switch (query.kind) {
-    case "entity":
-      return sqlJoinEntityBatchLoader(em, plan, query);
-    case "m2m":
-      return sqlJoinM2mBatchLoader(em, plan, query);
-    case "o2m":
-    case "o2o":
-      return sqlJoinReverseFkBatchLoader(em, plan, query);
-    case "m2o":
-      return fail("Root m2o queries run via loadBatchLoader, not getSqlJoinBatchLoader");
-  }
+  if (pending) return pending.length === 1 ? pending[0] : Promise.all(pending).then(() => undefined);
 }

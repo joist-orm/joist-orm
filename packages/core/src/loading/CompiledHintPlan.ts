@@ -9,7 +9,7 @@ import {
 } from "src/EntityMetadata.ts";
 import type { ManyToManyLike } from "src/flush/JoinRows.ts";
 import type { LoadHint } from "src/loading/loadHints.ts";
-import { type SqlJoinPlan, compileM2oSqlJoinPlan, compileSqlJoinPlan } from "src/loading/sqlJoin/SqlJoinPlan.ts";
+import { type SqlJoinPlan, compileSqlJoinPlan } from "src/loading/sqlJoin/SqlJoinPlan.ts";
 import { hintKey } from "src/normalizeHints.ts";
 import { isPolyHint } from "src/reactivity/reactiveHints.ts";
 import { hasAnyKey } from "src/utils.ts";
@@ -60,9 +60,9 @@ export type CompiledM2oStep = {
   readonly nested: CompiledHintPlan | undefined;
   /**
    * SQL-join plan that loads nested SQL relations in parallel with this step, or `undefined` when ineligible
-   * (see `compileM2oSqlJoinPlan`).
+   * (see `compileSqlJoinPlan`).
    */
-  sqlJoinPlan: SqlJoinPlan | undefined;
+  readonly sqlJoinPlan: SqlJoinPlan | undefined;
 };
 
 /**
@@ -81,7 +81,7 @@ export type CompiledO2mStep = {
    * SQL-join plan that loads nested SQL relations in parallel with this step, or `undefined` when ineligible
    * (see `compileSqlJoinPlan`).
    */
-  sqlJoinPlan: SqlJoinPlan | undefined;
+  readonly sqlJoinPlan: SqlJoinPlan | undefined;
 };
 
 /**
@@ -98,7 +98,7 @@ export type CompiledO2oStep = {
    * SQL-join plan that loads nested SQL relations in parallel with this step, or `undefined` when ineligible
    * (see `compileSqlJoinPlan`).
    */
-  sqlJoinPlan: SqlJoinPlan | undefined;
+  readonly sqlJoinPlan: SqlJoinPlan | undefined;
 };
 
 /**
@@ -266,44 +266,38 @@ function compileStep(
   // instead of SQL batch loaders, so they fall through to `"other"`.
   if (field !== undefined && meta !== undefined && otherMeta !== undefined) {
     if (field.kind === "m2o" && !field.derived) {
-      const step: CompiledM2oStep = {
+      return {
         kind: "m2o",
         key,
         columnName: field.serde.columns[0].columnName,
         otherMeta,
         canPeek: !field.assertUnchanged,
         nested,
-        sqlJoinPlan: undefined,
+        sqlJoinPlan: compileSqlJoinPlan(meta, field, nested),
       };
-      if (nested !== undefined) step.sqlJoinPlan = compileM2oSqlJoinPlan(step, nested);
-      return step;
     }
     if (field.kind === "o2m") {
       const ownerMeta = getMetadataForField(meta, key);
-      const step: CompiledO2mStep = {
+      return {
         kind: "o2m",
         key,
         ownerMeta,
         field,
         excludeSoftDeleted: fieldExcludesSoftDeleted(field, otherMeta),
         nested,
-        sqlJoinPlan: undefined,
+        sqlJoinPlan: compileSqlJoinPlan(ownerMeta, field, nested),
       };
-      if (nested !== undefined) step.sqlJoinPlan = compileSqlJoinPlan(step, nested);
-      return step;
     }
     if (field.kind === "o2o") {
       const ownerMeta = getMetadataForField(meta, key);
-      const step: CompiledO2oStep = {
+      return {
         kind: "o2o",
         key,
         ownerMeta,
         field,
         nested,
-        sqlJoinPlan: undefined,
+        sqlJoinPlan: compileSqlJoinPlan(ownerMeta, field, nested),
       };
-      if (nested !== undefined) step.sqlJoinPlan = compileSqlJoinPlan(step, nested);
-      return step;
     }
     if (field.kind === "m2m" && !field.derived) {
       const ownerMeta = getMetadataForField(meta, key);

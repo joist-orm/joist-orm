@@ -9,7 +9,7 @@ import type { DeliverFn } from "src/loading/sqlJoin/sqlJoinLoader.ts";
 import type { SqlJoinM2mQuery, SqlJoinPlan } from "src/loading/sqlJoin/SqlJoinPlan.ts";
 import { appendParentJoins, sqlJoinBatchOperation } from "src/loading/sqlJoin/sqlJoinQueryBuilder.ts";
 import type { ParsedFindQuery, ParsedTable } from "src/queries/find/QueryParser.ts";
-import { EMPTY_FROZEN, abbreviation } from "src/utils.ts";
+import { EMPTY_FROZEN, abbreviation, groupBy } from "src/utils.ts";
 
 /** Batches a SQL-join query on the join table for a nested `m2m` and returns a `DeliverFn` closing over the rows. */
 export function sqlJoinM2mBatchLoader(
@@ -37,8 +37,9 @@ export function sqlJoinM2mBatchLoader(
 
     const api = getEmInternalApi(em);
     const dbRows = await api.executeFind(relQuery.step.otherMeta, manyToManyLoadOperation, query, { limit: undefined });
-    const rows = dbRows.length === 0 ? undefined : dbRows;
-    return (parents) => deliverM2mQuery(api, relQuery, rows, parents);
+    // Concurrent hints share these rows, but each caller delivers only its own unloaded parents.
+    const byParent = dbRows.length === 0 ? undefined : groupBy(dbRows, (row) => row[m2mMeta.columnName] as DbId);
+    return (parents) => deliverM2mQuery(api, relQuery, byParent, parents);
   });
 }
 
@@ -54,21 +55,28 @@ export function sqlJoinM2mBatchLoader(
 function deliverM2mQuery(
   api: EntityManagerInternalApi,
   query: SqlJoinM2mQuery,
-  dbRows: any[] | undefined,
+  byParent: Map<DbId, Record<string, unknown>[]> | undefined,
   parents: readonly Entity[],
 ): Promise<void> | void {
   const { key, m2mMeta } = query.step;
   const unloaded = filterUnloaded(api, parents, key);
   if (unloaded.length === 0) return;
 
-  // When some parents were already loaded, drop their rows so we never import externally added join rows into `JoinRows`.
-  if (unloaded !== parents && dbRows !== undefined) {
-    const unloadedIds = new Set(unloaded.map((p) => getDbId(p)!));
-    dbRows = dbRows.filter((row) => unloadedIds.has(row[m2mMeta.columnName] as DbId));
+  // Collect rows only for the unloaded parents in this call. Another caller may have already loaded a collection
+  // before a new link appeared in the database. Importing the whole batch would add that link to JoinRows
+  // while the cached collection still excludes it.
+  let dbRows: Record<string, unknown>[] | undefined;
+  if (byParent !== undefined) {
+    for (let i = 0; i < unloaded.length; i++) {
+      const rows = byParent.get(getDbId(unloaded[i])!);
+      if (rows === undefined) continue;
+      dbRows ??= [];
+      for (let j = 0; j < rows.length; j++) dbRows.push(rows[j]);
+    }
   }
 
   const joinRows = api.joinRows(m2mMeta);
-  if (joinRows.isEmpty && (dbRows === undefined || dbRows.length === 0)) {
+  if (joinRows.isEmpty && dbRows === undefined) {
     deliverM2mParents(api, query, unloaded, undefined);
     return;
   }

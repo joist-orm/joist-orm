@@ -12,6 +12,11 @@ const details: Record<BookStatus, BookStatusDetails> = {
   [BookStatus.Published]: { id: "00000000-0000-0000-0000-000000000002", code: BookStatus.Published, name: "Published" },
 };
 
+const detailsById: Record<string, BookStatusDetails> = {
+  "00000000-0000-0000-0000-000000000001": details[BookStatus.Draft],
+  "00000000-0000-0000-0000-000000000002": details[BookStatus.Published],
+};
+
 export const BookStatusDetails = { Draft: details[BookStatus.Draft], Published: details[BookStatus.Published] };
 
 export const BookStatuses: EnumMetadata<BookStatus, BookStatusDetails, string> = {
@@ -26,7 +31,7 @@ export const BookStatuses: EnumMetadata<BookStatus, BookStatusDetails, string> =
   },
 
   findById(id: string): BookStatusDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<BookStatus> {

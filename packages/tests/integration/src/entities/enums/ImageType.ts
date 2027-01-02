@@ -42,6 +42,12 @@ const details: Record<ImageType, ImageTypeDetails> = {
   },
 };
 
+const detailsById: Record<number, ImageTypeDetails> = {
+  1: details[ImageType.BookImage],
+  2: details[ImageType.AuthorImage],
+  3: details[ImageType.PublisherImage],
+};
+
 export const ImageTypeDetails = {
   BookImage: details[ImageType.BookImage],
   AuthorImage: details[ImageType.AuthorImage],
@@ -60,7 +66,7 @@ export const ImageTypes: EnumMetadata<ImageType, ImageTypeDetails, number> = {
   },
 
   findById(id: number): ImageTypeDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<ImageType> {

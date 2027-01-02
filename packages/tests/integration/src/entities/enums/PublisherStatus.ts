@@ -12,6 +12,11 @@ const details: Record<PublisherStatus, PublisherStatusDetails> = {
   [PublisherStatus.Active]: { id: 2, code: PublisherStatus.Active, name: "Active" },
 };
 
+const detailsById: Record<number, PublisherStatusDetails> = {
+  1: details[PublisherStatus.Draft],
+  2: details[PublisherStatus.Active],
+};
+
 export const PublisherStatusDetails = {
   Draft: details[PublisherStatus.Draft],
   Active: details[PublisherStatus.Active],
@@ -29,7 +34,7 @@ export const PublisherStatuses: EnumMetadata<PublisherStatus, PublisherStatusDet
   },
 
   findById(id: number): PublisherStatusDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<PublisherStatus> {

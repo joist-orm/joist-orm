@@ -1,7 +1,12 @@
 import { getInstanceData } from "src/BaseEntity.ts";
 import type { Changes } from "src/changes.ts";
 import { type Entity, isEntity } from "src/Entity.ts";
-import { type MaybeAbstractEntityConstructor, getEmInternalApi, isId } from "src/EntityManager.ts";
+import {
+  type EntityManagerInternalApi,
+  type MaybeAbstractEntityConstructor,
+  getEmInternalApi,
+  isId,
+} from "src/EntityManager.ts";
 import {
   type EntityMetadata,
   type Field,
@@ -25,7 +30,7 @@ import {
   type Loaded,
   isUnloadedM2o,
   m2oNotPeekable,
-  peekUncreatedM2o,
+  peekUncreatedM2oField,
 } from "src/loading/loadHints.ts";
 import {
   type NormalizeHint,
@@ -529,141 +534,179 @@ function maybeAddTypeFilterSuffix(
  * before the final flush changes it to `a3`. `setField` remembers both original and transient reference values
  * separately from `originalData`, and we walk them in addition to the current value.
  */
-export async function followReverseHint(
-  reactionName: string,
+export function followReverseHint(
   entities: Iterable<Entity>,
   reverseHint: string[],
-): Promise<Entity[]> {
+  startIndex = 0,
+): Set<Entity> | Promise<Set<Entity>> {
   // Reuse a caller-supplied Set directly because each hop builds a new `next` Set and never mutates `current`.
   let current = entities instanceof Set ? entities : new Set(entities);
-  // Walk backwards through the reverse hint one hop at a time.
-  for (let p = 0; p < reverseHint.length; p++) {
-    const [fieldName, viaType] = reverseHint[p].split("@");
-    const next = new HopResults(viaType);
+  // Intentionally a plain function instead of an `async function`: even without hitting `await`, an `async function`
+  // still allocates a Promise and forces callers through `Promise.all` and a microtask tick. Returning `Set` directly
+  // when every hop resolves in memory lets callers skip those allocations.
+  for (let p = startIndex; p < reverseHint.length; p++) {
+    if (current.size === 0) return current;
+    const next = stepReverseHint(current, reverseHint[p]);
+    if (next instanceof Promise) {
+      return next.then((resolved) => followReverseHint(resolved, reverseHint, p + 1));
+    }
+    current = next;
+  }
+  return current;
+}
 
-    try {
-      // Each hop can cross a reference or a collection.
-      for (const c of current) {
-        const field = getMetadata(c).allFields[fieldName];
-        let handledCurrent = false;
-        let relation: any;
+/**
+ * Walks one hop of a reverse hint across `current`, returning a `Set` synchronously when every entity
+ * resolves in memory.
+ */
+function stepReverseHint(current: Set<Entity>, hop: string): Set<Entity> | Promise<Set<Entity>> {
+  // Use `indexOf` instead of `hop.split("@")` to avoid allocating an array when a hop omits a `@Type` suffix.
+  const at = hop.indexOf("@");
+  const fieldName = at === -1 ? hop : hop.slice(0, at);
+  const viaType = at === -1 ? undefined : hop.slice(at + 1);
+  const next = new HopResults(viaType);
 
-        if (field !== undefined) {
-          switch (field.kind) {
-            case "m2o": {
-              if (!field.derived) {
-                // Peek non-derived m2os from the FK and identity map so we avoid allocating a reference object and a promise.
-                const peeked = peekUncreatedM2o(c, fieldName);
-                if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
-                  // Match `ManyToOneReference.load()`, which skips hard-deleted targets and keeps soft-deleted ones.
-                  if (peeked !== undefined && !isDeleted(peeked)) next.add(peeked);
-                  handledCurrent = true;
-                }
-              }
-              break;
-            }
-            case "o2m":
-            case "m2m": {
-              if (field.kind === "o2m" || !field.derived) {
-                // Read `loadedMembers` or `#loadedRelations` directly so we neither allocate wrappers nor build `.get` views.
-                const members = getEmInternalApi(c.em).loadedRelations.getMembers(c, field);
-                if (members !== undefined) {
-                  next.addMembers(members, fieldExcludesSoftDeleted(field));
-                  handledCurrent = true;
-                }
-              }
-              break;
-            }
-            case "o2o": {
-              const target = getEmInternalApi(c.em).loadedRelations.getOne(c, field, false);
-              if (target !== unloaded) {
-                if (target !== undefined) next.add(target);
-                handledCurrent = true;
-              }
-              break;
-            }
-            case "poly":
-            case "lo2m":
-            case "primaryKey":
-            case "primitive":
-            case "enum":
-            case "m2mEnum":
-              // Handled by the fallback below (poly sync/async load, lo2m, etc.).
-              break;
-            default:
-              assertNever(field);
-          }
-        }
+  // Cache field metadata across consecutive entities of the same type; most hops visit one concrete type.
+  let api: EntityManagerInternalApi | undefined;
+  let lastMeta: EntityMetadata | undefined;
+  let lastField: Field | undefined;
+  let lastM2oColumnName: string | undefined;
+  let lastM2oOtherMeta: EntityMetadata | undefined;
 
-        if (!handledCurrent) {
-          relation = (c as any)[fieldName];
-          // If `!relation`, I'd really like to `fail`, but atm we're knowingly creating invalid reversals for when
-          // a ReactiveField depends on a ReactiveReference; b/c RRs lack an "other side", we cannot walk them in
-          // reverse, and so for awhile we "supported" the RF -> RR pattern by relying on a totally-read-only reactive
-          // hint -> dropped during reversal.
-          //
-          // However, we still emit read-only targets so `CacheManager` can clear these RFs when mutations
-          // happen before the first flush. `CacheManager` invalidates by changed field without walking
-          // reverse paths, so a missing RR reversal does not break it.
-          if (!relation) continue;
-          // fail(`Attempting to react for ${reactionName} for ${c.toString()}, but there is no "reverse walkable" field ${c.constructor.name}.${fieldName}`,);
-
-          // Read loaded `poly` and non-derived `m2o` (when unpeekable) synchronously to avoid queueing a promise.
-          // Derived (`ReactiveReference`, `ReactiveManyToMany`) and custom/recursive relations can report `isLoaded`
-          // while stale and must still go through `.load()`. `o2m`, `o2o`, and non-derived `m2m` already handled
-          // their loaded cases via `loadedRelations` above.
-          if ((field?.kind === "poly" || (field?.kind === "m2o" && !field.derived)) && relation.isLoaded) {
-            next.add(relation.get);
-          } else {
-            next.addPromise(relation.load());
-          }
-        }
-
-        // If we're going from Book.author back to Author to re-validate the Author.books collection,
-        // see if Book.author has changed, so we can re-validate both the old author's books and the
-        // new author's books.
-        // See jsdoc comment about why this is only necessary for references...
-        if (field && (field.kind === "m2o" || field.kind === "poly")) {
-          for (const value of getInstanceData(c).getReferenceHistory(fieldName)) {
-            const resolved = resolveReferenceHistoryValue(c, field, value);
-            if (resolved === undefined) continue;
-            if (isEntity(resolved)) next.add(resolved);
-            else next.addPromise(resolved);
-          }
-        } else if (field?.kind === "m2m") {
-          const m2m = (relation ?? stateOf(c).__relations?.[fieldName]) as ManyToManyCollection<any, any> | undefined;
-          if (m2m !== undefined) {
-            const joinRows = getEmInternalApi(m2m.entity.em).joinRows(m2m);
-            // Include targets from removed join rows so the other side still reacts when a caller unlinks them.
-            // When a caller unlinks a non-derived m2m, Joist creates relation wrappers on both sides.
-            // So an uninstantiated m2m has no removed join rows, and we can skip this when `m2m` is `undefined`.
-            next.add(joinRows.removedFor(m2m, c) as Entity[]);
-          }
-        } else if (relation instanceof RecursiveParentsCollectionImpl) {
-          // Walk up the old parents.
-          const { m2oFieldName } = relation;
-          const m2oField = getMetadata(c).allFields[m2oFieldName] as ManyToOneField;
-          for (const value of getInstanceData(c).getReferenceHistory(m2oFieldName)) {
-            const oldParent = resolveReferenceHistoryValue(c, m2oField, value);
-            if (oldParent === undefined) continue;
-            const promise = isEntity(oldParent)
-              ? loadOldParentWithAncestors(oldParent, fieldName)
-              : oldParent.then((resolved) => (resolved ? loadOldParentWithAncestors(resolved, fieldName) : undefined));
-            next.addPromise(promise);
-          }
+  try {
+    // Each hop can cross a reference or a collection.
+    for (const c of current) {
+      const data = getInstanceData(c);
+      const meta = data.metadata;
+      if (meta !== lastMeta) {
+        lastMeta = meta;
+        lastField = meta.allFields[fieldName];
+        if (lastField?.kind === "m2o" && !lastField.derived && !lastField.assertUnchanged) {
+          lastM2oColumnName = lastField.serde.columns[0].columnName;
+          lastM2oOtherMeta = lastField.otherMetadata();
+        } else {
+          lastM2oColumnName = undefined;
+          lastM2oOtherMeta = undefined;
         }
       }
-    } catch (err) {
-      // I.e. `book1.author` is still loading when a plugin denies `book2.author`. We never reach `finish()`,
-      // so a later failure to load `book1.author` would be an unhandled rejection.
-      next.ignorePending();
-      throw err;
-    }
+      const field = lastField;
+      api ??= getEmInternalApi(data.em);
+      let handledCurrent = false;
+      let relation: any;
 
-    const finished = next.finish();
-    current = finished instanceof Promise ? await finished : finished;
+      if (field !== undefined) {
+        switch (field.kind) {
+          case "m2o": {
+            // Peek non-derived m2os from the FK and identity map so we avoid allocating a reference object and a promise.
+            const peeked = peekUncreatedM2oField(c, data, fieldName, field, lastM2oColumnName, lastM2oOtherMeta, api);
+            if (peeked !== m2oNotPeekable && !isUnloadedM2o(peeked)) {
+              // Match `ManyToOneReference.load()`, which skips hard-deleted targets and keeps soft-deleted ones.
+              if (peeked !== undefined && !isDeleted(peeked)) next.add(peeked);
+              handledCurrent = true;
+            }
+            break;
+          }
+          case "o2m":
+          case "m2m": {
+            if (field.kind === "o2m" || !field.derived) {
+              // Read `loadedMembers` or `#loadedRelations` directly so we neither allocate wrappers nor build `.get` views.
+              const members = api.loadedRelations.getMembers(c, field);
+              if (members !== undefined) {
+                next.addMembers(members, fieldExcludesSoftDeleted(field));
+                handledCurrent = true;
+              }
+            }
+            break;
+          }
+          case "o2o": {
+            const target = api.loadedRelations.getOne(c, field, false);
+            if (target !== unloaded) {
+              if (target !== undefined) next.add(target);
+              handledCurrent = true;
+            }
+            break;
+          }
+          case "poly":
+          case "lo2m":
+          case "primaryKey":
+          case "primitive":
+          case "enum":
+          case "m2mEnum":
+            // Handled by the fallback below (poly sync/async load, lo2m, etc.).
+            break;
+          default:
+            assertNever(field);
+        }
+      }
+
+      if (!handledCurrent) {
+        relation = (c as any)[fieldName];
+        // If `!relation`, I'd really like to `fail`, but atm we're knowingly creating invalid reversals for when
+        // a ReactiveField depends on a ReactiveReference; b/c RRs lack an "other side", we cannot walk them in
+        // reverse, and so for awhile we "supported" the RF -> RR pattern by relying on a totally-read-only reactive
+        // hint -> dropped during reversal.
+        //
+        // However, we still emit read-only targets so `CacheManager` can clear these RFs when mutations
+        // happen before the first flush. `CacheManager` invalidates by changed field without walking
+        // reverse paths, so a missing RR reversal does not break it.
+        if (!relation) continue;
+        // fail(`Attempting to react for ${reactionName} for ${c.toString()}, but there is no "reverse walkable" field ${c.constructor.name}.${fieldName}`,);
+
+        // Read loaded `poly` and non-derived `m2o` (when unpeekable) synchronously to avoid queueing a promise.
+        // Derived (`ReactiveReference`, `ReactiveManyToMany`) and custom/recursive relations can report `isLoaded`
+        // while stale and must still go through `.load()`. `o2m`, `o2o`, and non-derived `m2m` already handled
+        // their loaded cases via `loadedRelations` above.
+        if ((field?.kind === "poly" || (field?.kind === "m2o" && !field.derived)) && relation.isLoaded) {
+          next.add(relation.get);
+        } else {
+          next.addPromise(relation.load());
+        }
+      }
+
+      // If we're going from Book.author back to Author to re-validate the Author.books collection,
+      // see if Book.author has changed, so we can re-validate both the old author's books and the
+      // new author's books.
+      // See the `followReverseHint` JSDoc for why we only need reference history for references.
+      if (field && (field.kind === "m2o" || field.kind === "poly")) {
+        const history = data.getReferenceHistory(fieldName);
+        for (let i = 0; i < history.length; i++) {
+          const resolved = resolveReferenceHistoryValue(c, field, history[i]);
+          if (resolved === undefined) continue;
+          if (isEntity(resolved)) next.add(resolved);
+          else next.addPromise(resolved);
+        }
+      } else if (field?.kind === "m2m") {
+        const m2m = (relation ?? stateOf(c).__relations?.[fieldName]) as ManyToManyCollection<any, any> | undefined;
+        if (m2m !== undefined) {
+          const joinRows = api.joinRows(m2m);
+          // Include targets from removed join rows so the other side still reacts when a caller unlinks them.
+          // When a caller unlinks a non-derived m2m, Joist creates relation wrappers on both sides.
+          // So an uninstantiated m2m has no removed join rows, and we can skip this when `m2m` is `undefined`.
+          next.add(joinRows.removedFor(m2m, c) as Entity[]);
+        }
+      } else if (relation instanceof RecursiveParentsCollectionImpl) {
+        // Walk up the old parents.
+        const { m2oFieldName } = relation;
+        const m2oField = meta.allFields[m2oFieldName] as ManyToOneField;
+        const history = data.getReferenceHistory(m2oFieldName);
+        for (let i = 0; i < history.length; i++) {
+          const oldParent = resolveReferenceHistoryValue(c, m2oField, history[i]);
+          if (oldParent === undefined) continue;
+          const promise = isEntity(oldParent)
+            ? loadOldParentWithAncestors(oldParent, fieldName)
+            : oldParent.then((resolved) => (resolved ? loadOldParentWithAncestors(resolved, fieldName) : undefined));
+          next.addPromise(promise);
+        }
+      }
+    }
+  } catch (err) {
+    // I.e. `book1.author` is still loading when a plugin denies `book2.author`. We never reach `finish()`,
+    // so a later failure to load `book1.author` would be an unhandled rejection.
+    next.ignorePending();
+    throw err;
   }
-  return [...current];
+
+  return next.finish();
 }
 
 /** Converts a normalized reactive `hint` into a load hint. */

@@ -112,7 +112,7 @@ import {
 } from "src/loading/loadHints.ts";
 import { type WriteFn } from "src/logging/FactoryLogger.ts";
 import { noopFieldLogger } from "src/logging/FieldLogger.ts";
-import { type ReactionWalk } from "src/logging/ReactionLogger.ts";
+import { type ReactionWalk, noopReactionLogger } from "src/logging/ReactionLogger.ts";
 import type { EntityMetrics } from "src/metrics/EntityMetrics.ts";
 import { getAllocator, newEntity } from "src/newEntity.ts";
 import { resetFactoryCreated } from "src/newTestInstance.ts";
@@ -3946,33 +3946,52 @@ async function validateReactiveRules(
   // even if it was triggered by multiple changed fields.
   const fns: Map<ValidationRule<any>, Set<Entity>> = new Map();
   // Concurrent walks finish in query-timing order, so the logger sorts them before writing deterministic output.
-  const walks: ReactionWalk[] = [];
+  const walksToLog: ReactionWalk[] | undefined = logger !== noopReactionLogger ? [] : undefined;
+  let pendingWalks: Promise<void>[] | undefined;
 
-  // From the given triggered entities, follow the entity's ReactiveRule back
-  // to the reactive rules that need ran, and queue them in the `fn` map
-  async function followAndQueue(triggered: Entity[], rule: ReactiveRule): Promise<void> {
-    if (triggered.length === 0) return;
-    const found = (await followReverseHint(rule.name, triggered, rule.path))
-      .filter((entity) => !entity.isDeletedEntity)
-      .filter((e) => e instanceof rule.cstr);
+  // Filters a walk's target entities into `fns` (and `walksToLog` when a logger is active) in one pass so we
+  // skip allocating intermediate arrays.
+  function recordFound(triggered: Entity[], rule: ReactiveRule, foundSet: Set<Entity>): void {
     let entities = fns.get(rule.fn);
     if (!entities) {
       entities = new Set();
       fns.set(rule.fn, entities);
     }
-    walks.push({ todo: triggered, r: rule, entities: found });
-    found.forEach((entity) => {
+    const logged: Entity[] | undefined = walksToLog !== undefined ? [] : undefined;
+    for (const entity of foundSet) {
+      if (entity.isDeletedEntity || !(entity instanceof rule.cstr)) continue;
       entities.add(entity);
-    });
+      logged?.push(entity);
+    }
+    walksToLog?.push({ todo: triggered, r: rule, entities: logged! });
   }
 
-  const p1 = Object.values(todos).flatMap((todo) => {
+  // From the given triggered entities, follow the entity's ReactiveRule back
+  // to the reactive rules that need ran, and queue them in the `fn` map
+  function followAndQueue(triggered: Entity[], rule: ReactiveRule): void {
+    if (triggered.length === 0) return;
+    try {
+      const walked = followReverseHint(triggered, rule.path);
+      if (walked instanceof Promise) {
+        (pendingWalks ??= []).push(walked.then((foundSet) => recordFound(triggered, rule, foundSet)));
+      } else {
+        recordFound(triggered, rule, walked);
+      }
+    } catch (err) {
+      // Queue synchronous errors in `pendingWalks` instead of throwing immediately.
+      // Otherwise `validateReactiveRules` skips `Promise.allSettled`, so an earlier in-flight walk can fail
+      // with an unhandled rejection.
+      (pendingWalks ??= []).push(Promise.reject(err));
+    }
+  }
+
+  for (const todo of Object.values(todos)) {
     // Find each statically-declared reactive rule for the given entity type
     const rules = getRules(todo.metadata);
     // Skip the entities spread for rule-less types
-    if (rules.length === 0) return [];
+    if (rules.length === 0) continue;
     const entities = [...todo.inserts, ...todo.updates, ...todo.deletes];
-    return rules.map((rule) => {
+    for (const rule of rules) {
       // Of all changed entities of this type, how many specifically trigger this rule?
       const triggered = entities.filter((e) => {
         // If the rule is for a different subtype, skip it
@@ -3989,35 +4008,36 @@ async function validateReactiveRules(
         return false;
       });
       // From these "triggered" entities, queue the "found"/owner entity to rerun this rule
-      return followAndQueue(triggered, rule);
-    });
-  });
+      followAndQueue(triggered, rule);
+    }
+  }
 
-  const p2 = Object.values(joinRowTodos).flatMap((todo) => {
+  for (const todo of Object.values(joinRowTodos)) {
     // For enum m2ms the columns include the enum's numeric id, so keep only the entity values.
     const entities = [...todo.newRows, ...todo.deletedRows].flatMap((jr) => Object.values(jr.columns)).filter(isEntity);
     // The owning-entity side (applies to both entity-to-entity and entity-to-enum m2ms).
-    const a = getRules(todo.m2m.meta)
-      .filter((rule) => rule.fields.includes(todo.m2m.fieldName))
-      .map((rule) => {
-        const triggered = entities.filter((e) => e instanceof todo.m2m.meta.cstr);
-        return followAndQueue(triggered, rule);
-      });
+    for (const rule of getRules(todo.m2m.meta)) {
+      if (!rule.fields.includes(todo.m2m.fieldName)) continue;
+      followAndQueue(
+        entities.filter((e) => e instanceof todo.m2m.meta.cstr),
+        rule,
+      );
+    }
     // The "other" side only exists for entity-to-entity m2ms; enums have no reverse field.
     const { otherMeta, otherFieldName } = todo.m2m;
-    const b = otherMeta
-      ? getRules(otherMeta)
-          .filter((rule) => rule.fields.includes(otherFieldName!))
-          .map((rule) => {
-            const triggered = entities.filter((e) => e instanceof otherMeta.cstr);
-            return followAndQueue(triggered, rule);
-          })
-      : [];
-    return [...a, ...b];
-  });
+    if (otherMeta) {
+      for (const rule of getRules(otherMeta)) {
+        if (!rule.fields.includes(otherFieldName!)) continue;
+        followAndQueue(
+          entities.filter((e) => e instanceof otherMeta.cstr),
+          rule,
+        );
+      }
+    }
+  }
 
-  failIfAnyRejected(await Promise.allSettled([...p1, ...p2]));
-  logger.logWalks(walks, "validate");
+  if (pendingWalks !== undefined) failIfAnyRejected(await Promise.allSettled(pendingWalks));
+  if (walksToLog !== undefined) logger.logWalks(walksToLog, "validate");
 
   // Now that we've found the fn+entities to run, run them and collect any errors
   const p3 = [...fns.entries()].flatMap(([fn, entities]) =>

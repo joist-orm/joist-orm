@@ -117,12 +117,12 @@ const readWorkloads: readonly Workload[] = [
   },
   {
     name: "find-and-read-fields",
-    budget: { queries: 2, maxAllocMb: 9.0, maxRetainedMb: 3.8 },
+    budget: { queries: 2, maxAllocMb: 7.5, maxRetainedMb: 3.8 },
     run: (budget) => measureFindAndReadFields(budget),
   },
   {
     name: "find-small-queries",
-    budget: { queries: smallQueryCount, maxAllocMb: 7.5 },
+    budget: { queries: smallQueryCount, maxAllocMb: 6.0 },
     run: (budget) => measureFindSmallQueries(budget),
   },
 ];
@@ -130,7 +130,7 @@ const readWorkloads: readonly Workload[] = [
 const writeWorkloads: readonly Workload[] = [
   {
     name: "flush-create-and-update",
-    budget: { queries: 18, maxAllocMb: 90.0, maxRetainedMb: 0.8 },
+    budget: { queries: 18, maxAllocMb: 78.0, maxRetainedMb: 0.8 },
     run: (budget) => measureFlushCreateAndUpdate(budget),
   },
   {

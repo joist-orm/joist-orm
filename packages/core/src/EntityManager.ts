@@ -109,6 +109,7 @@ import {
   type RelationsIn,
   type ValidLoadHint,
   areAllLoadedForPopulate,
+  isEntityLoadedForPopulate,
 } from "src/loading/loadHints.ts";
 import { type WriteFn } from "src/logging/FactoryLogger.ts";
 import { noopFieldLogger } from "src/logging/FieldLogger.ts";
@@ -2732,7 +2733,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         return reaction ?? fail(`Reaction '${reactionName}' not found on ${getMetadata(entity).type}`);
       });
       await runInTrustedContext(async () => {
-        await Promise.allSettled(reactions.map((reaction, i) => reaction.fn(entities[i], this.ctx))).then(
+        // Keep the callback `async` so a synchronous throw from a reaction turns into a rejected promise
+        // and `Promise.allSettled` still awaits any earlier async reactions.
+        await Promise.allSettled(reactions.map(async (reaction, i) => reaction.fn(entities[i], this.ctx))).then(
           failIfAnyRejected,
         );
         // Keep this inside the trusted context because downstream fields can read hidden entities, as in `em.flush`.
@@ -3489,6 +3492,14 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return this.#em.#loadAllByDbId(type, dbIds);
     }
 
+    populateIfUnloaded<T extends EntityW>(entity: T, hint: LoadHint<T>): Promise<unknown> | undefined {
+      if (getInstanceData(entity).isDeletedAndFlushed || isEntityLoadedForPopulate(entity, hint)) return undefined;
+      const loader = populateBatchLoader(this.#em, getMetadata(entity), hint, {});
+      return loader.load(entity).catch(function populate(err: any) {
+        throw appendStack(err, new Error());
+      });
+    }
+
     getEntity<T extends EntityW>(id: string): T | undefined {
       return this.#em.#getEntity<T>(id);
     }
@@ -3793,6 +3804,9 @@ export interface EntityManagerInternalApi {
   /** Loads relation targets by type and `DbId` without checking visibility. */
   loadAllByDbId<T extends Entity>(type: MaybeAbstractEntityConstructor<T>, dbIds: readonly DbId[]): Promise<T[]>;
 
+  /** Populates `hint` on `entity` when unloaded, or returns `undefined` synchronously if already loaded. */
+  populateIfUnloaded<T extends Entity>(entity: T, hint: LoadHint<T>): Promise<unknown> | undefined;
+
   /** Looks up canonical identity-map membership without filtering public visibility. */
   getEntity<T extends Entity = Entity>(id: string): T | undefined;
 
@@ -4053,24 +4067,32 @@ async function validateReactiveRules(
     // Skip the entities spread for rule-less types
     if (rules.length === 0) continue;
     const entities = [...todo.inserts, ...todo.updates, ...todo.deletes];
-    for (const rule of rules) {
+    for (let r = 0; r < rules.length; r++) {
+      const rule = rules[r];
       // Of all changed entities of this type, how many specifically trigger this rule?
-      const triggered = entities.filter((e) => {
+      let triggered: Entity[] | undefined = undefined;
+      for (let i = 0; i < entities.length; i++) {
+        const e = entities[i];
         // If the rule is for a different subtype, skip it
-        if (!(e instanceof rule.source)) return false;
+        if (!(e instanceof rule.source)) continue;
         // Any new-or-deleted entity fires every rule (reactiveRules has already filtered out read-only)
-        if (e.isNewEntity || e.isDeletedEntity) return true;
+        if (e.isNewEntity || e.isDeletedEntity) {
+          (triggered ??= []).push(e);
+          continue;
+        }
         // Otherwise see if the changed fields overlap with the rule's fields; for existing entities
         // `changes.fieldsWithoutRelations` is exactly `Object.keys(originalData)`, so probe originalData
         // directly instead of allocating a proxy + keys array per entity per rule.
         const { originalData } = getInstanceData(e);
-        for (const field of rule.fields) {
-          if (field in originalData) return true;
+        for (let f = 0; f < rule.fields.length; f++) {
+          if (rule.fields[f] in originalData) {
+            (triggered ??= []).push(e);
+            break;
+          }
         }
-        return false;
-      });
+      }
       // From these "triggered" entities, queue the "found"/owner entity to rerun this rule
-      followAndQueue(triggered, rule);
+      if (triggered !== undefined) followAndQueue(triggered, rule);
     }
   }
 
@@ -4101,11 +4123,22 @@ async function validateReactiveRules(
   if (pendingWalks !== undefined) failIfAnyRejected(await Promise.allSettled(pendingWalks));
   if (walksToLog !== undefined) logger.logWalks(walksToLog, "validate");
 
-  // Now that we've found the fn+entities to run, run them and collect any errors
-  const p3 = [...fns.entries()].flatMap(([fn, entities]) =>
-    [...entities].map(async (entity) => coerceError(entity, await fn(entity))),
-  );
-  const errors = failIfAnyRejected(await Promise.allSettled(p3)).flat();
+  // Run each queued rule, skipping Promise allocations when a rule passes synchronously.
+  const pending: Promise<ValidationError[]>[] = [];
+  fns.forEach((entities, fn) => {
+    entities.forEach((entity) => {
+      try {
+        const result = fn(entity);
+        if (result !== undefined) pending.push(invokeRule(entity, () => result));
+      } catch (error) {
+        // Queue synchronous errors in `pending` instead of throwing. Otherwise `Promise.allSettled` never runs,
+        // and an earlier async rule can fail with an unhandled rejection.
+        pending.push(Promise.reject(error));
+      }
+    });
+  });
+  if (pending.length === 0) return;
+  const errors = failIfAnyRejected(await Promise.allSettled(pending)).flat();
   if (errors.length > 0) {
     throw new ValidationErrors(errors);
   }

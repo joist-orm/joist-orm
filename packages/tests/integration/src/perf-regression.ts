@@ -21,7 +21,11 @@ import { newEntityManager, numberOfQueries, resetQueryCount, setApiCallMock, tes
 type Budget = {
   readonly queries: number;
   readonly maxAllocMb: number;
-  /** Omit on traversal-only workloads that do not load or create new entities. */
+  /**
+   * Maximum retained heap in MB for the returned `EntityManager`.
+   * Omit when a workload reuses an already-loaded `EntityManager` or discards multiple `EntityManager`s per pass,
+   * because the retained-heap delta only measures the one returned instance.
+   */
   readonly maxRetainedMb?: number;
   /** Set only on workloads that assert a cap on instantiated `__relations` bags. */
   readonly maxRelationBags?: number;
@@ -54,6 +58,8 @@ const numPublishers = Math.max(20, Math.round(numAuthors / 50));
 const numCritics = Math.max(20, Math.round(numAuthors / 50));
 const booksPerAuthor = 4;
 const reviewsPerBook = 2;
+// `find-small-queries` runs one query per author up to 100; clamp to `numAuthors` for small ad-hoc `AUTHORS=...` runs.
+const smallQueryCount = Math.min(100, numAuthors);
 const warmupRuns = 2;
 const measuredRuns = Number(process.env.RUNS ?? 5);
 
@@ -83,19 +89,20 @@ const preloadHint = {
   },
 } as const;
 
-// These budgets target Node 26 on the default read fixture (1,000 authors, 13,040 entities) and the
-// 200-author write fixture. We add headroom to `maxAllocMb` and `maxRetainedMb` because V8 allocates new
-// space in ~2-3 MB chunks. The check still requires exact `queries` counts across every measured pass and
-// zero `__relations` bags on `populate-full` and `populate-batched`.
+// These budgets target Node 26 on the default read fixture (1,000 authors, 13,040 entities), the
+// 200-author write fixture, and the 5,000-author `transientFields` workload. We add headroom to
+// `maxAllocMb` and `maxRetainedMb` because V8 allocates new space in ~2-3 MB chunks. The check still
+// requires exact `queries` counts across every measured pass and zero `__relations` bags on
+// `populate-full` and `populate-batched`.
 const readWorkloads: readonly Workload[] = [
   {
     name: "populate-full",
-    budget: { queries: 9, maxAllocMb: 22.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
+    budget: { queries: 9, maxAllocMb: 17.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
     run: (budget) => measurePopulateFull(false, budget),
   },
   {
     name: "populate-batched",
-    budget: { queries: 9, maxAllocMb: 26.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
+    budget: { queries: 9, maxAllocMb: 18.0, maxRetainedMb: 4.8, maxRelationBags: 0 },
     run: (budget) => measurePopulateFull(true, budget),
   },
   {
@@ -108,21 +115,36 @@ const readWorkloads: readonly Workload[] = [
     budget: { queries: 1, maxAllocMb: 2.3 },
     run: (budget) => measurePopulateAfterPreload(preloadHint, budget),
   },
+  {
+    name: "find-and-read-fields",
+    budget: { queries: 2, maxAllocMb: 9.0, maxRetainedMb: 3.8 },
+    run: (budget) => measureFindAndReadFields(budget),
+  },
+  {
+    name: "find-small-queries",
+    budget: { queries: smallQueryCount, maxAllocMb: 7.5 },
+    run: (budget) => measureFindSmallQueries(budget),
+  },
 ];
 
 const writeWorkloads: readonly Workload[] = [
   {
     name: "flush-create-and-update",
-    budget: { queries: 18, maxAllocMb: 110.0, maxRetainedMb: 0.8 },
+    budget: { queries: 18, maxAllocMb: 90.0, maxRetainedMb: 0.8 },
     run: (budget) => measureFlushCreateAndUpdate(budget),
+  },
+  {
+    name: "create-transient-fields",
+    budget: { queries: 0, maxAllocMb: 20.5, maxRetainedMb: 9.5 },
+    run: (budget) => measureCreateTransientFields(budget),
   },
 ];
 
-// Workloads add `em.entities.length` here after `gc()` so V8 keeps the entities and `em` alive while we
-// measure retained heap.
+// Workloads add `em.entities.length` and field checksums here so V8 keeps entities alive during retained
+// heap checks and does not optimize away field reads.
 let blackhole = 0;
 
-/** Resets the test database and seeds the read fixture for the populate workloads. */
+/** Resets the test database and seeds the read fixture for the read workloads. */
 async function seedReadFixture(): Promise<void> {
   await testDriver.beforeEach();
   const knex = testDriver.knex;
@@ -134,8 +156,14 @@ async function seedReadFixture(): Promise<void> {
     SELECT g, 'US' FROM generate_series(1, ${numPublishers}) g;
     INSERT INTO critics (name)
     SELECT 'c' || g FROM generate_series(1, ${numCritics}) g;
-    INSERT INTO authors (first_name, publisher_id, initials, number_of_books, tags_of_all_books, search)
-    SELECT 'a' || g, ((g - 1) % ${numPublishers}) + 1, 'a', ${booksPerAuthor}, '', ''
+    INSERT INTO authors (
+      first_name, last_name, age, is_funny, nick_names, favorite_colors, favorite_shape,
+      publisher_id, initials, number_of_books, tags_of_all_books, search
+    )
+    SELECT
+      'a' || g, 'last' || g, 20 + (g % 50), (g % 2) = 0, ARRAY['n' || g, 'nick' || g], ARRAY[1, 2],
+      CASE g % 3 WHEN 0 THEN 'circle'::favorite_shape WHEN 1 THEN 'square'::favorite_shape ELSE 'triangle'::favorite_shape END,
+      ((g - 1) % ${numPublishers}) + 1, 'a', ${booksPerAuthor}, '', ''
     FROM generate_series(1, ${numAuthors}) g;
     INSERT INTO books (title, author_id, "order", notes)
     SELECT 'b' || ((a - 1) * ${booksPerAuthor} + b), a, b, ''
@@ -222,6 +250,79 @@ async function measurePopulateAfterPreload(preload: LoadHint<Author>, budget: Bu
   await em.populate(authors, preload);
   return measureSample(budget, async () => {
     await em.populate(authors, deepHint);
+    return em;
+  });
+}
+
+/**
+ * Finds all fixture authors and books, then reads their scalar, enum, array, and timestamp fields twice.
+ * This workload catches regressions in wire decoding, hydration, and cold field reads.
+ */
+async function measureFindAndReadFields(budget: Budget): Promise<Sample> {
+  return measureSample(budget, async () => {
+    const em = newEntityManager();
+    const [authors, books] = await Promise.all([em.find(Author, {}), em.find(Book, {})]);
+    let checksum = 0;
+    // Run two passes so the first decodes cold fields from the wire and the second reads cached values.
+    // The `Author` fields below span both `__readFields` and `__readFields1` (e.g. `firstName` and `updatedAt`).
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < authors.length; i++) {
+        const a = authors[i];
+        checksum +=
+          a.firstName.length +
+          (a.lastName?.length ?? 0) +
+          (a.age ?? 0) +
+          (a.isFunny ? 1 : 0) +
+          a.initials.length +
+          a.createdAt.getTime() +
+          a.updatedAt.getTime() +
+          (a.nickNames?.length ?? 0) +
+          a.favoriteColors.length +
+          (a.favoriteShape?.length ?? 0);
+      }
+      for (let i = 0; i < books.length; i++) {
+        const b = books[i];
+        checksum += b.title.length + b.order + b.notes.length + b.createdAt.getTime() + b.updatedAt.getTime();
+      }
+    }
+    blackhole += checksum;
+    return em;
+  });
+}
+
+/**
+ * Runs repeated small `em.find` queries in fresh `EntityManager`s. This workload catches regressions
+ * when skipping `Describe` on prepared statements, caching `RowDescription` layouts, encoding messages
+ * in `pg-protocol`, and allocating small `WireRowData` rows.
+ */
+async function measureFindSmallQueries(budget: Budget): Promise<Sample> {
+  const authorIds = Array.from({ length: smallQueryCount }, (_, i) => `a:${i + 1}` as const);
+  return measureSample(budget, async () => {
+    let lastEm!: EntityManager;
+    let checksum = 0;
+    for (let i = 0; i < authorIds.length; i++) {
+      lastEm = newEntityManager();
+      const books = await lastEm.find(Book, { author: authorIds[i] });
+      for (let j = 0; j < books.length; j++) checksum += books[j].title.length;
+    }
+    blackhole += checksum;
+    return lastEm;
+  });
+}
+
+/**
+ * Measures creating 5,000 `Author`s and reading `transientFields` to catch regressions in the compiled
+ * `transientFields` cloner and entity construction.
+ */
+async function measureCreateTransientFields(budget: Budget): Promise<Sample> {
+  return measureSample(budget, async () => {
+    const em = newEntityManager();
+    let checksum = 0;
+    for (let i = 0; i < 5000; i++) {
+      const a = em.create(Author, { firstName: "a" });
+      if (!a.transientFields.beforeFlushRan) checksum += a.transientFields.reactions.direct + 1;
+    }
+    blackhole += checksum;
     return em;
   });
 }
@@ -369,7 +470,8 @@ async function main(): Promise<void> {
     await seedReadFixture();
     const results: WorkloadResult[] = [];
     for (const workload of readWorkloads) results.push(await runWorkload(workload));
-    // Run write workloads after read workloads because each pass resets the database and wipes the read fixture.
+    // Run write workloads after read workloads because `flush-create-and-update` resets the database and
+    // wipes the read fixture.
     for (const workload of writeWorkloads) results.push(await runWorkload(workload));
 
     const table = formatTable(results);

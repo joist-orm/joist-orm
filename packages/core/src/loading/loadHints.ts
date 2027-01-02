@@ -495,7 +495,7 @@ function isPlanLoaded(entity: Entity, plan: CompiledHintPlan, api: EntityManager
     } else if (step.kind === "o2m" || step.kind === "m2m") {
       // Read existing `loadedMembers` or `#loadedRelations` directly so load checks neither allocate wrappers
       // nor build, sort, and freeze `.get` views (see `getRawChildValue`).
-      const members = api.loadedRelations.getMembers(entity, step.key);
+      const members = api.loadedRelations.getMembers(entity, step.field);
       if (members === undefined) return false;
       if (step.nested !== undefined) {
         const excludeSoftDeleted = !includeSoftDeleted && step.excludeSoftDeleted;
@@ -503,7 +503,7 @@ function isPlanLoaded(entity: Entity, plan: CompiledHintPlan, api: EntityManager
       }
     } else if (step.kind === "o2o") {
       // Read the existing wrapper or `#loadedRelations` directly so load checks do not allocate `o2o` wrappers.
-      const target = api.loadedRelations.getOne(entity, step.key, false);
+      const target = api.loadedRelations.getOne(entity, step.field, false);
       if (target === unloaded) return false;
       if (step.nested !== undefined && target !== undefined && !isPlanLoaded(target, step.nested, api, flags)) {
         return false;

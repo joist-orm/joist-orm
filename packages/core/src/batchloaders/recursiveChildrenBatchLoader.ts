@@ -69,7 +69,7 @@ export function recursiveChildrenBatchLoader<T extends Entity, U extends Entity>
       const children = entitiesById?.get(getDbId(entity)!);
       if (children !== undefined) {
         delivery.deliver(entity, children);
-      } else if (!api.loadedRelations.isLoaded(entity, o2m.fieldName)) {
+      } else if (!api.loadedRelations.isLoaded(entity, o2m)) {
         // Leave already-loaded relations alone when SQL found no children so in-memory `o2o` edits stay intact.
         delivery.deliver(entity, EMPTY_FROZEN);
       }

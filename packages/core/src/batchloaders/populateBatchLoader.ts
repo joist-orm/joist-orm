@@ -17,6 +17,7 @@ import {
   type CompiledOtherStep,
   compileHintPlan,
 } from "src/loading/CompiledHintPlan.ts";
+import { type StoredRelationField } from "src/loading/EntityRelationStore.ts";
 import { type LoadHint, isUnloadedM2o, m2oNotPeekable, peekCompiledM2o } from "src/loading/loadHints.ts";
 import { getSqlJoinPlanIfRunnable, queueSqlJoinLoad } from "src/loading/sqlJoin/sqlJoinLoader.ts";
 import { hintKey } from "src/normalizeHints.ts";
@@ -230,11 +231,11 @@ function loadM2m(
   step: CompiledM2mStep,
   promises: Promise<unknown>[],
 ): void {
-  const { key, m2mMeta } = step;
+  const { field, m2mMeta } = step;
   let keys: ManyToManyBatchKey[] | undefined;
   for (let i = 0; i < entities.length; i++) {
     const entity = entities[i];
-    if (needsRelationLoad(ctx, entity, key)) (keys ??= []).push({ columnName: m2mMeta.columnName, entity });
+    if (needsRelationLoad(ctx, entity, field)) (keys ??= []).push({ columnName: m2mMeta.columnName, entity });
   }
   if (keys) promises.push(manyToManyBatchLoader(ctx.em, m2mMeta).loadAll(keys));
 }
@@ -255,7 +256,7 @@ function loadReverseFk(
   let parents: Entity[] | undefined;
   for (let i = 0; i < entities.length; i++) {
     const entity = entities[i];
-    if (needsRelationLoad(ctx, entity, step.key)) (parents ??= []).push(entity);
+    if (needsRelationLoad(ctx, entity, step.field)) (parents ??= []).push(entity);
   }
   if (!parents) return;
 
@@ -311,7 +312,7 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
         const entity = entities[i];
         // `getMembersOrFail` reads `loadedMembers` or `#loadedRelations` directly to avoid sorting and freezing `.get`
         // views while keeping deleted rows (see `getRawChildValue`).
-        const members = ctx.api.loadedRelations.getMembersOrFail(entity, step.key);
+        const members = ctx.api.loadedRelations.getMembersOrFail(entity, step.field);
         if (Array.isArray(members)) {
           for (let j = 0; j < members.length; j++) next.push(members[j]);
         } else {
@@ -324,7 +325,7 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
       // As with `o2m` above, each child appears at most once, so we can skip the `Set`.
       const next: Entity[] = [];
       for (let i = 0; i < entities.length; i++) {
-        const child = ctx.api.loadedRelations.getOneOrFail(entities[i], step.key);
+        const child = ctx.api.loadedRelations.getOneOrFail(entities[i], step.field);
         if (child != null) next.push(child);
       }
       return next;
@@ -332,7 +333,7 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
     case "m2m": {
       const next = new Set<Entity>();
       for (let i = 0; i < entities.length; i++) {
-        addChildren(next, ctx.api.loadedRelations.getMembersOrFail(entities[i], step.key));
+        addChildren(next, ctx.api.loadedRelations.getMembersOrFail(entities[i], step.field));
       }
       return next.size === 0 ? EMPTY_FROZEN : [...next];
     }
@@ -351,9 +352,9 @@ function collectChildren(ctx: PopulateContext, entities: readonly Entity[], step
  *
  * New entities always return `false`, even on `forceReload`, because they have no rows in the database yet.
  */
-function needsRelationLoad(ctx: PopulateContext, entity: Entity, key: string): boolean {
+function needsRelationLoad(ctx: PopulateContext, entity: Entity, field: StoredRelationField): boolean {
   return (
-    !getInstanceData(entity).isNewEntity && (ctx.opts.forceReload || !ctx.api.loadedRelations.isLoaded(entity, key))
+    !getInstanceData(entity).isNewEntity && (ctx.opts.forceReload || !ctx.api.loadedRelations.isLoaded(entity, field))
   );
 }
 

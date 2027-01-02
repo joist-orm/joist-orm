@@ -73,7 +73,7 @@ export class ManyToManyCollection<T extends Entity, U extends Entity>
     const data = getInstanceData(entity);
     // Adopt `#loadedRelations` rows while skipping `getProperties` fake instances (see `OneToManyCollection`).
     const loaded = !data.isNewEntity
-      ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.fieldName)
+      ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.#field)
       : undefined;
     if (loaded !== undefined || data.isOrWasNew) {
       this.#flags = IS_LOADED;

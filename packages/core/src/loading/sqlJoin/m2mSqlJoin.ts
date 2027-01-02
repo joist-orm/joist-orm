@@ -3,6 +3,7 @@ import type { BatchLoader } from "src/batchloaders/BatchLoader.ts";
 import { joinTableOrderBy, manyToManyLoadOperation } from "src/batchloaders/manyToManyBatchLoader.ts";
 import type { Entity } from "src/Entity.ts";
 import { type EntityManager, type EntityManagerInternalApi, getEmInternalApi } from "src/EntityManager.ts";
+import type { ManyToManyField } from "src/EntityMetadata.ts";
 import type { JoinRows } from "src/flush/JoinRows.ts";
 import type { DbId } from "src/keys.ts";
 import type { SqlJoinM2mQuery } from "src/loading/sqlJoin/SqlJoinPlan.ts";
@@ -50,8 +51,8 @@ function deliverM2mQuery(
   byParent: Map<DbId, Record<string, unknown>[]> | undefined,
   parents: readonly Entity[],
 ): Promise<void> | void {
-  const { key, m2mMeta } = query.step;
-  const unloaded = filterUnloaded(api, parents, key);
+  const { field, m2mMeta } = query.step;
+  const unloaded = filterUnloaded(api, parents, field);
   if (unloaded.length === 0) return;
 
   // Collect rows only for the unloaded parents in this call. Another caller may have already loaded a collection
@@ -78,12 +79,16 @@ function deliverM2mQuery(
   return joinRows.loadRows(keys, dbRows ?? []).then(() => deliverM2mParents(api, query, unloaded, joinRows));
 }
 
-/** Returns the subset of `parents` whose `key` relation is unloaded, or `parents` itself when all are unloaded. */
-function filterUnloaded(api: EntityManagerInternalApi, parents: readonly Entity[], key: string): readonly Entity[] {
+/** Returns the subset of `parents` whose `field` relation is unloaded, or `parents` itself when all are unloaded. */
+function filterUnloaded(
+  api: EntityManagerInternalApi,
+  parents: readonly Entity[],
+  field: ManyToManyField,
+): readonly Entity[] {
   let unloaded: Entity[] | undefined;
   for (let i = 0; i < parents.length; i++) {
     const parent = parents[i];
-    if (api.loadedRelations.isLoaded(parent, key)) {
+    if (api.loadedRelations.isLoaded(parent, field)) {
       unloaded ??= parents.slice(0, i);
     } else if (unloaded !== undefined) {
       unloaded.push(parent);
@@ -104,13 +109,13 @@ function deliverM2mParents(
   parents: readonly Entity[],
   joinRows: JoinRows | undefined,
 ): void {
-  const { key, field, m2mMeta } = query.step;
+  const { field, m2mMeta } = query.step;
   const colName = m2mMeta.columnName;
   const delivery = api.loadedRelations.startDelivery(field);
 
   for (let p = 0; p < parents.length; p++) {
     const parent = parents[p];
-    if (!api.loadedRelations.isLoaded(parent, key)) {
+    if (!api.loadedRelations.isLoaded(parent, field)) {
       const others =
         joinRows !== undefined ? (joinRows.getOthers(colName, parent, true) as readonly Entity[]) : EMPTY_FROZEN;
       delivery.deliver(parent, others);

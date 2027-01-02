@@ -35,7 +35,7 @@ function deliverReverseFkQuery(
   parents: readonly Entity[],
   collected: Entity[] | undefined,
 ): void {
-  const { key, field } = query.step;
+  const { field } = query.step;
   const delivery = api.loadedRelations.startDelivery(field);
 
   for (let p = 0; p < parents.length; p++) {
@@ -43,7 +43,7 @@ function deliverReverseFkQuery(
     // Skip already-loaded parents and omit their children from `collected`. Another transaction may have moved
     // those cached children in Postgres, so deeper SQL joins would miss them and mark their nested relations
     // empty. `populateCompiledLayer` still walks those cached children and loads any unloaded relations per hop.
-    if (!api.loadedRelations.isLoaded(parent, key)) {
+    if (!api.loadedRelations.isLoaded(parent, field)) {
       const list = byParentId?.get(getDbId(parent)!) ?? EMPTY_FROZEN;
       delivery.deliver(parent, list);
       if (collected !== undefined) {

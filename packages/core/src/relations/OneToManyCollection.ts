@@ -69,7 +69,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       // After `em.flush()`, `em.populate(..., { forceReload: true })` can store reloaded rows in `#loadedRelations`.
       // Skip `getEmInternalApi` on new entities because `getProperties` constructs fake instances without an EM.
       const loaded = !data.isNewEntity
-        ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.fieldName)
+        ? getEmInternalApi(entity.em).loadedRelations.take<U>(entity, this.#field)
         : undefined;
       this.#loaded = loaded ?? EMPTY_FROZEN;
     } else {
@@ -83,7 +83,7 @@ export class OneToManyCollection<T extends Entity, U extends Entity>
       }
       // If `em.populate` already stored rows in `#loadedRelations`, apply them after taking `pendingPercolate`
       // edits so `_applyLoad` merges them.
-      const loaded = api.loadedRelations.take<U>(entity, this.fieldName);
+      const loaded = api.loadedRelations.take<U>(entity, this.#field);
       if (loaded !== undefined) this._applyLoad(loaded);
     }
   }

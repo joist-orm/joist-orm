@@ -3,6 +3,7 @@ import { type EntityManager, type TaggedId } from "src/EntityManager.ts";
 import { type EntityMetadata, getBaseMeta, getMetadata } from "src/EntityMetadata.ts";
 import { InstanceData, instanceDataKey, isDeleted, readWordName, stateOf } from "src/InstanceData.ts";
 import { type DbId, isTaggedId, toDbId } from "src/keys.ts";
+import { type RowData } from "src/RowData.ts";
 import { fail } from "src/utils.ts";
 
 /**
@@ -124,7 +125,7 @@ export abstract class BaseEntity<
 
   /** The single-arg constructor is our psuedo-public API that can only be called by the EntityManager. */
   constructor(em: EntityManager);
-  constructor(em: EntityManager, isNew?: boolean) {
+  constructor(em: EntityManager, isNew?: boolean, metadata?: EntityMetadata, rowData?: RowData, rowIndex?: number) {
     if (isNew === undefined) {
       throw new Error("Entities must be constructed by calling em.create or em.load");
     }
@@ -136,20 +137,20 @@ export abstract class BaseEntity<
     this.__values = values;
     this.__relations = undefined;
     this.__flags = 0;
-    // An instance from `newEntity`'s allocator inherits `constructor` from `Author.prototype`, so this
-    // reads `Author`'s metadata.
-    const metadata = (this.constructor as unknown as { metadata: EntityMetadata }).metadata;
+    // `newAllocator` passes `metadata` directly. Callers like `getProperties` still run `new Author(...)`
+    // without `metadata`, so we fall back to `this.constructor.metadata`.
+    const meta = metadata ?? (this.constructor as unknown as { metadata: EntityMetadata }).metadata;
     // Assign `__readFields` and `__readFields1` as named properties so V8 skips dynamic keyed
     // stores for types with <= 64 fields.
-    const wordCount = metadata.fieldReadWordCount;
+    const wordCount = meta.fieldReadWordCount;
     if (wordCount >= 1) this.__readFields = 0;
     if (wordCount >= 2) stateOf(this).__readFields1 = 0;
     for (let word = 2; word < wordCount; word++) stateOf(this)[readWordName(word)] = 0;
 
     // Add `__taggedId` only to tagged-string entity types, so other entity types stay smaller
-    if (metadata.idType === "tagged-string") this.__taggedId = undefined;
+    if (meta.idType === "tagged-string") this.__taggedId = undefined;
 
-    this[instanceDataKey] = new InstanceData(em, this, metadata, values, isNew);
+    this[instanceDataKey] = new InstanceData(em, this, meta, values, isNew, rowData, rowIndex);
   }
 
   // This gives rules a way to access the fully typed object instead of their Reacted view.

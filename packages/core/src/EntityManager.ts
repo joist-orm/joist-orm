@@ -2586,20 +2586,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       if (!entity) {
         // Pass `isNew: false` because this entity is already in the database.
         if (fixedAllocator !== undefined) {
-          entity = new fixedAllocator(this, false) as T;
+          entity = new fixedAllocator(this, false, rowData, i) as T;
         } else {
           // Look for __class from the driver telling us which subtype to instantiate
           const meta = findConcreteMeta(maybeBaseMeta, rowData, i);
-          entity = newEntity(this, asConcreteCstr(meta.cstr), false) as T;
+          entity = newEntity(this, asConcreteCstr(meta.cstr), false, rowData, i) as T;
         }
-        const instanceData = getInstanceData(entity);
-        instanceData.rowData = rowData;
-        instanceData.rowIndex = i;
         rowData.retain?.(i);
         // Register the entity by `DbId` and leave `data.id` unset so `__values` stays empty
         // until a caller reads `id`.
         loaded.set(dbId, entity as any);
-        this.#doRegister(entity as any, instanceData);
+        this.#doRegister(entity as any, getInstanceData(entity));
         hasNewEntity = true;
       } else if (overwriteExisting) {
         // Usually if the entity already exists, we don't write over it, but in this case we assume that

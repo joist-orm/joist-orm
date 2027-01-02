@@ -523,6 +523,8 @@ class RowDataQuery extends PgQuery {
         // If a migration later alters the table, Postgres rejects `Bind`/`Execute` with `RevalidateCachedQuery` before
         // sending any rows, and `StatementNames.forgetIfBroken` retries unprepared with a fresh `Describe`.
         this.#wire.setColumnLayout(cached.layout);
+        // `super.prepare` unconditionally calls `connection.describe` between `bind` and `_getRows`.
+        // We call `bind` and `_getRows` directly and return early so we never send `Describe`.
         try {
           connection.bind({
             portal: this.portal,
@@ -721,8 +723,9 @@ let rowDescCacheVersion = -1;
 /**
  * Returns a cached (or newly parsed) immutable {@link WireColumnLayout} for a binary `RowDescription` message.
  *
- * Returns `undefined` if any column uses text format or if the payload is truncated, so the caller falls back
- * to `pgColumnDecoders` and `TypeOverrides`.
+ * Returns `undefined` if any column uses the text wire format (`format === 0`, i.e. `JOIST_LAZY_BINARY=0` — not
+ * SQL `TEXT`/`VARCHAR` columns, which still use wire format `1` in binary queries) or if the payload is truncated.
+ * Text-wire columns consult per-client `TypeOverrides`, so they cannot share this process-wide cache.
  */
 function wireColumnLayoutForMessage(msg: {
   bytes: Buffer;

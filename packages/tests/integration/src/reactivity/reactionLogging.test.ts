@@ -236,6 +236,17 @@ describe("reactionLogging", () => {
       `);
     });
   });
+
+  it("honors setReactionLogging(false) before the first write when global logging is enabled", async () => {
+    // Given global reaction logging is enabled and an EM disables it before any writes
+    const em = newEntityManager();
+    em.setReactionLogging(false);
+    // When we create and flush an author
+    newAuthor(em);
+    await em.flush();
+    // Then that EM emits no reaction logs
+    expect(output).toEqual([]);
+  });
 });
 
 beforeEach(() => {

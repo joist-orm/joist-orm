@@ -11,7 +11,6 @@ import {
 import type { EnumMetadata } from "src/EnumMetadata.ts";
 import type { JoinRowTodo } from "src/flush/Todo.ts";
 import { type DbId } from "src/keys.ts";
-import type { ReactionsManager } from "src/reactivity/ReactionsManager.ts";
 import { EMPTY_FROZEN } from "src/utils.ts";
 
 /**
@@ -64,17 +63,14 @@ export class JoinRows {
   readonly #pendingRows = new Set<JoinRow>();
   readonly #index: ManyToManyIndex;
   readonly #em: EntityManager;
-  readonly #rm: ReactionsManager;
 
   constructor(
     em: EntityManager,
     // This could be either side of the m2m relation, depending on which is accessed first.
     // Regardless of which m2m side, we still have a single `JoinRows` instance in memory per m2m table.
     readonly m2m: ManyToManyLike,
-    rm: ReactionsManager,
   ) {
     this.#em = em;
-    this.#rm = rm;
     this.#index = new ManyToManyIndex(m2m);
   }
 
@@ -445,7 +441,7 @@ export class JoinRows {
     const api = getEmInternalApi(e1.em);
     const { field } = m2m;
     api.cacheManager.invalidateField(field);
-    this.#rm.queueDownstreamReactables(e1, field);
+    api.rm.queueDownstreamReactables(e1, field);
     if (getBaseAndSelfMetas(e1).some((meta) => meta.config.__data.touchOnChange.has(field.fieldName))) {
       em.touch(e1);
     }
@@ -454,7 +450,7 @@ export class JoinRows {
       const otherFieldName = m2m.otherFieldName!;
       const otherField = getMetadata(other).allFields[otherFieldName];
       api.cacheManager.invalidateField(otherField);
-      this.#rm.queueDownstreamReactables(other, otherField);
+      api.rm.queueDownstreamReactables(other, otherField);
       if (getBaseAndSelfMetas(other).some((meta) => meta.config.__data.touchOnChange.has(otherFieldName))) {
         em.touch(other);
       }

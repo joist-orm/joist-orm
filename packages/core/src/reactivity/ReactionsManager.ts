@@ -98,13 +98,14 @@ export class ReactionsManager {
   #processedActions: Map<string, Set<Entity>> = new Map();
   #needsRecalc = { populate: false, query: false, reaction: false };
   // Accessible for EntityManager.runValidation to reuse
-  logger: ReactionLogger = globalLogger ?? noopReactionLogger;
+  logger: ReactionLogger;
   #em: EntityManager;
   /** These are NPEs that *might* have been from invalid m2o fields, so we only throw them after validation. */
   #suppressedTypeErrors: Error[] = [];
 
-  constructor(em: EntityManager) {
+  constructor(em: EntityManager, logger: ReactionLogger = globalLogger ?? noopReactionLogger) {
     this.#em = em;
+    this.logger = logger;
   }
 
   /**

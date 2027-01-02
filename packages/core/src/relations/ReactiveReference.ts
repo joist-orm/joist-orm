@@ -388,7 +388,7 @@ export class ReactiveReferenceImpl<
 
   /** Whether `.load()` needs to recalculate because a mutation may have changed the target. */
   protected get needsAsyncRecalc(): boolean {
-    return getEmInternalApi(this.entity.em).rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    return getEmInternalApi(this.entity.em).isMaybePendingRecalc(this.entity, this.fieldName);
   }
 
   /**

@@ -27,7 +27,7 @@ describe("IndexManager", () => {
     // And `find...` to potentially trigger index creation
     await em.findWithNewOrChanged(Author, { firstName: "..." });
     // Then indexing should not be enabled for Author type
-    expect(getEmInternalApi(em).indexManager.isIndexed("a")).toBe(false);
+    expect(getEmInternalApi(em).indexManager?.isIndexed("a") ?? false).toBe(false);
   });
 
   it("should enable indexing when entity count reaches 500", async () => {
@@ -37,7 +37,7 @@ describe("IndexManager", () => {
     // And `find...` to potentially trigger index creation
     await em.findWithNewOrChanged(Author, { firstName: "..." });
     // IndexManager should now be enabled for Author type
-    expect(getEmInternalApi(em).indexManager.isIndexed("a")).toBe(true);
+    expect(getEmInternalApi(em).indexManager?.isIndexed("a")).toBe(true);
   });
 
   it("should find entities using indexes when enabled", async () => {
@@ -154,7 +154,7 @@ describe("IndexManager", () => {
     const found = await em.findWithNewOrChanged(Author, { firstName: "TestAuthor50" });
     expect(found).toMatchEntity([authors[50]]);
     // Verify Author type is not indexed (below threshold)
-    expect(getEmInternalApi(em).indexManager.isIndexed("a")).toBe(false);
+    expect(getEmInternalApi(em).indexManager?.isIndexed("a") ?? false).toBe(false);
   });
 
   it("should handle entity deletion from indexes", async () => {

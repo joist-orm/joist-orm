@@ -108,10 +108,9 @@ export class ReactiveManyToManyImpl<T extends Entity, U extends Entity, H extend
    * instead of loading our full load hint.
    */
   async load(opts?: { withDeleted?: boolean; forceReload?: boolean }): Promise<readonly U[]> {
-    const { rm } = getEmInternalApi(this.entity.em);
     // Check this first, b/c an `em.populate` after the mutation might have loaded our join rows,
     // and then `loadStored` would see `isLoaded` and return them
-    const needsAsyncRecalc = rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    const needsAsyncRecalc = getEmInternalApi(this.entity.em).isMaybePendingRecalc(this.entity, this.fieldName);
     return opts?.forceReload || needsAsyncRecalc ? this.recalc(opts) : this.loadStored(opts);
   }
 

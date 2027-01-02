@@ -26,8 +26,8 @@ export class IdentityMap<E extends Entity> {
   readonly #listByType: (E[] | undefined)[] = [];
   /** Non-empty per-root-type lists in first-registration order, so `em.fork` preserves entity ordering. */
   readonly #entityGroups: E[][] = [];
-  /** Client IDs (`a#1`), kept separate from database keys. */
-  readonly #byClientId = new Map<string, E>();
+  /** Client IDs (`a#1`); Joist allocates this `Map` on the first new entity so read-only EMs skip it. */
+  #byClientId: Map<string, E> | undefined = undefined;
   /** Caches the prefix, root metadata, and map from the last tagged lookup that found a map. */
   #lastPrefix = "";
   #lastMeta: EntityMetadata | undefined = undefined;
@@ -36,7 +36,7 @@ export class IdentityMap<E extends Entity> {
   /** Returns the entity for a tagged database ID (`b:123`) or client ID (`b#1`). */
   get(id: string): E | undefined {
     // Client IDs contain `#`, which is reserved and cannot appear in a database tag or delimiter.
-    if (id.includes(clientIdTag)) return this.#byClientId.get(id);
+    if (id.includes(clientIdTag)) return this.#byClientId?.get(id);
 
     const keyStart = taggedKeyStart(id);
     if (keyStart === -1) return undefined;
@@ -86,12 +86,12 @@ export class IdentityMap<E extends Entity> {
 
   /** Returns the entity for a client ID (`a#1`). */
   getClientId(clientId: string): E | undefined {
-    return this.#byClientId.get(clientId);
+    return this.#byClientId?.get(clientId);
   }
 
   /** Adds `entity` under its client ID (`a#1`). */
   setClientId(clientId: string, entity: E): void {
-    this.#byClientId.set(clientId, entity);
+    (this.#byClientId ??= new Map()).set(clientId, entity);
   }
 
   /**

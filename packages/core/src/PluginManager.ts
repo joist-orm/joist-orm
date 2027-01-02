@@ -179,8 +179,8 @@ export interface Plugin extends PluginMethods {}
  * zero-cost at runtime.
  */
 export class PluginManager implements Required<PluginMethods> {
-  #plugins = new Set<Plugin>();
-  readonly #pluginsByCallback: Partial<Record<keyof Plugin, Plugin[]>> = {};
+  #plugins: Set<Plugin> | undefined = undefined;
+  #pluginsByCallback: Partial<Record<keyof Plugin, Plugin[]>> | undefined = undefined;
   /**
    * Which hooks a cold field read must consider, as `hasBeforeGetField | hasCanViewEntity` bits.
    *
@@ -197,7 +197,7 @@ export class PluginManager implements Required<PluginMethods> {
 
   /** Returns whether any registered plugin implements `method`, i.e. so callers can skip building its args. */
   hasHook(method: keyof PluginMethods): boolean {
-    return this.#pluginsByCallback[method] !== undefined;
+    return this.#pluginsByCallback?.[method] !== undefined;
   }
 
   /** Makes every field and collection in this EM call `beforeGetField` and `canViewEntity` again. */
@@ -217,12 +217,14 @@ export class PluginManager implements Required<PluginMethods> {
    * @throws Error if the plugin is already registered with another EntityManager
    */
   addPlugin(plugin: Plugin) {
-    if (this.#plugins.has(plugin)) return; // if we're already added, then we can just early exit
-    this.#plugins.add(plugin);
+    const plugins = (this.#plugins ??= new Set());
+    if (plugins.has(plugin)) return; // if we're already added, then we can just early exit
+    plugins.add(plugin);
     plugin[emsSymbol].push(new WeakRef(this.em));
+    const pluginsByCallback = (this.#pluginsByCallback ??= {});
     for (const method of syncPluginMethods) {
       if (method in plugin) {
-        (this.#pluginsByCallback[method] ??= []).push(plugin);
+        (pluginsByCallback[method] ??= []).push(plugin);
         // A new plugin can hide members, even when earlier plugins allowed them.
         if (method === "canViewEntity") this.visibilityVersion++;
         // As a performance optimization, we only create the actual implementation for each method on the plugin manager
@@ -231,7 +233,7 @@ export class PluginManager implements Required<PluginMethods> {
         if (!Object.hasOwn(this, method)) {
           if (method === "canViewEntity") {
             this.canViewEntity = function (entity) {
-              for (const plugin of this.#pluginsByCallback.canViewEntity!) {
+              for (const plugin of this.#pluginsByCallback!.canViewEntity!) {
                 if (!plugin.canViewEntity!(entity)) return false;
               }
               return true;
@@ -241,7 +243,7 @@ export class PluginManager implements Required<PluginMethods> {
             this.beforeSetField = function (entity, field, newValue) {
               const formattedValue = formatBeforeSetValue(entity, field, newValue);
               const version = this.visibilityVersion;
-              for (const plugin of this.#pluginsByCallback.beforeSetField!) {
+              for (const plugin of this.#pluginsByCallback!.beforeSetField!) {
                 plugin.beforeSetField!(entity, field, formattedValue);
               }
               // Joist assigns the new value after these hooks return. If a hook calls `invalidatePermissions()`,
@@ -251,14 +253,14 @@ export class PluginManager implements Required<PluginMethods> {
           } else if (method === "canReadField") {
             // Like `canViewEntity`, every plugin must grant the read
             this.canReadField = function (entity, field) {
-              for (const plugin of this.#pluginsByCallback.canReadField!) {
+              for (const plugin of this.#pluginsByCallback!.canReadField!) {
                 if (!plugin.canReadField!(entity, field)) return false;
               }
               return true;
             };
           } else {
             this[method] = function (this: PluginManager, ...args: any[]) {
-              for (const plugin of this.#pluginsByCallback[method]!) {
+              for (const plugin of this.#pluginsByCallback![method]!) {
                 (plugin[method] as (...args: any[]) => unknown)(...args);
               }
             };
@@ -268,11 +270,11 @@ export class PluginManager implements Required<PluginMethods> {
     }
     for (const method of asyncPluginMethods) {
       if (method in plugin) {
-        (this.#pluginsByCallback[method] ??= []).push(plugin);
+        (pluginsByCallback[method] ??= []).push(plugin);
         // Validate-phase plugin hooks are intentionally awaited without making hot-path hooks async.
         if (!Object.hasOwn(this, method)) {
           this[method] = async function (this: PluginManager, ...args: any[]) {
-            for (const plugin of this.#pluginsByCallback[method]!) {
+            for (const plugin of this.#pluginsByCallback![method]!) {
               await (plugin[method] as (...args: any[]) => Promise<void> | void)(...args);
             }
           };
@@ -284,10 +286,11 @@ export class PluginManager implements Required<PluginMethods> {
   }
 
   get plugins(): readonly Plugin[] {
-    return [...this.#plugins];
+    return this.#plugins ? [...this.#plugins] : [];
   }
 
   cloneTo(other: PluginManager) {
+    if (!this.#plugins) return;
     this.#plugins
       .values()
       .map((plugin) => plugin.maybeCloneForNewEm())

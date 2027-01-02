@@ -369,6 +369,22 @@ export function peekCompiledM2o(entity: Entity, step: CompiledM2oStep, api: Enti
 }
 
 /**
+ * Returns whether `entity` is persisted and already has `hint` loaded for `em.populate`.
+ *
+ * Unlike `isLoaded`, this returns `false` for new entities and for non-loadable keys such as
+ * `{ firstName: {} }` (see `areAllLoadedForPopulate`).
+ */
+export function isEntityLoadedForPopulate<T extends Entity, H extends LoadHint<T>>(entity: T, hint: H): boolean {
+  const data = getInstanceData(entity);
+  // New entities must go through `populateBatchLoader` so derived fields and relations run `load()`.
+  if (data.isNewEntity) return false;
+  const api = getEmInternalApi(data.em);
+  const noBeforeGetField = (api.pluginManager.fieldReadHooks & hasBeforeGetField) === 0;
+  const flags = INCLUDE_SOFT_DELETED | REQUIRE_LOADABLE_KEYS | (noBeforeGetField ? PEEK_M2O : 0);
+  return isPlanLoaded(entity, compileHintPlan(data.metadata, hint), api, flags);
+}
+
+/**
  * Returns whether every entity in `entities` is persisted and already has `hint` loaded.
  *
  * Unlike `isLoaded`, this returns `false` for non-loadable keys instead of skipping them. `ReactiveField.load`
@@ -380,6 +396,7 @@ export function areAllLoadedForPopulate<T extends Entity, H extends LoadHint<T>>
   hint: H,
 ): boolean {
   if (entities.length === 0) return true;
+  if (entities.length === 1) return isEntityLoadedForPopulate(entities[0], hint);
   const firstData = getInstanceData(entities[0]);
   // New entities must go through `populateBatchLoader` so derived fields and relations run `load()`.
   if (firstData.isNewEntity) return false;

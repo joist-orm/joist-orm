@@ -353,23 +353,18 @@ export class ConfigApi<T extends Entity, C> {
     this.#ensureUniqueReactionName(name, "addReaction");
     // Cache load hints per-meta because CTI subtypes may resolve `hint` to different
     // load hints (e.g. an AsyncProperty overridden in the subtype with subtype-only relations).
-    const loadHints = new Map<EntityMetadata, { hint: LoadHint<T>; evaluation: EvaluationSlot }>();
-    async function wrappedFn(entity: T, ctx: C) {
-      const meta = getMetadata(entity);
-      let prepared = loadHints.get(meta);
-      if (prepared === undefined) {
-        prepared = {
-          hint: convertToLoadHint<T>(meta, hint),
-          evaluation: new EvaluationSlot(`${meta.type}.${name}`),
-        };
-        loadHints.set(meta, prepared);
-      }
-      const loadHint = prepared.hint;
-      if (Object.keys(loadHint).length > 0) {
-        await entity.em.populate(entity, loadHint);
-      }
-      if (opts.assertUnchanged) assertHintUnchanged(entity, loadHint);
+    const loadHints = new Map<EntityMetadata, PreparedHint<T>>();
+    function runReaction(entity: T, ctx: C, prepared: PreparedHint<T>): MaybePromise<unknown> {
+      if (opts.assertUnchanged) assertHintUnchanged(entity, prepared.hint);
       return invokeReaction(entity as Loaded<T, H>, fn, ctx, prepared.evaluation);
+    }
+    function wrappedFn(entity: T, ctx: C): MaybePromise<unknown> {
+      const prepared = getPreparedHint(loadHints, getMetadata(entity), hint, name);
+      if (prepared.hasLoadHint) {
+        const loading = getEmInternalApi(entity.em).populateIfUnloaded(entity, prepared.hint);
+        if (loading !== undefined) return loading.then(() => runReaction(entity, ctx, prepared));
+      }
+      return runReaction(entity, ctx, prepared);
     }
     this.__data.reactions.push({ name, fn: wrappedFn, hint, runOnce });
   }
@@ -837,22 +832,9 @@ function pushValidationRule<T extends Entity>(
     const hint = ruleOrHint;
     // Cache load hints per-meta because CTI subtypes may resolve `hint` to different
     // load hints (e.g. an AsyncProperty overridden in the subtype with subtype-only relations).
-    const loadHints = new Map<EntityMetadata, { hint: LoadHint<T>; evaluation: EvaluationSlot }>();
-    async function fn(entity: T) {
-      const meta = getMetadata(entity);
-      let prepared = loadHints.get(meta);
-      if (prepared === undefined) {
-        prepared = {
-          hint: convertToLoadHint<T>(meta, hint),
-          evaluation: new EvaluationSlot(`${meta.type}.${name}`),
-        };
-        loadHints.set(meta, prepared);
-      }
-      const loadHint = prepared.hint;
-      if (Object.keys(loadHint).length > 0) {
-        await entity.em.populate(entity, loadHint);
-      }
-      if (opts.assertUnchanged) assertHintUnchanged(entity, loadHint);
+    const loadHints = new Map<EntityMetadata, PreparedHint<T>>();
+    function runRule(entity: T, prepared: PreparedHint<T>): MaybePromise<ValidationRuleResult> {
+      if (opts.assertUnchanged) assertHintUnchanged(entity, prepared.hint);
       // Population is prerequisite work, not part of evaluating the application's rule.
       const metrics = getEmInternalApi(entity.em).metrics;
       if (!metrics) return maybeRule!(entity);
@@ -868,8 +850,42 @@ function pushValidationRule<T extends Entity>(
       }
       return metrics.finish(totals, started, value);
     }
+    function fn(entity: T): MaybePromise<ValidationRuleResult> {
+      const prepared = getPreparedHint(loadHints, getMetadata(entity), hint, name);
+      if (prepared.hasLoadHint) {
+        const loading = getEmInternalApi(entity.em).populateIfUnloaded(entity, prepared.hint);
+        if (loading !== undefined) return loading.then(() => runRule(entity, prepared));
+      }
+      return runRule(entity, prepared);
+    }
     rules.push({ name, fn, hint });
   }
+}
+
+type PreparedHint<T extends Entity> = {
+  hint: LoadHint<T>;
+  hasLoadHint: boolean;
+  evaluation: EvaluationSlot;
+};
+
+/** Returns the cached `LoadHint` and metric slot for `meta`, computing them once per subtype. */
+function getPreparedHint<T extends Entity>(
+  cache: Map<EntityMetadata, PreparedHint<T>>,
+  meta: EntityMetadata,
+  hint: ReactiveHint<T>,
+  name: string,
+): PreparedHint<T> {
+  let prepared = cache.get(meta);
+  if (prepared === undefined) {
+    const loadHint = convertToLoadHint<T>(meta, hint);
+    prepared = {
+      hint: loadHint,
+      hasLoadHint: Object.keys(loadHint).length > 0,
+      evaluation: new EvaluationSlot(`${meta.type}.${name}`),
+    };
+    cache.set(meta, prepared);
+  }
+  return prepared;
 }
 
 /**

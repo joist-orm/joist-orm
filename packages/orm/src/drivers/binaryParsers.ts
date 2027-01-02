@@ -1,3 +1,15 @@
+/**
+ * Hot-path design notes for maintainers (inspired by
+ * https://adventures.nodeland.dev/archive/you-can-just-optimize-your-javascript/):
+ *
+ * `WireRowData` calls these decoders on every cold field read, so they avoid Node `Buffer` and `BigInt` overhead:
+ * - Read fixed-width integers with inline byte shifts (`readInt32BE`, `readUInt32BE`, `readInt16BE`) because
+ *   `WireRowData` already validates each cell's bounds, letting us skip `Buffer.read*` bounds checks.
+ * - Use 53-bit safe-integer fast paths for `int8`, `time`, and normal timestamps (~1755-2245 AD) so common
+ *   values allocate no `BigInt`s, falling back to `readBigInt64BE` only near the edges.
+ * - Avoid intermediate allocations on hot types: decode short ASCII strings in JS (`decodeUtf8`), format UUIDs
+ *   with a lookup table (`HEX_BYTES`), cache native enum labels, and construct `Temporal` objects directly.
+ */
 import { requireTemporal } from "joist-core";
 
 /**
@@ -238,8 +250,9 @@ export function registerTemporalBinaryParsers(): void {
   setBinaryTypeParser(oids.TIMESTAMPTZ, (chunk, start) => {
     const pgMicros = chunk.readBigInt64BE(start);
     if (pgMicros === INFINITY_US || pgMicros === NEG_INFINITY_US) failTemporalInfinity("timestamptz");
-    const instant = t.Instant.fromEpochNanoseconds((pgMicros + PG_EPOCH_US) * 1000n);
-    return instant.toZonedDateTimeISO(sessionTimeZone);
+    // Construct `ZonedDateTime` directly instead of going through `Instant.fromEpochNanoseconds().toZonedDateTimeISO()`
+    // to skip allocating an intermediate `Temporal.Instant`.
+    return new t.ZonedDateTime((pgMicros + PG_EPOCH_US) * 1000n, sessionTimeZone);
   });
 }
 
@@ -590,7 +603,13 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-/** Decodes `length` UTF-8 bytes from `chunk` at `start`. */
+/**
+ * Decodes `length` UTF-8 bytes from `chunk` at `start`.
+ *
+ * Hand-coded instead of `chunk.toString("utf8", start, start + length)` because short ASCII strings (<= 16 bytes,
+ * such as IDs, codes, and short names) decode faster in JS with `String.fromCharCode` than crossing into C++,
+ * while longer or non-ASCII slices call `utf8Slice` directly to skip `Buffer.prototype.toString`'s encoding dispatch.
+ */
 export function decodeUtf8(chunk: Buffer, start: number, length: number): string {
   if (length === 0) return "";
   // Decode short ASCII strings (1-16 bytes) in JS with `String.fromCharCode` to skip `utf8Slice`'s C++ call overhead.

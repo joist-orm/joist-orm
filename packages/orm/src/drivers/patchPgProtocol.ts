@@ -74,6 +74,7 @@ export class LazyDataRowMessage {
     const fields = new Array(fieldCount);
     let pos = this.offset + 2;
     for (let i = 0; i < fieldCount; i++) {
+      // Inline big-endian `readInt32BE` so classic row decoding skips `Buffer.readInt32BE`'s bounds check on every cell.
       const len = (bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3];
       pos += 4;
       if (len === -1) {

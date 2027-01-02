@@ -25,10 +25,16 @@ import pg, { type DatabaseError } from "pg";
 import { builtins, getTypeParser } from "pg-types";
 import array from "postgres-array";
 
-import { getBinaryTypeParser, registerDatabaseBinaryParsers, registerTemporalBinaryParsers } from "./binaryParsers.ts";
+import {
+  decodeUtf8,
+  getBinaryRegistryVersion,
+  getBinaryTypeParser,
+  registerDatabaseBinaryParsers,
+  registerTemporalBinaryParsers,
+} from "./binaryParsers.ts";
 import { ensureLazyDataRows } from "./patchPgProtocol.ts";
 import { type Write, buildWrites, failIfRolledBack, finishWrites, toPgParams } from "./postgresSql.ts";
-import { WireRowData } from "./WireRowData.ts";
+import { type WireColumnLayout, WireRowData, buildWireColumnLayout } from "./WireRowData.ts";
 
 export interface PostgresDriverOpts {
   idAssigner?: IdAssigner;
@@ -476,6 +482,11 @@ const BINARY_BY_DEFAULT = process.env.JOIST_LAZY_BINARY !== "0";
 /** A pg Query that diverts DataRows into a {@link WireRowData} instead of a `Result`. */
 class RowDataQuery extends PgQuery {
   #wire = new WireRowData();
+  /**
+   * Holds the pg connection between `prepare` and `handleRowDescription` so a prepared binary query can cache its
+   * layout on `connection._joistLayouts`. `handleReadyForQuery` and `handleError` clear it to `undefined`.
+   */
+  #connection: any = undefined;
 
   constructor(
     sql: string,
@@ -504,11 +515,57 @@ class RowDataQuery extends PgQuery {
     return this.#wire;
   }
 
+  prepare(connection: any): void {
+    if (this.binary && this.name && this.hasBeenParsed(connection)) {
+      const cached: CachedStatementLayout | undefined = connection._joistLayouts?.[this.name];
+      if (cached !== undefined && cached.version === getBinaryRegistryVersion()) {
+        // The connection already parsed and described this statement, so reuse its column layout and skip `Describe`.
+        // If a migration later alters the table, Postgres rejects `Bind`/`Execute` with `RevalidateCachedQuery` before
+        // sending any rows, and `StatementNames.forgetIfBroken` retries unprepared with a fresh `Describe`.
+        this.#wire.setColumnLayout(cached.layout);
+        try {
+          connection.bind({
+            portal: this.portal,
+            statement: this.name,
+            values: this.values,
+            binary: true,
+            valueMapper: prepareValue,
+          });
+        } catch (err) {
+          connection.close({ type: "S", name: this.name });
+          connection.sync();
+          this.handleError(err, connection);
+          return;
+        }
+        this._getRows(connection, this.rows);
+        return;
+      }
+      this.#connection = connection;
+    } else if (this.binary && this.name) {
+      this.#connection = connection;
+    }
+    super.prepare(connection);
+  }
+
   handleRowDescription(msg: any): void {
     if (this._canceledDueToError) return;
     try {
-      // Don't call `super`, because it looks up a parser for each column to build classic rows, and we never do
-      //
+      // Don't call `super`, because it looks up a parser for each column to build classic rows, and we never do.
+      // Binary queries only consult Joist's global binary registry, so look up a cached layout by the raw
+      // `RowDescription` bytes. This avoids decoding column names and rebuilding a `Map` on every query.
+      if (this.binary && msg.bytes !== undefined) {
+        const layout = wireColumnLayoutForMessage(msg);
+        if (layout !== undefined) {
+          this.#wire.setColumnLayout(layout);
+          if (this.name && this.#connection !== undefined) {
+            (this.#connection._joistLayouts ??= Object.create(null))[this.name] = {
+              layout,
+              version: getBinaryRegistryVersion(),
+            };
+          }
+          return;
+        }
+      }
       // Resolve active text parsers through the client's TypeOverrides chain (client.js
       // injects `_types` at submit time). Binary fields use Joist's binary registry instead
       // of pg's broken binary parsing of UTF-8 strings.
@@ -541,6 +598,22 @@ class RowDataQuery extends PgQuery {
     } catch (err) {
       this._canceledDueToError = err;
     }
+  }
+
+  /** Ignores CommandComplete tags because `RowDataQuery` never reads `this._result.rowCount` or `command`. */
+  handleCommandComplete(): void {}
+
+  handleError(err: unknown, connection: any): void {
+    this.#connection = undefined;
+    if (this.name && connection?._joistLayouts) {
+      delete connection._joistLayouts[this.name];
+    }
+    super.handleError(err, connection);
+  }
+
+  handleReadyForQuery(connection: any): void {
+    this.#connection = undefined;
+    super.handleReadyForQuery(connection);
   }
 }
 
@@ -623,9 +696,83 @@ export function pgColumnDecoders(
   });
 }
 
+/**
+ * A column layout cached per prepared statement on a pg `Connection` so repeated runs skip `Describe`.
+ *
+ * `version` matches `getBinaryRegistryVersion()` so parser updates invalidate the entry.
+ */
+type CachedStatementLayout = {
+  readonly layout: WireColumnLayout;
+  readonly version: number;
+};
+
 /** Builds a text-format cell decoder: utf8-slice the cell bytes into the active text parser. */
 function textCellDecoder(parse: (value: any) => any): (chunk: Buffer, start: number, length: number) => any {
-  return (chunk, start, length) => parse(chunk.toString("utf8", start, start + length));
+  return (chunk, start, length) => parse(decodeUtf8(chunk, start, length));
+}
+
+// A direct-mapped cache of binary `RowDescription` layouts indexed by raw wire bytes. The size must stay a power of two for the bitmask.
+const ROW_DESC_CACHE_SIZE = 128;
+const ROW_DESC_CACHE_MASK = ROW_DESC_CACHE_SIZE - 1;
+const rowDescCacheBytes = new Array<Buffer | undefined>(ROW_DESC_CACHE_SIZE);
+const rowDescCacheLayouts = new Array<WireColumnLayout | undefined>(ROW_DESC_CACHE_SIZE);
+let rowDescCacheVersion = -1;
+
+/**
+ * Returns a cached (or newly parsed) immutable {@link WireColumnLayout} for a binary `RowDescription` message.
+ *
+ * Returns `undefined` if any column uses text format or if the payload is truncated, so the caller falls back
+ * to `pgColumnDecoders` and `TypeOverrides`.
+ */
+function wireColumnLayoutForMessage(msg: {
+  bytes: Buffer;
+  offset: number;
+  length: number;
+  fields: Array<{ name: string; dataTypeID: number; format?: string }>;
+}): WireColumnLayout | undefined {
+  const version = getBinaryRegistryVersion();
+  if (rowDescCacheVersion !== version) {
+    rowDescCacheBytes.fill(undefined);
+    rowDescCacheLayouts.fill(undefined);
+    rowDescCacheVersion = version;
+  }
+  const { bytes, offset } = msg;
+  const payloadLength = msg.length - 4;
+  const end = offset + payloadLength;
+  if (payloadLength < 2 || end > bytes.length) return undefined;
+
+  // Hash 4-byte words with FNV-1a to pick a cache slot, then compare the exact bytes below before returning a hit.
+  let hash = payloadLength;
+  let p = offset;
+  const end4 = end - 3;
+  for (; p < end4; p += 4) {
+    hash = Math.imul(hash ^ ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]), 0x01000193);
+  }
+  for (; p < end; p++) {
+    hash = Math.imul(hash ^ bytes[p], 0x01000193);
+  }
+  const slot = hash & ROW_DESC_CACHE_MASK;
+  const cachedBytes = rowDescCacheBytes[slot];
+  if (
+    cachedBytes !== undefined &&
+    cachedBytes.length === payloadLength &&
+    cachedBytes.compare(bytes, offset, end) === 0
+  ) {
+    return rowDescCacheLayouts[slot];
+  }
+
+  // Copy the raw payload bytes before reading `msg.fields`, because `LazyRowDescriptionMessage.fields` clears `msg.bytes`.
+  const copy = Buffer.allocUnsafe(payloadLength);
+  bytes.copy(copy, 0, offset, end);
+  const fields = msg.fields;
+  // Text-format columns need the client's `TypeOverrides` chain, so let the caller decode them via `pgColumnDecoders`.
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].format !== "binary") return undefined;
+  }
+  const layout = buildWireColumnLayout(pgColumnDecoders(fields));
+  rowDescCacheBytes[slot] = copy;
+  rowDescCacheLayouts[slot] = layout;
+  return layout;
 }
 
 /** Warns once when lazyRows degrades to classic rows for an unsupported client, i.e. pg-native. */
@@ -685,9 +832,10 @@ function encodeIfArray(value: unknown): unknown {
 
 /** Returns `values` as a Postgres array literal, i.e. `{"a",NULL}`, or undefined if node-pg should encode them. */
 function encodeArray(values: readonly unknown[]): string | undefined {
-  // Tracks whether any element is a string (needs quoting) or `null` (needs `"NULL"`), so all-number and
-  // all-boolean arrays can skip the `.map(...)` copy below.
+  // Track whether elements need quoting (`string`) or `"NULL"` (`null`), and whether every element is a string.
+  // All-number, all-boolean, and all-string arrays then skip the `.map(...)` copy below.
   let needsMapping = false;
+  let allStrings = values.length > 0;
   for (let i = 0; i < values.length; i++) {
     const value = values[i];
     if (typeof value === "string") {
@@ -697,7 +845,10 @@ function encodeArray(values: readonly unknown[]): string | undefined {
       needsMapping = true;
     } else if (value === null) {
       needsMapping = true;
-    } else if (typeof value !== "number" && typeof value !== "boolean") {
+      allStrings = false;
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      allStrings = false;
+    } else {
       // I.e. a `text[]` column's nested arrays, or a `bytea` column's `Buffer`s. Dates in entity columns are already
       // strings by now, because `DateSerde` calls `toISOString`, but `executeQuery` callers can still pass a `Date`.
       return undefined;
@@ -708,6 +859,8 @@ function encodeArray(values: readonly unknown[]): string | undefined {
   // `values.join(",")` already formats numbers, booleans, and empty arrays, so skip the `.map(...)` copy (i.e. on
   // numeric ID arrays).
   if (!needsMapping) return `{${values.join(",")}}`;
+  // For NOT NULL string/timestamp/uuid columns, joining with `","` quotes every element without a `.map(...)` copy.
+  if (allStrings) return `{"${values.join('","')}"}`;
   // Quote strings, because Postgres reads an unquoted `b,c` as two elements, and an unquoted `NULL` as a null
   const elements = values.map((value) => (value === null ? "NULL" : typeof value === "string" ? `"${value}"` : value));
   return `{${elements.join(",")}}`;

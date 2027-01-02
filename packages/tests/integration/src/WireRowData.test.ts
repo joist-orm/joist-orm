@@ -219,6 +219,129 @@ describe("WireRowData", () => {
       const [classic, lazy] = await classicAndLazy(sql);
       expect(lazy.toRow(0)).toEqual(classic[0]);
     });
+
+    it("decodes empty, short, long, and multi-byte UTF-8 strings to match classic rows", async () => {
+      // Given strings covering lengths 0..17 in ASCII plus multi-byte UTF-8 and emoji
+      const sql = `
+        select
+          '' as len0,
+          'a' as len1,
+          'ab' as len2,
+          'abcd' as len4,
+          'abcdefgh' as len8,
+          'abcdefghijkl' as len12,
+          'abcdefghijklmnop' as len16,
+          'abcdefghijklmnopq' as len17,
+          'café' as accent_short,
+          '🚀' as emoji,
+          'héllo wörld 亜 🚀!' as utf8_long
+      `;
+      // When the query runs through classic and binary lazy paths
+      const [classic, lazy] = await classicAndLazy(sql);
+      // Then every string decodes identically to classic rows
+      expect(lazy.toRow(0)).toEqual(classic[0]);
+    });
+
+    it("decodes extreme int8, timestamp, and multi-dimensional array values to match classic rows", async () => {
+      // Given int8 values around 53-bit and 64-bit bounds, pre-1970 and year-2300 timestamps, and nested and empty arrays
+      const sql = `
+        select
+          0::int8 as i_zero,
+          (-1)::int8 as i_neg1,
+          4294967296::int8 as i_pow32,
+          (-4294967296)::int8 as i_neg_pow32,
+          9007199254740991::int8 as i_max_safe,
+          (-9007199254740991)::int8 as i_min_safe,
+          9007199254740993::int8 as i_over_safe,
+          (-9007199254740993)::int8 as i_under_safe,
+          9223372036854775807::int8 as i_max_i64,
+          (-9223372036854775808)::int8 as i_min_i64,
+          '1969-12-31T23:59:59.999999Z'::timestamptz as ts_pre_epoch_999,
+          '1969-12-31T23:59:59.000001Z'::timestamptz as ts_pre_epoch_001,
+          '1970-01-01T00:00:00Z'::timestamptz as ts_epoch,
+          '2300-01-01T00:00:00.123456Z'::timestamptz as ts_far_future,
+          '1969-12-31 23:59:59.999999'::timestamp as local_pre_epoch,
+          '2300-01-01 00:00:00.123456'::timestamp as local_far_future,
+          array[[1, 2], [3, null]]::int4[][] as nested_array,
+          array[]::text[] as empty_array
+      `;
+      // When we run the query through the classic and binary lazy paths
+      const [classic, lazy] = await classicAndLazy(sql);
+      // Then every value matches classic text parsing
+      expect(lazy.toRow(0)).toEqual(classic[0]);
+    });
+
+    it("decodes repeated ASCII and non-ASCII Postgres enum values to match classic rows", async () => {
+      // Given a temporary Postgres enum with both ASCII and non-ASCII labels
+      await pool.query("drop type if exists wire_row_test_enum");
+      await pool.query("create type wire_row_test_enum as enum ('DRAFT', 'PUBLISHED', 'café')");
+      const client = await pool.connect();
+      try {
+        // And we register database binary parsers for that enum OID
+        await registerDatabaseBinaryParsers(client);
+        const sql = `
+          select (array['DRAFT', 'PUBLISHED', 'café'])[1 + (i % 3)]::wire_row_test_enum as status
+          from generate_series(1, 12) i
+        `;
+        // When we decode repeated rows through classic and binary lazy paths
+        const classic = (await client.query(sql)).rows;
+        const lazy = await executeRowDataQuery(client, sql, []);
+        // Then every row matches classic decoding
+        expect(lazy.toRows()).toEqual(classic);
+      } finally {
+        client.release();
+        await pool.query("drop type if exists wire_row_test_enum");
+      }
+    });
+
+    it("round-trips empty, short, long, and multi-byte string bindings intact", async () => {
+      // Given bindings spanning empty, short ASCII, longer ASCII, multi-byte UTF-8, emoji, and strings over 64 KiB
+      const bindings = ["", "a", "abcdefghijkl", "abcdefghijklm", "café wörld 🚀", "x".repeat(65_537)];
+      const sql =
+        "select $1::text as b0, $2::text as b1, $3::text as b2, $4::text as b3, $5::text as b4, $6::text as b5";
+      // When we send the bindings through classic and lazy queries
+      const [classic, lazy] = await classicAndLazy(sql, bindings);
+      // Then Postgres receives and returns every binding intact
+      const expected = {
+        b0: bindings[0],
+        b1: bindings[1],
+        b2: bindings[2],
+        b3: bindings[3],
+        b4: bindings[4],
+        b5: bindings[5],
+      };
+      expect(classic[0]).toEqual(expected);
+      expect(lazy.toRow(0)).toEqual(expected);
+    });
+
+    it("skips Describe when reusing a prepared binary query and invalidates cached layouts on setBinaryTypeParser", async () => {
+      // Given a single connection that runs a named prepared query in binary mode
+      const client = await pool.connect();
+      const int4 = pg.types.builtins.INT4;
+      const original = getBinaryTypeParser(int4)!;
+      const describeSpy = jest.spyOn((client as any).connection, "describe");
+      try {
+        const sql = "select $1::int4 as n, 'ok'::text as label";
+        const name = "wire_row_skip_describe_test";
+        // When the prepared query runs twice on the same connection
+        const first = await executeRowDataQuery(client, sql, [1], name);
+        const second = await executeRowDataQuery(client, sql, [2], name);
+        // Then the first run describes the statement, the second skips Describe, and both return the expected rows
+        expect(first.toRow(0)).toEqual({ n: 1, label: "ok" });
+        expect(second.toRow(0)).toEqual({ n: 2, label: "ok" });
+        expect(describeSpy).toHaveBeenCalledTimes(1);
+        // When we register a binary parser override for INT4 and run the query again
+        setBinaryTypeParser(int4, (chunk, start) => chunk.readInt32BE(start) * 10);
+        const third = await executeRowDataQuery(client, sql, [3], name);
+        // Then the next run re-describes the statement and decodes with the new parser
+        expect(third.toRow(0)).toEqual({ n: 30, label: "ok" });
+        expect(describeSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        describeSpy.mockRestore();
+        setBinaryTypeParser(int4, original);
+        client.release();
+      }
+    });
   });
 
   describe("boundaries and validation", () => {

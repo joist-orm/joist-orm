@@ -43,8 +43,11 @@ const COMPACT_THRESHOLD = 0.2;
  */
 const SCAN_CURSOR_MIN_ORDINAL = 8;
 
+/** Shared empty slice table used before the first `addRow` so zero-row queries allocate no `Uint32Array`. */
 const EMPTY_SLICES: Uint32Array<ArrayBufferLike> = new Uint32Array(0);
+/** Shared empty field list used until `setColumnLayout` or `setColumnDecoders` runs. */
 const EMPTY_FIELDS: readonly WireColumn[] = [];
+/** Shared empty column lookup map used until `setColumnLayout` or `setColumnDecoders` runs. */
 const EMPTY_COLUMNS: ReadonlyMap<string, WireColumn> = new Map();
 
 /** Builds an immutable {@link WireColumnLayout} in one pass over `fields`. */

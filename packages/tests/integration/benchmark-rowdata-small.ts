@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 
 import { PojoRowData, setDefaultEntityLimit } from "joist-orm";
 
-import { pgColumnDecoders } from "../../orm/build/drivers/PostgresDriver";
+import { pgColumnDecoders } from "../../orm/build/drivers/pgRowDataQuery";
 // WireRowData is deliberately not public API; this benchmark reaches into the build directly
 import { WireRowData } from "../../orm/build/drivers/WireRowData";
 import { Author } from "./src/entities";

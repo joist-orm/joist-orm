@@ -388,19 +388,22 @@ function readField(
   isInternal: boolean,
   index: number,
 ): any {
-  // Only trusted callers can reuse a trusted read. Untrusted callers still need to run the hooks.
-  // Check the bit first to avoid a context lookup on most reads. Only visibility-aware EMs set it.
-  if (
-    hasReadField(instanceData.trustedReadFields, instanceData.trustedReadFieldsExtra, index) &&
-    isInTrustedContext()
-  ) {
-    return instanceData.data[fieldName];
-  }
-
   const { em, metadata } = instanceData;
   // Once the field is warm, generated getters and getFieldByIndex skip this plugin lookup.
   const plugins = getEmInternalApi(em).pluginManager;
-  const isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
+  let isOutermostRead = true;
+  // Only check trusted reads and run hooks when a plugin hooks field reads or entity visibility.
+  if (plugins.fieldReadHooks !== 0) {
+    // Only trusted callers can reuse a trusted read. Untrusted callers still need to run the hooks.
+    // Check the bit first to avoid a context lookup on most reads. Only visibility-aware EMs set it.
+    if (
+      hasReadField(instanceData.trustedReadFields, instanceData.trustedReadFieldsExtra, index) &&
+      isInTrustedContext()
+    ) {
+      return instanceData.data[fieldName];
+    }
+    isOutermostRead = runFieldReadHooks(entity, instanceData, fieldName, index, plugins);
+  }
 
   const field = metadata.fieldsByIndex![index];
   if (!isInternal && field?.assertUnchanged) em.assertUnchanged(entity);
@@ -415,7 +418,12 @@ function readField(
   // Other unset new fields stay cold: inserts may supply defaults later, without a read
   // turning into an explicit `undefined` for defaults/isFieldSet.
   if (isOutermostRead && (fieldName === "id" || fieldName in data) && (!isInternal || !field?.assertUnchanged)) {
-    markReadField(entity, instanceData, index, plugins.fieldReadHooks);
+    const currentHooks = plugins.fieldReadHooks;
+    if (currentHooks === 0) {
+      setFieldReadBit(entity, index);
+    } else {
+      markReadField(entity, instanceData, index, currentHooks);
+    }
   }
   return data[fieldName];
 }
@@ -485,19 +493,32 @@ function markReadField(entity: Entity, instanceData: InstanceData, index: number
       extra[extraWord] = (extra[extraWord] ?? 0) | bit;
     }
   } else if (!(isVisibilityAware && instanceData.isNewEntity)) {
-    const word = index >>> 5;
-    setFieldReadWord(entity, word, getFieldReadWord(entity, word) | (1 << (index & 31)));
+    setFieldReadBit(entity, index);
   }
+}
+
+/** Sets `index`'s bit in one of `entity`'s warm-read words. */
+function setFieldReadBit(entity: Entity, index: number): void {
+  const word = index >>> 5;
+  const bit = 1 << (index & 31);
+  // Access words 0 and 1 by name so V8 skips dynamic keyed lookups for types with <= 64 fields.
+  if (word === 0) stateOf(entity).__readFields |= bit;
+  else if (word === 1) stateOf(entity).__readFields1 |= bit;
+  else stateOf(entity)[readWordName(word)] |= bit;
 }
 
 /** Reads the same warm-read words used by generated getters. */
 function getFieldReadWord(entity: Entity, word: number): number {
+  if (word === 0) return stateOf(entity).__readFields;
+  if (word === 1) return stateOf(entity).__readFields1;
   return stateOf(entity)[readWordName(word)];
 }
 
 /** Updates a warm-read word without exposing an entity API. */
 function setFieldReadWord(entity: Entity, word: number, value: number): void {
-  stateOf(entity)[readWordName(word)] = value;
+  if (word === 0) stateOf(entity).__readFields = value;
+  else if (word === 1) stateOf(entity).__readFields1 = value;
+  else stateOf(entity)[readWordName(word)] = value;
 }
 
 /** Marks that the field's read hooks are running; returns false if they already were. */

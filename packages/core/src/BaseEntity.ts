@@ -139,7 +139,12 @@ export abstract class BaseEntity<
     // An instance from `newEntity`'s allocator inherits `constructor` from `Author.prototype`, so this
     // reads `Author`'s metadata.
     const metadata = (this.constructor as unknown as { metadata: EntityMetadata }).metadata;
-    for (let word = 0; word < metadata.fieldReadWordCount; word++) stateOf(this)[readWordName(word)] = 0;
+    // Assign `__readFields` and `__readFields1` as named properties so V8 skips dynamic keyed
+    // stores for types with <= 64 fields.
+    const wordCount = metadata.fieldReadWordCount;
+    if (wordCount >= 1) this.__readFields = 0;
+    if (wordCount >= 2) stateOf(this).__readFields1 = 0;
+    for (let word = 2; word < wordCount; word++) stateOf(this)[readWordName(word)] = 0;
 
     // Add `__taggedId` only to tagged-string entity types, so other entity types stay smaller
     if (metadata.idType === "tagged-string") this.__taggedId = undefined;

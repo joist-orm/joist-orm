@@ -7,12 +7,25 @@ import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata
 import { getLazyFields, getTransientFields } from "src/getProperties.ts";
 import { fail, hasAnyKey } from "src/utils.ts";
 
-// `newEntity` caches each entity constructor's allocator under this key. A constructor with an
+// `getAllocator` caches each entity constructor's allocator under this key. A constructor with an
 // allocator also has our relation getters installed.
 const allocatorSymbol = Symbol("allocator");
 
-/** `newEntity` constructs one entity type's instances with this class; see `newAllocator`. */
-type Allocator = new (em: EntityManager, isNew: boolean) => Entity;
+/** Constructs one entity type's instances with lazy relations; see `newAllocator`. */
+export type Allocator<T extends Entity = Entity> = new (em: EntityManager, isNew: boolean) => T;
+
+/**
+ * Returns the cached allocator class for `cstr`, installing lazy relation getters on first use.
+ *
+ * Batch hydration calls this once per query to avoid looking up the allocator on every row.
+ */
+export function getAllocator<T extends Entity>(cstr: EntityConstructor<T>): Allocator<T> {
+  // Check for an own property, because a subtype like `SmallPublisher` inherits `Publisher`'s static
+  // fields. Without this check, `SmallPublisher` would reuse `Publisher`'s allocator and get
+  // `Publisher` instances.
+  if (!Object.hasOwn(cstr, allocatorSymbol)) (cstr as any)[allocatorSymbol] = newAllocator(cstr);
+  return (cstr as any)[allocatorSymbol] as Allocator<T>;
+}
 
 /**
  * Constructs an instance of `cstr` but with relations all made lazy.
@@ -21,11 +34,7 @@ type Allocator = new (em: EntityManager, isNew: boolean) => Entity;
  * like `books = hasMany()` never run; see `newAllocator`.
  */
 export function newEntity<T extends Entity>(em: EntityManager, cstr: EntityConstructor<T>, isNew: boolean): T {
-  // Check for an own property, because a subtype like `SmallPublisher` inherits `Publisher`'s static
-  // fields. Without this check, `SmallPublisher` would reuse `Publisher`'s allocator and get
-  // `Publisher` instances.
-  if (!Object.hasOwn(cstr, allocatorSymbol)) (cstr as any)[allocatorSymbol] = newAllocator(cstr);
-  return new (cstr as any)[allocatorSymbol](em, isNew) as T;
+  return new (getAllocator(cstr))(em, isNew);
 }
 
 /**

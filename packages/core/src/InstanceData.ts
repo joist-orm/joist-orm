@@ -142,9 +142,9 @@ export class InstanceData {
   /** A pointer to our entity type's metadata. */
   readonly metadata: EntityMetadata;
   /** The as-loaded database row, i.e. our `rowIndex`-th row within our query's `RowData` result. */
-  rowData: RowData = emptyRowData;
+  rowData: RowData;
   /** Our row's index within `rowData`; see {@link RowData}. */
-  rowIndex: number = 0;
+  rowIndex: number;
   /**
    * The entity's `__values` bag; see `EntityState.__values`.
    *
@@ -212,10 +212,20 @@ export class InstanceData {
   }
 
   /** Creates the `InstanceData` for `entity`, whose `__values` bag is `data`. */
-  constructor(em: EntityManager, entity: Entity, metadata: EntityMetadata, data: Record<string, any>, isNew: boolean) {
+  constructor(
+    em: EntityManager,
+    entity: Entity,
+    metadata: EntityMetadata,
+    data: Record<string, any>,
+    isNew: boolean,
+    rowData: RowData = emptyRowData,
+    rowIndex: number = 0,
+  ) {
     this.entity = entity;
     this.em = em;
     this.metadata = metadata;
+    this.rowData = rowData;
+    this.rowIndex = rowIndex;
     this.data = data;
     if (isNew) {
       // The `BaseEntity` constructor already set `__flags` to 0, so we assign the new bits without

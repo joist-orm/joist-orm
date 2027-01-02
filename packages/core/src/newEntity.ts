@@ -5,6 +5,7 @@ import { type Entity } from "src/Entity.ts";
 import { type EntityConstructor, type EntityManager } from "src/EntityManager.ts";
 import { type EntityMetadata, type Field, getMetadata } from "src/EntityMetadata.ts";
 import { getLazyFields, getTransientFields } from "src/getProperties.ts";
+import { type RowData } from "src/RowData.ts";
 import { fail, hasAnyKey } from "src/utils.ts";
 
 // `getAllocator` caches each entity constructor's allocator under this key. A constructor with an
@@ -12,7 +13,10 @@ import { fail, hasAnyKey } from "src/utils.ts";
 const allocatorSymbol = Symbol("allocator");
 
 /** Constructs one entity type's instances with lazy relations; see `newAllocator`. */
-export type Allocator<T extends Entity = Entity> = new (em: EntityManager, isNew: boolean) => T;
+export interface Allocator<T extends Entity = Entity> {
+  new (em: EntityManager, isNew: true): T;
+  new (em: EntityManager, isNew: false, rowData: RowData, rowIndex: number): T;
+}
 
 /**
  * Returns the cached allocator class for `cstr`, installing lazy relation getters on first use.
@@ -33,8 +37,23 @@ export function getAllocator<T extends Entity>(cstr: EntityConstructor<T>): Allo
  * We call `new` on the type's allocator instead of `new cstr(...)`, so the instance-level fields
  * like `books = hasMany()` never run; see `newAllocator`.
  */
-export function newEntity<T extends Entity>(em: EntityManager, cstr: EntityConstructor<T>, isNew: boolean): T {
-  return new (getAllocator(cstr))(em, isNew);
+export function newEntity<T extends Entity>(em: EntityManager, cstr: EntityConstructor<T>, isNew: true): T;
+export function newEntity<T extends Entity>(
+  em: EntityManager,
+  cstr: EntityConstructor<T>,
+  isNew: false,
+  rowData: RowData,
+  rowIndex: number,
+): T;
+export function newEntity<T extends Entity>(
+  em: EntityManager,
+  cstr: EntityConstructor<T>,
+  isNew: boolean,
+  rowData?: RowData,
+  rowIndex?: number,
+): T {
+  const allocator = getAllocator(cstr);
+  return isNew ? new allocator(em, true) : new allocator(em, false, rowData!, rowIndex!);
 }
 
 /**
@@ -54,7 +73,13 @@ function newAllocator(cstr: EntityConstructor<any>): Allocator {
   if (meta.ctiAbstract) fail(`Cannot create an instance of abstract entity ${meta.type}`);
   moveRelationsToGetters(cstr);
 
-  const allocator: any = class extends (BaseEntity as any) {};
+  // We define an explicit constructor so V8 does not generate a default `constructor(...args) { super(...args); }`
+  // wrapper. We also pass `meta` from the closure so `BaseEntity` skips looking up `this.constructor.metadata`.
+  const allocator: any = class extends (BaseEntity as any) {
+    constructor(em: EntityManager, isNew: boolean, rowData?: RowData, rowIndex?: number) {
+      super(em, isNew, meta, rowData, rowIndex);
+    }
+  };
   // Delete the allocator's own `constructor` so that `author.constructor` resolves to `Author` through the prototype
   delete allocator.prototype.constructor;
   Object.setPrototypeOf(allocator.prototype, cstr.prototype);

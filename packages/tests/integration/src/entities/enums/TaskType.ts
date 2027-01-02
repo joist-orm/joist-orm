@@ -14,6 +14,12 @@ const details: Record<TaskType, TaskTypeDetails> = {
   [TaskType.Third]: { id: 3, code: TaskType.Third, name: "Third" },
 };
 
+const detailsById: Record<number, TaskTypeDetails> = {
+  1: details[TaskType.Old],
+  2: details[TaskType.New],
+  3: details[TaskType.Third],
+};
+
 export const TaskTypeDetails = {
   Old: details[TaskType.Old],
   New: details[TaskType.New],
@@ -32,7 +38,7 @@ export const TaskTypes: EnumMetadata<TaskType, TaskTypeDetails, number> = {
   },
 
   findById(id: number): TaskTypeDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<TaskType> {

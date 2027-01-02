@@ -444,7 +444,7 @@ export class EnumFieldSerde implements ScalarCodec {
 
   /** Converts a stored enum id to its enum code. */
   mapFromDb(value: unknown): unknown {
-    return this.enumObject.findById(value)?.code;
+    return value === null || value === undefined ? undefined : this.enumObject.findById(value)?.code;
   }
 }
 
@@ -485,7 +485,18 @@ export class EnumArrayFieldSerde implements ScalarCodec {
 
   /** Converts stored enum ids to codes, defaulting an unset entity field to an empty array. */
   mapFromDb(value: unknown): unknown[] {
-    return (value as readonly unknown[] | null | undefined)?.map((id) => this.enumObject.findById(id).code) || [];
+    if (value === null || value === undefined) return [];
+    const ids = value as readonly unknown[];
+    if (!Array.isArray(ids)) {
+      return (ids as any).map((id: unknown) => this.enumObject.findById(id).code);
+    }
+    const len = ids.length;
+    if (len === 0) return [];
+    const codes = new Array(len);
+    for (let i = 0; i < len; i++) {
+      codes[i] = this.enumObject.findById(ids[i]).code;
+    }
+    return codes;
   }
 }
 

@@ -14,6 +14,12 @@ const details: Record<Color, ColorDetails> = {
   [Color.Blue]: { id: 3, code: Color.Blue, name: "Blue" },
 };
 
+const detailsById: Record<number, ColorDetails> = {
+  1: details[Color.Red],
+  2: details[Color.Green],
+  3: details[Color.Blue],
+};
+
 export const ColorDetails = { Red: details[Color.Red], Green: details[Color.Green], Blue: details[Color.Blue] };
 
 export const Colors: EnumMetadata<Color, ColorDetails, number> = {
@@ -28,7 +34,7 @@ export const Colors: EnumMetadata<Color, ColorDetails, number> = {
   },
 
   findById(id: number): ColorDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<Color> {

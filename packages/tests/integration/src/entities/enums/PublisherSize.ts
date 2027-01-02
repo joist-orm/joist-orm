@@ -12,6 +12,11 @@ const details: Record<PublisherSize, PublisherSizeDetails> = {
   [PublisherSize.Large]: { id: 2, code: PublisherSize.Large, name: "Large" },
 };
 
+const detailsById: Record<number, PublisherSizeDetails> = {
+  1: details[PublisherSize.Small],
+  2: details[PublisherSize.Large],
+};
+
 export const PublisherSizeDetails = { Small: details[PublisherSize.Small], Large: details[PublisherSize.Large] };
 
 export const PublisherSizes: EnumMetadata<PublisherSize, PublisherSizeDetails, number> = {
@@ -26,7 +31,7 @@ export const PublisherSizes: EnumMetadata<PublisherSize, PublisherSizeDetails, n
   },
 
   findById(id: number): PublisherSizeDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<PublisherSize> {

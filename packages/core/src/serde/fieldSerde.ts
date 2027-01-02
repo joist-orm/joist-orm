@@ -14,7 +14,7 @@ import {
 import { keyToTaggedId, maybeResolveReferenceToId, toDbId } from "src/keys.ts";
 import type { RowData } from "src/RowData.ts";
 import type { Column } from "src/serde/columns.ts";
-import { type TimestampCodec } from "src/serde/serde.ts";
+import { type ScalarCodec, type TimestampCodec } from "src/serde/serde.ts";
 import { groupBy } from "src/utils.ts";
 
 export function hasSerde(field: Field): field is SerdeField {
@@ -121,12 +121,22 @@ export class FieldColumn {
 /** Binds one entity field to its physical column. */
 export class SimpleFieldSerde extends FieldColumn implements FieldSerde {
   readonly columns: FieldColumn[] = [this];
+  readonly #columnName: string;
+  readonly #codec: ScalarCodec;
+
+  constructor(fieldName: string, column: Column) {
+    super(fieldName, column);
+    this.#columnName = column.columnName;
+    this.#codec = column.codec;
+  }
+
   /** Decode this field's physical column without changing entity data. */
   fromRow(rowData: RowData, rowIndex: number): unknown {
-    return this.column.mapFromDb(rowData.get(rowIndex, this.column.columnName));
+    return this.#codec.mapFromDb(rowData.get(rowIndex, this.#columnName));
   }
+
   mapFromNow(now: Date): unknown {
-    return (this.column.codec as TimestampCodec<unknown>).mapFromNow(now);
+    return (this.#codec as TimestampCodec<unknown>).mapFromNow(now);
   }
 }
 

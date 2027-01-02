@@ -50,6 +50,16 @@ export function generateEnumFile(config: Config, enumData: EnumTableData, enumNa
         .join(",")}
     };
     
+    const detailsById: Record<${idType}, ${detailsName}> = {
+      ${rows
+        .map((row) => {
+          const code = pascalCase(row.code);
+          const id = enumData.idType === "uuid" ? `"${row.id}"` : row.id;
+          return `${id}: details[${enumName}.${code}]`;
+        })
+        .join(",")}
+    };
+
     export const ${detailsName} = {
       ${rows.map((row) => `${pascalCase(row.code)}: details[${enumName}.${pascalCase(row.code)}]`).join(",")}
     };
@@ -66,7 +76,7 @@ export function generateEnumFile(config: Config, enumData: EnumTableData, enumNa
       },
 
       findById(id: ${idType}): ${detailsName} | undefined {
-        return Object.values(details).find(d => d.id === id);
+        return detailsById[id];
       },
 
       getValues(): ReadonlyArray<${enumName}> {

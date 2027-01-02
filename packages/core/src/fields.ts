@@ -409,15 +409,21 @@ function readField(
   if (!isInternal && field?.assertUnchanged) em.assertUnchanged(entity);
   // Hooks may replace a cached value, so inspect current storage only after they finish.
   const { data } = instanceData;
-  if (!(fieldName in data) && !instanceData.isNewEntity) {
+  let value: any;
+  if (fieldName in data) {
+    value = data[fieldName];
+  } else if (!instanceData.isNewEntity) {
     // We may not have converted the database column value into domain values yet.
     const serde = field?.serde ?? fail(`Missing serde for ${fieldName}`);
-    data[fieldName] = serde.fromRow(instanceData.rowData, instanceData.rowIndex);
+    value = serde.fromRow(instanceData.rowData, instanceData.rowIndex);
+    data[fieldName] = value;
+  } else if (fieldName !== "id") {
+    // Unset fields on new entities stay cold: inserts may supply defaults later, without a read
+    // turning into an explicit `undefined` for defaults/isFieldSet.
+    return undefined;
   }
   // IDs are always assigned into data.id, so even their unassigned reads can stay warm.
-  // Other unset new fields stay cold: inserts may supply defaults later, without a read
-  // turning into an explicit `undefined` for defaults/isFieldSet.
-  if (isOutermostRead && (fieldName === "id" || fieldName in data) && (!isInternal || !field?.assertUnchanged)) {
+  if (isOutermostRead && (!isInternal || !field?.assertUnchanged)) {
     const currentHooks = plugins.fieldReadHooks;
     if (currentHooks === 0) {
       setFieldReadBit(entity, index);
@@ -425,7 +431,7 @@ function readField(
       markReadField(entity, instanceData, index, currentHooks);
     }
   }
-  return data[fieldName];
+  return value;
 }
 
 /**

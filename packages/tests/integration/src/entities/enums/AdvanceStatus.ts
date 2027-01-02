@@ -14,6 +14,12 @@ const details: Record<AdvanceStatus, AdvanceStatusDetails> = {
   [AdvanceStatus.Paid]: { id: 3, code: AdvanceStatus.Paid, name: "Paid" },
 };
 
+const detailsById: Record<number, AdvanceStatusDetails> = {
+  1: details[AdvanceStatus.Pending],
+  2: details[AdvanceStatus.Signed],
+  3: details[AdvanceStatus.Paid],
+};
+
 export const AdvanceStatusDetails = {
   Pending: details[AdvanceStatus.Pending],
   Signed: details[AdvanceStatus.Signed],
@@ -32,7 +38,7 @@ export const AdvanceStatuses: EnumMetadata<AdvanceStatus, AdvanceStatusDetails, 
   },
 
   findById(id: number): AdvanceStatusDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<AdvanceStatus> {

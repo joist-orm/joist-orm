@@ -12,6 +12,8 @@ const details: Record<BookRange, BookRangeDetails> = {
   [BookRange.Lot]: { id: 2, code: BookRange.Lot, name: "A Lot" },
 };
 
+const detailsById: Record<number, BookRangeDetails> = { 1: details[BookRange.Few], 2: details[BookRange.Lot] };
+
 export const BookRangeDetails = { Few: details[BookRange.Few], Lot: details[BookRange.Lot] };
 
 export const BookRanges: EnumMetadata<BookRange, BookRangeDetails, number> = {
@@ -26,7 +28,7 @@ export const BookRanges: EnumMetadata<BookRange, BookRangeDetails, number> = {
   },
 
   findById(id: number): BookRangeDetails | undefined {
-    return Object.values(details).find((d) => d.id === id);
+    return detailsById[id];
   },
 
   getValues(): ReadonlyArray<BookRange> {

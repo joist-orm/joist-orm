@@ -25,7 +25,6 @@ import {
   describeValue,
   matchesTransition,
 } from "src/transitions.ts";
-import { runInTrustedContext } from "src/trusted.ts";
 import { failIfAnyRejected, isPromiseLike } from "src/utils.ts";
 
 /**
@@ -321,11 +320,9 @@ export class ReactionsManager {
       let rejections: ActionRejection[] | undefined;
       if (groups.length > 0) {
         const dispatcher = new ActionDispatcher(this.#em.ctx);
-        runInTrustedContext(() => {
-          for (const { r, entities } of groups) {
-            for (const entity of entities) dispatcher.invoke(r, entity);
-          }
-        });
+        for (const { r, entities } of groups) {
+          for (const entity of entities) dispatcher.invoke(r, entity);
+        }
         rejections = await dispatcher.finish();
       }
       const endTime = this.logger.now();
@@ -357,11 +354,9 @@ export class ReactionsManager {
         if (isLogging) this.logger.logLoadingStart(this.#em, retryGroups);
         const startTime = this.logger.now();
         const retry = new ActionDispatcher(this.#em.ctx);
-        runInTrustedContext(() => {
-          for (const { r, entities } of retryGroups) {
-            for (const entity of entities) retry.invoke(r, entity);
-          }
-        });
+        for (const { r, entities } of retryGroups) {
+          for (const entity of entities) retry.invoke(r, entity);
+        }
         const retryRejections = await retry.finish();
         const endTime = this.logger.now();
         this.logger.logLoadingEnd(this.#em, endTime - startTime);
@@ -378,7 +373,7 @@ export class ReactionsManager {
 
       if (failures.length > 0) throw failures[0];
       if (kind === "reactables") {
-        await runInTrustedContext(() => this.#processPendingTransitions(validateOnly));
+        await this.#processPendingTransitions(validateOnly);
       }
       // Record any successful actions that should only run once so we don't run them again
       for (const { r, entities } of groups) {
@@ -402,13 +397,11 @@ export class ReactionsManager {
 
     const startTime = this.logger.now();
     const dispatcher = new ActionDispatcher(this.#em.ctx);
-    runInTrustedContext(() => {
-      for (const byEntity of pending.values()) {
-        for (const [entity, r] of byEntity) {
-          if (!entity.isDeletedEntity) dispatcher.invoke(r, entity);
-        }
+    for (const byEntity of pending.values()) {
+      for (const [entity, r] of byEntity) {
+        if (!entity.isDeletedEntity) dispatcher.invoke(r, entity);
       }
-    });
+    }
     const rejections = await dispatcher.finish();
     const endTime = this.logger.now();
     this.logger.logLoadingEnd(this.#em, endTime - startTime);

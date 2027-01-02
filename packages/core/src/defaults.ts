@@ -71,7 +71,11 @@ export function setSyncDefaults(entity: Entity): void {
   });
 }
 
-/** Runs the async defaults for all inserted entities in `todos`. */
+/**
+ * Runs the async defaults for all inserted entities in `insertsBySubType`.
+ *
+ * Callers (`em.flush`, `em.setDefaults`) must invoke this inside a trusted context.
+ */
 export async function setAsyncDefaults(
   suppressedTypeErrors: Error[],
   ctx: unknown,
@@ -80,18 +84,16 @@ export async function setAsyncDefaults(
   // as bulk calls.
   insertsBySubType: Map<EntityMetadata, Entity[]>,
 ): Promise<void> {
-  return runInTrustedContext(async () => {
-    const dt = new DependencyTracker(insertsBySubType);
-    const results = await Promise.allSettled(
-      [...insertsBySubType.entries()].flatMap(([meta, inserts]) => {
-        // configure will have copy/pasted base defaults into our config, so we can loop over it directly
-        return Object.values(meta.config.__data.asyncDefaults).map((df) =>
-          df.setOnEntities(ctx, dt, suppressedTypeErrors, meta, inserts),
-        );
-      }),
-    );
-    failIfAnyRejected(results);
-  });
+  const dt = new DependencyTracker(insertsBySubType);
+  const results = await Promise.allSettled(
+    [...insertsBySubType.entries()].flatMap(([meta, inserts]) => {
+      // configure will have copy/pasted base defaults into our config, so we can loop over it directly
+      return Object.values(meta.config.__data.asyncDefaults).map((df) =>
+        df.setOnEntities(ctx, dt, suppressedTypeErrors, meta, inserts),
+      );
+    }),
+  );
+  failIfAnyRejected(results);
 }
 
 /** Sets async defaults *synchronously*, only safe for factories with `DeepNew` entities. */

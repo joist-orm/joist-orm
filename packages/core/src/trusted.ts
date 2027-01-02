@@ -13,10 +13,14 @@ export function isInTrustedContext(): boolean {
 
 /** Runs the given function within a trusted context. */
 export function runInTrustedContext<T>(fn: () => T): T {
+  // Skip allocating a new AsyncLocalStorage frame when the caller is already in a trusted context.
+  if (isInTrustedContext()) return fn();
   return trustedContext.run(true, fn);
 }
 
 /** Runs caller-facing serialization without inheriting the flush pipeline's trusted access. */
 export function runInUntrustedContext<T>(fn: () => T): T {
+  // Skip allocating a new AsyncLocalStorage frame when the caller is already untrusted.
+  if (!isInTrustedContext()) return fn();
   return trustedContext.run(false, fn);
 }

@@ -320,6 +320,23 @@ describe("Entity", () => {
     const comment = em.create(Comment, { parent: author, text: "c1" });
     expect(comment.transientFields).toEqual({});
   });
+
+  it("isolates nested transientFields across entity instances", async () => {
+    // Given two authors whose transientFields declare nested objects, arrays, and a Map
+    const em = newEntityManager();
+    const a1 = newAuthor(em);
+    const a2 = newAuthor(em);
+    // When we mutate the first author's transientFields
+    a1.transientFields.beforeFlushRan = true;
+    a1.transientFields.reactions.direct = 3;
+    a1.transientFields.reactions.observedNickNames.push("n1");
+    a1.transientFields.taggedBooks.set("tag1", []);
+    // Then the second author keeps its own unmodified defaults
+    expect(a2.transientFields.beforeFlushRan).toBe(false);
+    expect(a2.transientFields.reactions.direct).toBe(0);
+    expect(a2.transientFields.reactions.observedNickNames).toEqual([]);
+    expect(a2.transientFields.taggedBooks.size).toBe(0);
+  });
 });
 
 // Based on the deep copy that was tripping up Webstorm

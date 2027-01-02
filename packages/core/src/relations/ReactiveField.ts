@@ -137,8 +137,7 @@ export class ReactiveFieldImpl<T extends Entity, H extends ReactiveHint<T>, V>
    * If nothing might have changed it, we return our stored value, instead of loading our load hint.
    */
   async load(opts?: { forceReload?: boolean }): Promise<V> {
-    const { rm } = getEmInternalApi(this.entity.em);
-    const needsAsyncRecalc = rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    const needsAsyncRecalc = getEmInternalApi(this.entity.em).isMaybePendingRecalc(this.entity, this.fieldName);
     return opts?.forceReload || needsAsyncRecalc ? this.recalc(opts) : this.loadStored();
   }
 

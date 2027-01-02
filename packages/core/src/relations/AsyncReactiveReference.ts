@@ -171,9 +171,9 @@ export class AsyncReactiveReferenceImpl<
   protected override get needsAsyncRecalc(): boolean {
     this._maybeResetCache();
     if (this.#isRecalced) return false;
-    const { isValidating, rm } = getEmInternalApi(this.entity.em);
+    const api = getEmInternalApi(this.entity.em);
     // Validation rules can't mutate entities, so don't let them create any
-    return !isValidating && rm.isMaybePendingRecalc(this.entity, this.fieldName);
+    return !api.isValidating && api.isMaybePendingRecalc(this.entity, this.fieldName);
   }
 
   /**

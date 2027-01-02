@@ -26,7 +26,8 @@ import { fail } from "src/utils.ts";
  */
 export class CacheManager {
   // Per-target version counters checked by relations and derived fields on read (slot 0 is `ANY_WRITE_TARGET_ID`).
-  readonly #targetVersions = new Uint32Array(getCacheTargetCount());
+  // Joist allocates this schema-sized array on the first write or invalidation so read-only EntityManagers skip it.
+  #targetVersions: Uint32Array | undefined = undefined;
   // Joist increments this counter on every load and mutation (see `loadVersion`).
   #loadVersion = 0;
   // Write-then-read: target ids with an upstream mutation waiting for recalc at `em.flush()` (see `PendingRecalcTargets`).
@@ -34,19 +35,26 @@ export class CacheManager {
   // `a1.books` is unloaded) would stay cached on the stale value until `em.flush()` runs `recalc()`.
   // `recordStaleRead` checks `#pendingRecalc.has(targetId)` to spot stale reads so `onAnyLoad()` bumps their versions earlier.
   // Derived fields also check it via `isPendingRecalc()` to keep their stored value when clean.
-  readonly #pendingRecalc = new PendingRecalcTargets();
+  #pendingRecalc: PendingRecalcTargets | undefined = undefined;
   // Target ids for derived fields that returned a stale stored value (plus downstream target ids).
   // `onAnyLoad()` bumps their versions once more data loads (see `recordStaleRead`).
-  #staleReadTargetIds = new Set<number>();
+  #staleReadTargetIds: Set<number> | undefined = undefined;
 
   /** Returns the current invalidation version for `targetId` (throws if `targetId` is out of range). */
   versionOf(targetId: number): number {
+    const versions = this.#targetVersions;
+    if (versions === undefined) {
+      // Before the first write, every valid target is at version 0. We still check bounds
+      // (including non-integers and `NaN`) so an out-of-range id or an uninstalled schema fails loudly.
+      const count = getCacheTargetCount();
+      if (!Number.isInteger(targetId) || targetId < 0 || targetId >= count) {
+        fail(`Cache target id ${targetId} out of range (max ${count})`);
+      }
+      return 0;
+    }
     // Typed arrays return `undefined` out of bounds instead of throwing; fail loudly so an EM
     // created before `CacheTargets.install` cannot treat `undefined` as a perpetually valid version.
-    return (
-      this.#targetVersions[targetId] ??
-      fail(`Cache target id ${targetId} out of range (max ${this.#targetVersions.length})`)
-    );
+    return versions[targetId] ?? fail(`Cache target id ${targetId} out of range (max ${versions.length})`);
   }
 
   /**
@@ -88,16 +96,17 @@ export class CacheManager {
    * Once `a1.books` loads, both caches see the bumped version on their next read and recalculate with 2 books.
    */
   recordStaleRead(targetId: number, storedField: Field): void {
-    if (!this.#pendingRecalc.has(targetId)) return;
-    this.#staleReadTargetIds.add(targetId);
+    if (!this.#pendingRecalc?.has(targetId)) return;
+    const stale = (this.#staleReadTargetIds ??= new Set());
+    stale.add(targetId);
     if (storedField.downstreamCacheTargetIds) {
-      for (const downstream of storedField.downstreamCacheTargetIds) this.#staleReadTargetIds.add(downstream);
+      for (const downstream of storedField.downstreamCacheTargetIds) stale.add(downstream);
     }
   }
 
   /** Returns whether any mutation since the last flush might have changed `targetId` (directly or transitively). */
   isPendingRecalc(targetId: number): boolean {
-    return this.#pendingRecalc.has(targetId);
+    return this.#pendingRecalc?.has(targetId) ?? false;
   }
 
   /**
@@ -107,14 +116,16 @@ export class CacheManager {
    * Call this after an entity or relation finishes loading.
    */
   onAnyLoad(): void {
-    if (!this.#staleReadTargetIds.size) {
+    const stale = this.#staleReadTargetIds;
+    if (stale === undefined || stale.size === 0) {
       this.#loadVersion++;
       return;
     }
     // Any-write caches (such as `hasProperty`) may have read a stale field; this also increments `#loadVersion`.
     this.invalidateAnyWrite();
-    for (const targetId of this.#staleReadTargetIds) this.#targetVersions[targetId]++;
-    this.#staleReadTargetIds.clear();
+    const versions = this.#getTargetVersions();
+    for (const targetId of stale) versions[targetId]++;
+    stale.clear();
   }
 
   /**
@@ -127,9 +138,9 @@ export class CacheManager {
    * I.e. a no-op flush after creating and deleting a book lets a downstream field see `favoriteBook` as fresh again.
    */
   onFlush(ormManagedChangedFields?: Iterable<Field>): void {
-    this.#pendingRecalc.clear();
+    this.#pendingRecalc?.clear();
     // Flush recalculated every genuinely dirty field, so clear stale reads to avoid spurious resets on false positives.
-    this.#staleReadTargetIds.clear();
+    this.#staleReadTargetIds?.clear();
     if (ormManagedChangedFields) {
       this.invalidateAnyWrite();
       for (const field of ormManagedChangedFields) {
@@ -142,7 +153,7 @@ export class CacheManager {
 
   /** Invalidates any-write caches and every cache that depends on the changed field. */
   invalidateField(field: Field): void {
-    this.#pendingRecalc.add(field.downstreamCacheTargetIds);
+    this.#addPendingRecalc(field.downstreamCacheTargetIds);
     this.invalidateAnyWrite();
     if (field.downstreamCacheTargetIds) this.#bumpVersions(field.downstreamCacheTargetIds);
   }
@@ -164,14 +175,14 @@ export class CacheManager {
     // caches that track `ANY_WRITE_TARGET_ID`.
     this.invalidateAnyWrite();
     for (const field of fields) {
-      this.#pendingRecalc.add(field.downstreamCacheTargetIds);
+      this.#addPendingRecalc(field.downstreamCacheTargetIds);
       if (field.downstreamCacheTargetIds) this.#bumpVersions(field.downstreamCacheTargetIds);
     }
   }
 
   /** Invalidates caches affected by deleting an entity of `meta` (hides it from both ends of its relations without `setField`). */
   invalidateDelete(meta: EntityMetadata): void {
-    this.#pendingRecalc.add(meta.deleteCacheTargetIds);
+    this.#addPendingRecalc(meta.deleteCacheTargetIds);
     this.invalidateAnyWrite();
     this.#bumpVersions(meta.deleteCacheTargetIds!);
   }
@@ -180,7 +191,7 @@ export class CacheManager {
   invalidateEntities(metas: Iterable<EntityMetadata>): void {
     this.invalidateAnyWrite();
     for (const meta of metas) {
-      this.#pendingRecalc.add(meta.overwriteCacheTargetIds);
+      this.#addPendingRecalc(meta.overwriteCacheTargetIds);
       this.#bumpVersions(meta.overwriteCacheTargetIds!);
     }
   }
@@ -201,7 +212,7 @@ export class CacheManager {
     const meta = getMetadata(relation.entity);
     const targetIds = meta.allFields[relation.fieldName]?.relationCacheTargetIds;
     if (!targetIds) fail(`Unknown relation field ${meta.type}.${relation.fieldName} in invalidateForceReload`);
-    this.#pendingRecalc.add(targetIds);
+    this.#addPendingRecalc(targetIds);
     this.invalidateAnyWrite();
     this.#bumpVersions(targetIds);
   }
@@ -223,7 +234,7 @@ export class CacheManager {
   invalidateRelations(fields: Iterable<Field>): void {
     this.invalidateAnyWrite();
     for (const field of fields) {
-      this.#pendingRecalc.add(field.relationCacheTargetIds);
+      this.#addPendingRecalc(field.relationCacheTargetIds);
       this.#bumpVersions(field.relationCacheTargetIds!);
     }
   }
@@ -234,12 +245,25 @@ export class CacheManager {
    */
   invalidateAnyWrite(): void {
     this.#loadVersion++;
-    this.#targetVersions[ANY_WRITE_TARGET_ID]++;
+    this.#getTargetVersions()[ANY_WRITE_TARGET_ID]++;
+  }
+
+  /** Returns `#targetVersions`, allocating the array on the first write or invalidation. */
+  #getTargetVersions(): Uint32Array {
+    return (this.#targetVersions ??= new Uint32Array(getCacheTargetCount()));
+  }
+
+  /** Records non-empty `targetIds` in `#pendingRecalc`, allocating the tracker on the first invalidation. */
+  #addPendingRecalc(targetIds: readonly number[] | undefined): void {
+    if (targetIds !== undefined && targetIds.length > 0) {
+      (this.#pendingRecalc ??= new PendingRecalcTargets()).add(targetIds);
+    }
   }
 
   /** Increments version counters for `targetIds`. */
   #bumpVersions(targetIds: readonly number[]): void {
-    const versions = this.#targetVersions;
+    if (targetIds.length === 0) return;
+    const versions = this.#getTargetVersions();
     for (let i = 0; i < targetIds.length; i++) versions[targetIds[i]]++;
   }
 }
@@ -267,8 +291,8 @@ class PendingRecalcTargets {
   #ids: Set<number> | undefined;
 
   /** Records a precomputed target-id list as pending recalc without iterating it unless `#ids` is already materialized. */
-  add(targetIds: readonly number[] | undefined): void {
-    if (!targetIds?.length || this.#lists.has(targetIds)) return;
+  add(targetIds: readonly number[]): void {
+    if (this.#lists.has(targetIds)) return;
     this.#lists.add(targetIds);
     if (this.#ids) {
       for (const id of targetIds) this.#ids.add(id);

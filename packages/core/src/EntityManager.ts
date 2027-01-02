@@ -98,7 +98,7 @@ import {
   tagId,
   toDbId,
 } from "src/index.ts";
-import { IndexManager } from "src/IndexManager.ts";
+import { IndexManager, indexThreshold } from "src/IndexManager.ts";
 import { isDeleted, stateOf } from "src/InstanceData.ts";
 import { EntityRelationStore } from "src/loading/EntityRelationStore.ts";
 import {
@@ -112,7 +112,7 @@ import {
 } from "src/loading/loadHints.ts";
 import { type WriteFn } from "src/logging/FactoryLogger.ts";
 import { noopFieldLogger } from "src/logging/FieldLogger.ts";
-import { type ReactionWalk, noopReactionLogger } from "src/logging/ReactionLogger.ts";
+import { type ReactionWalk, globalLogger, noopReactionLogger } from "src/logging/ReactionLogger.ts";
 import type { EntityMetrics } from "src/metrics/EntityMetrics.ts";
 import { getAllocator, newEntity } from "src/newEntity.ts";
 import { resetFactoryCreated } from "src/newTestInstance.ts";
@@ -349,6 +349,14 @@ export type FindOperation =
   | typeof recursiveParentsOperation
   | typeof lazyColumnLoadOperation;
 
+const emptyHooks: Hooks = Object.freeze({
+  beforeBegin: Object.freeze([]) as unknown as HookFn<any>[],
+  afterBeginSql: Object.freeze([]) as unknown as AfterBeginSqlFn[],
+  afterBeginAsync: Object.freeze([]) as unknown as HookFn<any>[],
+  beforeCommit: Object.freeze([]) as unknown as HookFn<any>[],
+  afterCommit: Object.freeze([]) as unknown as HookFn<any>[],
+});
+
 /**
  * The EntityManager is the primary way nearly all code, i.e. anything that finds/creates/updates/deletes entities,
  * will interact with the database.
@@ -375,12 +383,13 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   /** When we're flushing, the connection/transaction. */
   public txn: TX | undefined;
   public entityLimit: number = defaultEntityLimit;
-  // Incrementally track dirty entities so we don't have to scan `#identityMap.entities` during flush
-  readonly #maybePendingFlushEntities: Set<Entity> = new Set();
+  // Tracks dirty entities incrementally so `em.flush` skips scanning `#identityMap.entities`.
+  // Joist allocates this set on the first write.
+  #maybePendingFlushEntities: Set<Entity> | undefined = undefined;
   // Owns all registered entities: registration-order list, per-root-type ID maps and lists, plus client IDs (`a#1`).
   readonly #identityMap = new IdentityMap<Entity>();
-  // Provides field-based indexing for entity types with >1000 entities to optimize findWithNewOrChanged
-  readonly #indexManager = new IndexManager();
+  // Provides field-based indexing for entity types with >= `indexThreshold` entities; Joist allocates it on demand.
+  #indexManager: IndexManager | undefined = undefined;
   #isValidating: boolean = false;
   /** The error that failed a previous `em.flush`, after which this EntityManager can't flush again. */
   #flushError: unknown = undefined;
@@ -399,28 +408,26 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * of our `flush` loop, and b) cascade deletions before we recalc fields & run user hooks,
    * so that both see the most accurate state.
    */
-  #pendingDeletes: Entity[] = [];
+  #pendingDeletes: Entity[] | undefined = undefined;
   #hasAnyDeletes = false;
   #hasVisibilityHook = false;
-  #dataloaders: Record<string, LoaderCache> = {};
-  #batchLoaders: Record<string, Record<string, BatchLoader<any, any>>> = {};
+  #dataloaders: Record<string, LoaderCache> | undefined = undefined;
+  #batchLoaders: Record<string, Record<string, BatchLoader<any, any>>> | undefined = undefined;
   /** Reuses optimized queries across finds and flushes (`null` means known to return no rows, i.e. `{ id: [] }`). */
-  #preparedFindCache = new Map<string, PreparedFind | null>();
-  readonly #joinRows: Record<string, JoinRows> = {};
-  /** Stores any `source -> downstream` reactions to recalc during `em.flush`. */
-  readonly #rm = new ReactionsManager(this);
-  /** Ensures our `em.flush` method is not interrupted. */
-  readonly #fl = new FlushLock();
-  readonly #hooks: Hooks = {
-    beforeBegin: [],
-    afterBeginSql: [],
-    afterBeginAsync: [],
-    beforeCommit: [],
-    afterCommit: [],
-  };
+  #preparedFindCache: Map<string, PreparedFind | null> | undefined = undefined;
+  #joinRows: Record<string, JoinRows> | undefined = undefined;
+  /** Stores `source -> downstream` reactions to recalc during `em.flush`; Joist allocates it on the first write. */
+  #rm: ReactionsManager | undefined = undefined;
+  #reactionLogger: ReactionLogger = globalLogger ?? noopReactionLogger;
+  /** Ensures `em.flush` is not interrupted; Joist allocates it on the first `em.flush`. */
+  #fl: FlushLock | undefined = undefined;
+  #hooks: Hooks | undefined = undefined;
   // Hooks persist across flushes, so a forced hook keeps requiring a transaction on each flush.
   #forceTransaction = false;
-  #readSet = new Set<EntityW>();
+  #readSet: Set<EntityW> | undefined = undefined;
+  #mutatedCollections: Set<OneToManyCollection<any, any>> | undefined = undefined;
+  #pendingLoads: Set<Collection<any, any>> | undefined = undefined;
+  #pendingLazyFields: Set<LazyFieldImpl<any, any>> | undefined = undefined;
   #fieldLogger: FieldLogger = noopFieldLogger;
   #metrics: EntityMetrics | undefined;
   #cacheManager = new CacheManager();
@@ -447,18 +454,19 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     });
 
     if (opts.em) {
-      this.#hooks = {
-        beforeBegin: [...opts.em.#hooks.beforeBegin],
-        afterBeginSql: [...opts.em.#hooks.afterBeginSql],
-        afterBeginAsync: [...opts.em.#hooks.afterBeginAsync],
-        beforeCommit: [...opts.em.#hooks.beforeCommit],
-        afterCommit: [...opts.em.#hooks.afterCommit],
-      };
+      if (opts.em.#hooks) {
+        this.#hooks = {
+          beforeBegin: [...opts.em.#hooks.beforeBegin],
+          afterBeginSql: [...opts.em.#hooks.afterBeginSql],
+          afterBeginAsync: [...opts.em.#hooks.afterBeginAsync],
+          beforeCommit: [...opts.em.#hooks.beforeCommit],
+          afterCommit: [...opts.em.#hooks.afterCommit],
+        };
+      }
       this.#forceTransaction = opts.em.#forceTransaction;
       opts.em.__api.pluginManager.cloneTo(pluginManager);
     }
 
-    // Create this after replacing `#hooks` above, because it copies the reference
     this.__api = new EntityManager.#InternalApi(this, pluginManager);
     this.#loadedRelations = new EntityRelationStore(this.__api);
   }
@@ -486,19 +494,21 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           break;
       }
     }
-    for (const joinRows of Object.values(this.#joinRows)) {
-      const todo = joinRows.toTodo();
-      // Enum m2ms (EnumCollections) aren't entity-to-entity, so skip them here.
-      if (todo && !todo.m2m.otherEnum) {
-        for (const row of todo.newRows) {
-          const entities = Object.values(row.columns) as [Entity, Entity];
-          if (!entities.every((entity) => this.#canViewEntity(entity))) continue;
-          changes.push({ kind: "m2m", op: "add", joinTableName: todo.m2m.joinTableName, entities });
-        }
-        for (const row of todo.deletedRows) {
-          const entities = Object.values(row.columns) as [Entity, Entity];
-          if (!entities.every((entity) => this.#canViewEntity(entity))) continue;
-          changes.push({ kind: "m2m", op: "remove", joinTableName: todo.m2m.joinTableName, entities });
+    if (this.#joinRows) {
+      for (const joinRows of Object.values(this.#joinRows)) {
+        const todo = joinRows.toTodo();
+        // Enum m2ms (EnumCollections) aren't entity-to-entity, so skip them here.
+        if (todo && !todo.m2m.otherEnum) {
+          for (const row of todo.newRows) {
+            const entities = Object.values(row.columns) as [Entity, Entity];
+            if (!entities.every((entity) => this.#canViewEntity(entity))) continue;
+            changes.push({ kind: "m2m", op: "add", joinTableName: todo.m2m.joinTableName, entities });
+          }
+          for (const row of todo.deletedRows) {
+            const entities = Object.values(row.columns) as [Entity, Entity];
+            if (!entities.every((entity) => this.#canViewEntity(entity))) continue;
+            changes.push({ kind: "m2m", op: "remove", joinTableName: todo.m2m.joinTableName, entities });
+          }
         }
       }
     }
@@ -1893,7 +1903,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // This monotonic flag lets find hot paths skip scanning results until a delete has ever happened in this EM.
       this.#hasAnyDeletes = true;
       // Any derived fields that read this entity will need recalc-d
-      this.#rm.queueAllDownstreamFields(entity, "deleted");
+      this.#reactions.queueAllDownstreamFields(entity, "deleted");
       // Synchronously unhook the entity if the relations are loaded. Cascades are Joist's work, not the caller's,
       // so run them trusted, the same as the flush-time cascades, so plugins see them as trusted deletes.
       const cascades = getCascadeDeleteRelations(entity);
@@ -1903,7 +1913,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         cascades.forEach((r) => r.maybeCascadeDelete());
       }
       // And queue the cascade deletes
-      this.#pendingDeletes.push(entity);
+      (this.#pendingDeletes ??= []).push(entity);
     }
   }
 
@@ -1987,7 +1997,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     const { skipValidation = false, dryRun = false, transaction = true } = flushOptions;
 
-    this.#fl.startLock();
+    const fl = (this.#fl ??= new FlushLock());
+    fl.startLock();
     const validateOnly = dryRun === "validate";
     if (validateOnly) this.#hasRunPreWriteValidation = true;
 
@@ -1995,7 +2006,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     let failedValidationRule = false;
 
     try {
-      await this.#fl.allowWrites(async () => {
+      await fl.allowWrites(async () => {
         // Cascade deletes now that we're async (i.e. to keep `em.delete` synchronous).
         // Also do this before calling `recalcPendingReactables` to avoid recalculating
         // fields on entities that will be deleted (and probably have unset/invalid FKs
@@ -2005,7 +2016,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // everything those sets changed, and don't react to sets that didn't change anything.
         await this.#resolveSetsBeforeLoad();
         // Recalc before we run hooks, so the hooks will see the latest calculated values.
-        await this.#rm.recalcPendingReactables("reactables", validateOnly);
+        await this.#rm?.recalcPendingReactables("reactables", validateOnly);
       });
 
       const createdThenDeleted: Set<Entity> = new Set();
@@ -2041,16 +2052,16 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
         // Each RQF write needs a fresh row version, including writes in a rollback-only preview.
         if (alreadyRanHooks.size > 0) {
-          maybeBumpUpdatedAt(this.#rm, createTodos(alreadyRanHooks), now);
+          maybeBumpUpdatedAt(this.#reactions, createTodos(alreadyRanHooks), now);
         }
 
         // Run hooks in a series of loops until things "settle down"
         while (pendingHooks.size > 0) {
-          await this.#fl.allowWrites(async () => {
+          await fl.allowWrites(async () => {
             let todos = createTodos(pendingHooks);
 
             await setAsyncDefaults(suppressedDefaultTypeErrors, this.ctx, Todo.groupInsertsByTypeAndSubType(todos));
-            if (dryRun !== "validate") maybeBumpUpdatedAt(this.#rm, todos, now);
+            if (dryRun !== "validate") maybeBumpUpdatedAt(this.#reactions, todos, now);
 
             // Run our hooks
             for (const group of maybeSetupHookOrdering(todos)) {
@@ -2076,11 +2087,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               // The hooks could have set collections or lazy fields before loading them, so resolve them before reacting
               await this.#resolveSetsBeforeLoad();
               // The hooks could have changed fields, so recalc again.
-              await this.#rm.recalcPendingReactables("reactables", validateOnly);
-            } while (this.#pendingDeletes.length > 0 || this.#hasSetsBeforeLoad);
+              await this.#rm?.recalcPendingReactables("reactables", validateOnly);
+            } while ((this.#pendingDeletes?.length ?? 0) > 0 || this.#hasSetsBeforeLoad);
             // We may have reactables that failed earlier, but will succeed now that hooks have been run and cascade
             // deletes have been processed
-            if (this.#rm.hasPendingTypeErrors) {
+            if (this.#rm?.hasPendingTypeErrors) {
               await this.#rm.recalcPendingTypeErrors();
               // We need to re-run reactables again if we dirtied something while retrying type errors
               if (this.#rm.needsRecalc("reactables"))
@@ -2100,7 +2111,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             // The final run of recalcPendingReactables could have left us with pending type errors and no entities in
             // pendingHooks.  If so, we need to re-run recalcPendingTypeErrors to get those errors to transition into
             // suppressed errors so that we will fail after simpleValidation.
-            if (pendingHooks.size === 0 && this.#rm.hasPendingTypeErrors) await this.#rm.recalcPendingTypeErrors();
+            if (pendingHooks.size === 0 && this.#rm?.hasPendingTypeErrors) await this.#rm.recalcPendingTypeErrors();
           });
         }
         // We might have invoked hooks that immediately deleted a new entity (weird but allowed);
@@ -2138,7 +2149,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               // and we still have TypeErrors (from derived valeus), they were real, unrelated errors
               // that the user should see.
               if (suppressedDefaultTypeErrors.length > 0) throw suppressedDefaultTypeErrors[0];
-              await validateReactiveRules(this, this.#rm.logger, entityTodos, joinRowTodos);
+              await validateReactiveRules(this, this.#reactionLogger, entityTodos, joinRowTodos);
             } catch (error) {
               // A validation rule can safely run again. Remember where the error came from so validate-only flush can retry.
               failedValidationRule = error instanceof ValidationErrors;
@@ -2163,15 +2174,15 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       ) => {
         // Drop the pre-flush find/query caches so commit rules' `em.find`s re-query and see the
         // just-flushed rows, instead of stale results cached earlier in this same flush.
-        this.#dataloaders = {};
-        this.#batchLoaders = {};
+        this.#dataloaders = undefined;
+        this.#batchLoaders = undefined;
         try {
           // `isValidating` keeps derived-field reads from creating (now-unflushable) dirty state.
           this.#isValidating = true;
           await validateSimpleRules(entityTodos, (meta) => meta.simpleCommitRules!);
           await validateReactiveRules(
             this,
-            this.#rm.logger,
+            this.#reactionLogger,
             entityTodos,
             joinRowTodos,
             (meta) => meta.reactiveCommitRules!,
@@ -2225,10 +2236,10 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // Recreate todos now that we've run hooks and recalculated fields so know
       // the full set of entities that will be INSERT/UPDATE/DELETE-d in the database.
       let entityTodos = createTodos(entitiesToFlush);
-      let joinRowTodos = combineJoinRows(this.#joinRows);
+      let joinRowTodos = this.#joinRows ? combineJoinRows(this.#joinRows) : {};
 
       await runValidation(entityTodos, joinRowTodos, !skipValidation);
-      this.#rm.throwIfAnySuppressedTypeErrors();
+      this.#rm?.throwIfAnySuppressedTypeErrors();
       if (suppressedDefaultTypeErrors.length > 0) throw suppressedDefaultTypeErrors[0];
 
       // A validate-only dry run stops here, before any RQF loops/etc.
@@ -2241,8 +2252,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       if (
         Object.keys(entityTodos).length > 0 ||
         Object.keys(joinRowTodos).length > 0 ||
-        this.#rm.hasPendingCommitTransitions() ||
-        this.#readSet.size > 0 ||
+        this.#rm?.hasPendingCommitTransitions() ||
+        (this.#readSet?.size ?? 0) > 0 ||
         this.#forceTransaction ||
         dryRun
       ) {
@@ -2258,17 +2269,19 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           // see the writes before `COMMIT`, or that can still fail the flush, i.e. a commit rule.
           !!dryRun ||
           this.mode === "in-memory-writes" ||
-          this.#readSet.size > 0 ||
-          this.#rm.hasPendingReactiveQueries() ||
-          this.#rm.hasPendingCommitTransitions() ||
-          this.#hooks.beforeCommit.length > 0 ||
+          (this.#readSet?.size ?? 0) > 0 ||
+          (this.#rm?.hasPendingReactiveQueries() ?? false) ||
+          (this.#rm?.hasPendingCommitTransitions() ?? false) ||
+          (this.#hooks?.beforeCommit.length ?? 0) > 0 ||
           pluginManager.hasHook("afterWrite") ||
           Object.keys(commitRuleTodos).length > 0 ||
           Object.keys(commitRuleJoinRowTodos).length > 0 ||
           anyHasBeforeCommitHooks(allFlushedEntities);
         const writeTodos = async (_txn?: unknown, begun?: Promise<unknown>) => {
           do {
-            if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
+            if (this.#readSet && this.#readSet.size > 0) {
+              await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
+            }
             if (Object.keys(entityTodos).length > 0 || Object.keys(joinRowTodos).length > 0) {
               // If `em.txn` is unset, drivers write without a transaction, so make sure the caller asked for that
               if (useTransaction && !this.txn) fail("Expected EntityManager.txn to be set");
@@ -2289,17 +2302,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
             // Now that we've flushed, we can let plugins know what we've done.
             pluginManager.afterWrite(entityTodos, joinRowTodos);
             // And we can look for ReactiveQueries that need to be recalculated
-            if (this.#rm.hasPendingReactiveQueries()) {
+            if (this.#rm?.hasPendingReactiveQueries()) {
               // Reset all flushed entities to we only flush net-new changes
               for (const e of entitiesToFlush) {
                 if (e.isNewEntity && !e.isDeletedEntity) this.#identityMap.registerDbId(e);
                 getInstanceData(e).resetForRqfLoop();
               }
               // Actually do the recalc
-              await this.#fl.allowWrites(async () => {
-                await this.#rm.recalcPendingReactables("reactiveQueries");
+              await fl.allowWrites(async () => {
+                await this.#rm!.recalcPendingReactables("reactiveQueries");
                 // If any ReactiveFields depended on AsyncReactiveFields, go ahead and calc those now
-                await this.#rm.recalcPendingReactables("reactables");
+                await this.#rm!.recalcPendingReactables("reactables");
               });
               // Give the next persisted write iteration its own row version.
               now = getNow();
@@ -2308,9 +2321,9 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
               for (const e of entitiesToFlush) allFlushedEntities.add(e);
               // Recreate `entityTodos` against the only-the-just-changed entities
               entityTodos = createTodos(entitiesToFlush);
-              joinRowTodos = combineJoinRows(this.#joinRows);
+              joinRowTodos = this.#joinRows ? combineJoinRows(this.#joinRows) : {};
               await runValidation(entityTodos, joinRowTodos, true);
-              this.#rm.throwIfAnySuppressedTypeErrors();
+              this.#rm?.throwIfAnySuppressedTypeErrors();
             } else {
               // Exit the loop
               entityTodos = {};
@@ -2329,9 +2342,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           }
           // Run `beforeCommit once right before COMMIT
           if (!dryRun) await beforeCommit(this.ctx, allFlushedEntities);
-          await this.#rm.runCommitTransitions();
+          await this.#rm?.runCommitTransitions();
           // Commit rules and callbacks can assert dependencies after the last write loop.
-          if (this.#readSet.size > 0) await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
+          if (this.#readSet && this.#readSet.size > 0) {
+            await checkReadDrift(this, this.#readSet, allFlushedEntities, checkedReads);
+          }
           if (this.mode === "in-memory-writes" || dryRun) {
             throw new InMemoryRollbackError();
           }
@@ -2359,7 +2374,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           }
           instanceData.resetAfterFlushed();
           // Our own completed deletions have no remaining row version to protect.
-          if (e.isDeletedEntity) this.#readSet.delete(e);
+          if (e.isDeletedEntity) this.#readSet?.delete(e);
           // Reset AsyncQueryProperties since DB state may have changed
           const relations = stateOf(e).__relations;
           if (relations) {
@@ -2375,29 +2390,32 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         // replaces `joinRowTodos` with only new pending rows. If we iterated `joinRowTodos`, we
         // would skip earlier tables and leave their rows `Flushed`, so `changes` would still
         // report them.
-        for (const joinRows of Object.values(this.#joinRows)) {
-          joinRows.resetAfterFlushed();
+        if (this.#joinRows) {
+          for (const joinRows of Object.values(this.#joinRows)) {
+            joinRows.resetAfterFlushed();
+          }
         }
-        const { mutatedCollections } = getEmInternalApi(this);
-        for (const o2m of mutatedCollections.values()) {
-          o2m.resetAddedRemoved();
+        if (this.#mutatedCollections && this.#mutatedCollections.size > 0) {
+          for (const o2m of this.#mutatedCollections.values()) {
+            o2m.resetAddedRemoved();
+          }
+          this.#mutatedCollections.clear();
         }
-        mutatedCollections.clear();
 
         // Reset the find caches b/c data will have changed in the db
-        this.#dataloaders = {};
-        this.#batchLoaders = {};
+        this.#dataloaders = undefined;
+        this.#batchLoaders = undefined;
       }
 
       // Fixup the `deleted` field on entities that were created then immediately deleted
       for (const e of createdThenDeleted) {
         getInstanceData(e).fixupCreatedThenDeleted();
-        this.#readSet.delete(e);
+        this.#readSet?.delete(e);
       }
       this.#merging?.clear();
 
       // Clear reactivity before invalidating caches so `onInvalidate` callbacks see `isMaybePendingRecalc === false`.
-      this.#rm.clear();
+      this.#rm?.clear();
       // Drop stale-read tracking, increment `loadVersion` (so downstream fields re-check `isLoadedForRecalc` even on a no-op
       // flush), and invalidate any ORM-managed fields updated during flush.
       this.#cacheManager.onFlush(ormManagedChangedFields);
@@ -2455,8 +2473,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       }
       throw e;
     } finally {
-      this.#rm.clearSuppressedTypeErrors();
-      this.#fl.releaseLock();
+      this.#rm?.clearSuppressedTypeErrors();
+      fl.releaseLock();
       resetFactoryCreated();
     }
   }
@@ -2489,8 +2507,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   async refresh(entities: ReadonlyArray<EntityW>): Promise<void>;
   async refresh(param?: EntityW | ReadonlyArray<EntityW> | { deepLoad?: boolean }): Promise<void> {
     this.#isRefreshing = true;
-    this.#dataloaders = {};
-    this.#batchLoaders = {};
+    this.#dataloaders = undefined;
+    this.#batchLoaders = undefined;
     try {
       const deepLoad = Boolean(param && "deepLoad" in param && param.deepLoad);
       const refreshAll = param === undefined || (!Array.isArray(param) && !isEntity(param));
@@ -2660,12 +2678,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   assertUnchanged(entityOrEntities: EntityW | readonly EntityW[]): void {
     const entities = isEntity(entityOrEntities) ? [entityOrEntities] : entityOrEntities;
     for (const entity of entities) {
-      if (this.#readSet.has(entity)) continue;
+      if (this.#readSet?.has(entity)) continue;
       if (entity.em !== this) throw new Error("assertUnchanged requires entities from this EntityManager");
       if (!getBaseMeta(getMetadata(entity)).timestampFields?.updatedAt) {
         throw new Error(`assertUnchanged requires updatedAt on ${entity}`);
       }
-      this.#readSet.add(entity);
+      (this.#readSet ??= new Set()).add(entity);
     }
   }
 
@@ -2718,7 +2736,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
           failIfAnyRejected,
         );
         // Keep this inside the trusted context because downstream fields can read hidden entities, as in `em.flush`.
-        await this.#rm.recalcPendingReactables("reactables");
+        await this.#rm?.recalcPendingReactables("reactables");
       });
       return;
     }
@@ -2770,12 +2788,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // `.recalc()` recalculated the immediate relations, go ahead and recalc any downstream reactables.
     // We'll still defer AsyncReactiveFields to the em.flush loop.
     // Finding the downstream fields can cross entities that this caller can't view, as it can in `em.flush`.
-    await runInTrustedContext(() => this.#rm.recalcPendingReactables("reactables"));
+    await runInTrustedContext(() => this.#rm?.recalcPendingReactables("reactables"));
   }
 
   /** Registers a hook to run before the transaction begins. */
   public beforeBegin(fn: HookFn<TX>, opts: EntityManagerHookOptions = {}) {
-    this.#hooks.beforeBegin.push(fn);
+    this.#txHooks.beforeBegin.push(fn);
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
 
@@ -2791,7 +2809,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * `async`, so if it needs to `await` something, use `afterBeginAsync` instead.
    */
   public afterBeginSql(fn: AfterBeginSqlFn, opts: EntityManagerHookOptions = {}) {
-    this.#hooks.afterBeginSql.push(fn);
+    this.#txHooks.afterBeginSql.push(fn);
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
 
@@ -2802,21 +2820,36 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * `fn` only sends SQL, use `afterBeginSql` instead.
    */
   public afterBeginAsync(fn: HookFn<TX>, opts: EntityManagerHookOptions = {}) {
-    this.#hooks.afterBeginAsync.push(fn);
+    this.#txHooks.afterBeginAsync.push(fn);
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
 
   /** Registers a hook to run before the transaction commits. */
   public beforeCommit(fn: HookFn<TX>, opts: EntityManagerHookOptions = {}) {
-    this.#hooks.beforeCommit.push(fn);
+    this.#txHooks.beforeCommit.push(fn);
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
 
   /** Registers a hook to run after the transaction commits. */
   public afterCommit(fn: HookFn<TX>, opts: EntityManagerHookOptions = {}) {
-    this.#hooks.afterCommit.push(fn);
+    this.#txHooks.afterCommit.push(fn);
     this.#forceTransaction ||= opts.forceTransaction ?? false;
   }
+
+  get #reactions(): ReactionsManager {
+    return (this.#rm ??= new ReactionsManager(this, this.#reactionLogger));
+  }
+
+  get #txHooks(): Hooks {
+    return (this.#hooks ??= {
+      beforeBegin: [],
+      afterBeginSql: [],
+      afterBeginAsync: [],
+      beforeCommit: [],
+      afterCommit: [],
+    });
+  }
+
   /**
    * Returns an EntityManager-scoped (i.e. request scoped) data loader.
    *
@@ -2836,7 +2869,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     // If we wanted to, if not in a transaction, we could potentially do lookups against a global cache,
     // to achieve cross-request batching. Granted we'd need all DataLoaders to have caching disabled, see:
     // https://github.com/joist-orm/joist-orm/issues/629
-    const loadersForKind = (this.#dataloaders[operation] ??= {});
+    const loadersForKind = ((this.#dataloaders ??= {})[operation] ??= {});
     return getOrSet(loadersForKind, batchKey, () => new DataLoader(fn, opts));
   }
 
@@ -2851,7 +2884,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     batchKey: string,
     fn: (keys: K[]) => Promise<R>,
   ): BatchLoader<K, R> {
-    const loadersForKind = (this.#batchLoaders[operation] ??= {});
+    const loadersForKind = ((this.#batchLoaders ??= {})[operation] ??= {});
     return getOrSet(loadersForKind, batchKey, () => new BatchLoader(fn));
   }
 
@@ -2867,11 +2900,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
    * calls this before each pass of reactions, and before it looks for dirty entities.
    */
   async #resolveSetsBeforeLoad(): Promise<void> {
-    const { pendingLoads, pendingLazyFields } = getEmInternalApi(this);
-    const collections = [...pendingLoads];
-    const lazyFields = [...pendingLazyFields];
-    pendingLoads.clear();
-    pendingLazyFields.clear();
+    if (!this.#hasSetsBeforeLoad) return;
+    const collections = this.#pendingLoads ? [...this.#pendingLoads] : [];
+    const lazyFields = this.#pendingLazyFields ? [...this.#pendingLazyFields] : [];
+    this.#pendingLoads?.clear();
+    this.#pendingLazyFields?.clear();
     await Promise.all([
       ...collections.map((c) => c.load()),
       ...lazyFields.map((lazyField) => lazyField.resolveSetBeforeLoad()),
@@ -2880,18 +2913,17 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
   /** Whether any collections or lazy fields were set before they were loaded, and still need resolving. */
   get #hasSetsBeforeLoad(): boolean {
-    const { pendingLoads, pendingLazyFields } = getEmInternalApi(this);
-    return pendingLoads.size > 0 || pendingLazyFields.size > 0;
+    return (this.#pendingLoads?.size ?? 0) > 0 || (this.#pendingLazyFields?.size ?? 0) > 0;
   }
 
   /** Recursively cascades any pending deletions. */
   async #flushDeletes(): Promise<void> {
     let entities = this.#pendingDeletes;
-    if (entities.length === 0) return;
-    this.#pendingDeletes = [];
+    if (!entities || entities.length === 0) return;
+    this.#pendingDeletes = undefined;
     let relationsToCleanup: AbstractRelationImpl<unknown, unknown>[] = [];
     // Loop if our deletes cascade to other deletes
-    while (entities.length > 0) {
+    while (entities && entities.length > 0) {
       // For cascade delete relations, cascade the delete...
       const p = entities.flatMap(getCascadeDeleteRelations).map((r) => r.load().then(() => r.maybeCascadeDelete()));
       await Promise.all(p);
@@ -2909,7 +2941,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
         }
       }
       entities = this.#pendingDeletes;
-      this.#pendingDeletes = [];
+      this.#pendingDeletes = undefined;
     }
     // For all relations, unhook the entity from the other side
     await Promise.all(relationsToCleanup.map((r) => r.cleanupOnEntityDeleted()));
@@ -2923,7 +2955,8 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   setReactionLogging(logger: ReactionLogger): void;
   setReactionLogging(enabled: boolean): void;
   setReactionLogging(arg: boolean | ReactionLogger): void {
-    this.#rm.setLogger(typeof arg === "boolean" ? (arg ? new ReactionLogger() : undefined) : arg);
+    this.#reactionLogger = typeof arg === "boolean" ? (arg ? new ReactionLogger() : noopReactionLogger) : arg;
+    this.#rm?.setLogger(this.#reactionLogger);
   }
 
   /** Accepts `Author` or `Author.firstName,lastName` or `Author.lastName!`. */
@@ -2994,10 +3027,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       return entities.filter((e) => e instanceof cstr && !e.isDeletedEntity);
     }
     // IndexManager tracks canonical membership by array position; a filtered view must not seed or reuse it.
-    if (!this.#hasVisibilityHook && this.#indexManager.shouldIndexType(entities.length)) {
+    if (!this.#hasVisibilityHook && entities.length >= indexThreshold) {
       // Build the final array in one pass, still filtering `instanceof cstr` to handle subtyping
       const result: T[] = [];
-      for (const e of this.#indexManager.findMatching(meta, entities, where)) {
+      const indexManager = (this.#indexManager ??= new IndexManager());
+      for (const e of indexManager.findMatching(meta, entities, where)) {
         if (e instanceof cstr && !e.isDeletedEntity) result.push(e);
       }
       return result;
@@ -3281,7 +3315,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
   }
 
   get isFlushing() {
-    return this.#fl.isFlushing;
+    return this.#fl?.isFlushing ?? false;
   }
 
   /** Creates a new `type` and marks it as loaded, i.e. we know its collections are all safe to access in memory. */
@@ -3358,7 +3392,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       setSyncDefaults(entity);
     }
 
-    this.#rm.queueAllDownstreamFields(entity, "created");
+    this.#reactions.queueAllDownstreamFields(entity, "created");
 
     return entity;
   }
@@ -3406,22 +3440,41 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     readonly #em: EntityManager;
     readonly pluginManager: PluginManager;
     readonly pendingPercolate: EntityManagerInternalApi["pendingPercolate"];
-    readonly mutatedCollections: EntityManagerInternalApi["mutatedCollections"] = new Set();
-    readonly pendingLoads: EntityManagerInternalApi["pendingLoads"] = new Set();
-    readonly pendingLazyFields: EntityManagerInternalApi["pendingLazyFields"] = new Set();
-    readonly hooks: EntityManagerInternalApi["hooks"];
-    readonly rm: ReactionsManager;
-    readonly indexManager: IndexManager;
     readonly cacheManager: CacheManager;
 
     constructor(em: EntityManager, pluginManager: PluginManager) {
       this.#em = em;
       this.pluginManager = pluginManager;
       this.pendingPercolate = em.#pendingPercolate;
-      this.hooks = em.#hooks;
-      this.rm = em.#rm;
-      this.indexManager = em.#indexManager;
       this.cacheManager = em.#cacheManager;
+    }
+
+    get indexManager(): IndexManager | undefined {
+      return this.#em.#indexManager;
+    }
+
+    get mutatedCollections() {
+      return (this.#em.#mutatedCollections ??= new Set());
+    }
+
+    get pendingLoads() {
+      return (this.#em.#pendingLoads ??= new Set());
+    }
+
+    get pendingLazyFields() {
+      return (this.#em.#pendingLazyFields ??= new Set());
+    }
+
+    get hooks() {
+      return this.#em.#hooks ?? emptyHooks;
+    }
+
+    get rm() {
+      return this.#em.#reactions;
+    }
+
+    isMaybePendingRecalc(entity: EntityW, fieldName: string): boolean {
+      return this.#em.#rm?.isMaybePendingRecalc(entity, fieldName) ?? false;
     }
 
     load<T extends EntityW>(type: MaybeAbstractEntityConstructor<T>, id: string): Promise<T> {
@@ -3561,12 +3614,18 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
       // Unlike pendingChanges, which in auth-enabled EMs can hide edits to entities the caller
       // cannot see, this checks the internal flush queues. It also checks work that can generate
       // writes during flush, such as set() on an unloaded collection and queued reactions.
-      if (this.#em.#pendingDeletes.length || this.pendingLoads.size || this.rm.hasPendingWork) return true;
-      for (const entity of this.#em.#maybePendingFlushEntities) {
-        if (getInstanceData(entity).pendingOperation !== "none") return true;
+      if (this.#em.#pendingDeletes?.length || this.#em.#pendingLoads?.size || this.#em.#rm?.hasPendingWork) {
+        return true;
       }
-      for (const key in this.#em.#joinRows) {
-        if (this.#em.#joinRows[key].hasPendingTodo) return true;
+      if (this.#em.#maybePendingFlushEntities) {
+        for (const entity of this.#em.#maybePendingFlushEntities) {
+          if (getInstanceData(entity).pendingOperation !== "none") return true;
+        }
+      }
+      if (this.#em.#joinRows) {
+        for (const key in this.#em.#joinRows) {
+          if (this.#em.#joinRows[key].hasPendingTodo) return true;
+        }
       }
       return false;
     }
@@ -3578,11 +3637,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     markMaybePending(entity: EntityW): void {
-      this.#em.#maybePendingFlushEntities.add(entity);
+      (this.#em.#maybePendingFlushEntities ??= new Set()).add(entity);
     }
 
     unmarkMaybePending(entity: EntityW): void {
-      this.#em.#maybePendingFlushEntities.delete(entity);
+      this.#em.#maybePendingFlushEntities?.delete(entity);
     }
 
     hasAnyDeletes(): boolean {
@@ -3591,10 +3650,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     pendingDeleteIds(type: MaybeAbstractEntityConstructor<EntityW>): readonly DbId[] {
       const ids: DbId[] = [];
-      for (const entity of this.#em.#pendingDeletes) {
-        if (entity instanceof type) {
-          const dbId = getDbId(entity);
-          if (dbId !== undefined) ids.push(dbId);
+      if (this.#em.#pendingDeletes) {
+        for (const entity of this.#em.#pendingDeletes) {
+          if (entity instanceof type) {
+            const dbId = getDbId(entity);
+            if (dbId !== undefined) ids.push(dbId);
+          }
         }
       }
       return ids;
@@ -3605,11 +3666,11 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     getJoinRows(joinTableName: string): JoinRows | undefined {
-      return this.#em.#joinRows[joinTableName];
+      return this.#em.#joinRows?.[joinTableName];
     }
 
     joinRows(m2m: ManyToManyLike): JoinRows {
-      return (this.#em.#joinRows[m2m.joinTableName] ??= new JoinRows(this.#em, m2m, this.rm));
+      return ((this.#em.#joinRows ??= {})[m2m.joinTableName] ??= new JoinRows(this.#em, m2m));
     }
 
     get loadedRelations() {
@@ -3622,7 +3683,7 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
 
     checkWritesAllowed(): void {
       if (this.#em.mode === "read-only") throw new ReadOnlyError();
-      return this.#em.#fl.checkWritesAllowed();
+      this.#em.#fl?.checkWritesAllowed();
     }
 
     get fieldLogger() {
@@ -3634,12 +3695,12 @@ export class EntityManager<C = unknown, Entity extends EntityW = EntityW, TX ext
     }
 
     clearDataloaders() {
-      this.#em.#dataloaders = {};
-      this.#em.#batchLoaders = {};
+      this.#em.#dataloaders = undefined;
+      this.#em.#batchLoaders = undefined;
     }
 
     get preparedFindCache() {
-      return this.#em.#preparedFindCache;
+      return (this.#em.#preparedFindCache ??= new Map());
     }
   };
 }
@@ -3653,8 +3714,8 @@ export type PendingPercolateEntry = { adds: Entity[]; removes: Entity[] };
  * I.e. when `b1.author.id = "a:2"` runs before `a2` loads, `a2.books` picks up `b1` once `a2` loads.
  */
 export class PendingPercolateMap {
-  /** Per-root-type maps indexed by `EntityMetadata.rootTypeIndex`. */
-  readonly #byType: (Map<DbId, Map<string, PendingPercolateEntry>> | undefined)[] = [];
+  /** Per-root-type maps indexed by `EntityMetadata.rootTypeIndex`; Joist allocates this array on the first edit. */
+  #byType: (Map<DbId, Map<string, PendingPercolateEntry>> | undefined)[] | undefined = undefined;
   // Tracks active entries so `get` and `take` return immediately in the common empty case.
   #size = 0;
 
@@ -3667,7 +3728,7 @@ export class PendingPercolateMap {
     if (this.#size === 0) return undefined;
     const dbId = getDbId(entity);
     if (dbId === undefined) return undefined;
-    return this.#byType[getMetadata(entity).rootTypeIndex!]?.get(dbId)?.get(fieldName);
+    return this.#byType![getMetadata(entity).rootTypeIndex!]?.get(dbId)?.get(fieldName);
   }
 
   /** Returns and removes any pending percolation entry for `entity[fieldName]`. */
@@ -3675,7 +3736,7 @@ export class PendingPercolateMap {
     if (this.#size === 0) return undefined;
     const dbId = getDbId(entity);
     if (dbId === undefined) return undefined;
-    const byField = this.#byType[getMetadata(entity).rootTypeIndex!]?.get(dbId);
+    const byField = this.#byType![getMetadata(entity).rootTypeIndex!]?.get(dbId);
     const pending = byField?.get(fieldName);
     if (pending !== undefined) {
       byField!.delete(fieldName);
@@ -3699,11 +3760,12 @@ export class PendingPercolateMap {
   }
 
   #getOrCreate(meta: EntityMetadata, dbId: DbId, fieldName: string): PendingPercolateEntry {
+    const byType = (this.#byType ??= []);
     const idx = meta.rootTypeIndex!;
-    let byId = this.#byType[idx];
+    let byId = byType[idx];
     if (!byId) {
       byId = new Map();
-      this.#byType[idx] = byId;
+      byType[idx] = byId;
     }
     let byField = byId.get(dbId);
     if (!byField) {
@@ -3829,7 +3891,10 @@ export interface EntityManagerInternalApi {
 
   hooks: Hooks;
   rm: ReactionsManager;
-  indexManager: IndexManager;
+  /** Checks whether `entity[fieldName]` may need to recalculate, without allocating `ReactionsManager`. */
+  isMaybePendingRecalc(entity: Entity, fieldName: string): boolean;
+  /** Present once an entity type crosses `indexThreshold` in `findWithNewOrChanged`. */
+  readonly indexManager: IndexManager | undefined;
   isValidating: boolean;
   checkWritesAllowed: () => void;
   isMerging: (entity: Entity) => boolean;
@@ -4125,7 +4190,9 @@ export function driverBeforeBegin<TXN>(em: EntityManager<any, any, TXN>, txn: TX
 
 /** Returns the SQL from the `afterBeginSql` hooks, for drivers to send right behind `BEGIN`. */
 export function driverAfterBeginSql(em: EntityManager<any, any, any>): SqlFragment[] {
-  const statements = getEmInternalApi(em).hooks.afterBeginSql.flatMap((fn) => fn(em));
+  const { afterBeginSql } = getEmInternalApi(em).hooks;
+  if (afterBeginSql.length === 0) return [];
+  const statements = afterBeginSql.flatMap((fn) => fn(em));
   // Each statement stands alone, so give it a new `Ctx` with no aliases from another query
   return statements.map((expr) => renderSql(asNode(expr).parseSql(new Ctx(new AliasAssigner(), undefined))));
 }
@@ -4159,6 +4226,7 @@ async function runTransactionHooks<TXN>(
   txn: TXN,
   hooks: HookFn<TXN>[],
 ): Promise<void> {
+  if (hooks.length === 0) return;
   // Keep this lambda `async`, so that if a hook throws synchronously, we still wait for the hooks that already started
   const running = hooks.map(async (fn) => fn(em, txn));
   try {
@@ -4597,12 +4665,13 @@ function setStiDiscriminatorValue(baseMeta: EntityMetadata, entity: Entity): voi
 }
 
 function findPendingFlushEntities<Entity extends EntityW>(
-  maybePendingFlushEntities: Set<Entity>,
+  maybePendingFlushEntities: Set<Entity> | undefined,
   hooksInvoked: Set<Entity>,
   pendingFlush: Set<Entity>,
   pendingHooks: Set<Entity>,
   alreadyRanHooks: Set<Entity>,
 ): void {
+  if (!maybePendingFlushEntities) return;
   for (const e of maybePendingFlushEntities) {
     if (getInstanceData(e).pendingOperation === "none") {
       maybePendingFlushEntities.delete(e);

@@ -27,8 +27,11 @@ export type StoredRelationField = OneToManyField | OneToOneField | ManyToManyFie
  */
 export class EntityRelationStore {
   readonly #api: EntityManagerInternalApi;
-  /** Stores `[rootTypeIndex][relationStoreIndex][indexInType]`, i.e. `[Author][booksIdx][0] = [b1, b2]`. */
-  readonly #byType: Array<Array<Array<LoadedRelationEntities | undefined> | undefined> | undefined> = [];
+  /**
+   * Stores `[rootTypeIndex][relationStoreIndex][indexInType]`, i.e. `[Author][booksIdx][0] = [b1, b2]`.
+   * Joist allocates this array when it first stores a loaded relation.
+   */
+  #byType: Array<Array<Array<LoadedRelationEntities | undefined> | undefined> | undefined> | undefined = undefined;
 
   constructor(api: EntityManagerInternalApi) {
     this.#api = api;
@@ -41,7 +44,7 @@ export class EntityRelationStore {
   get<U extends Entity = Entity>(entity: Entity, field: StoredRelationField): readonly U[] | undefined {
     const data = getInstanceData(entity);
     const idx = data.indexInType;
-    if (idx >= 0) {
+    if (idx >= 0 && this.#byType !== undefined) {
       const values = this.#byType[data.metadata.rootTypeIndex!]?.[field.relationStoreIndex!];
       if (values !== undefined && idx < values.length && values[idx] !== undefined) {
         return values[idx] as readonly U[];
@@ -110,6 +113,7 @@ export class EntityRelationStore {
    * New relation wrappers call this to adopt previously loaded children.
    */
   take<U extends Entity = Entity>(entity: Entity, field: StoredRelationField): readonly U[] | undefined {
+    if (this.#byType === undefined) return undefined;
     const data = getInstanceData(entity);
     const idx = data.indexInType;
     if (idx < 0) return undefined;
@@ -149,6 +153,7 @@ export class EntityRelationStore {
    * `forEachForEntity(a1, fn)` calls `fn(booksIdx, [b1, b2])` and `fn(commentsIdx, EMPTY_FROZEN)`.
    */
   forEachForEntity(entity: Entity, fn: (relationIndex: number, children: LoadedRelationEntities) => void): void {
+    if (this.#byType === undefined) return;
     const data = getInstanceData(entity);
     const idx = data.indexInType;
     if (idx < 0) return;
@@ -164,10 +169,11 @@ export class EntityRelationStore {
 
   /** Returns the stored slot array for `(rootTypeIndex, relationIndex)`, creating it when absent. */
   getOrCreateValues(rootTypeIndex: number, relationIndex: number): Array<LoadedRelationEntities | undefined> {
-    let byField = this.#byType[rootTypeIndex];
+    const byType = (this.#byType ??= []);
+    let byField = byType[rootTypeIndex];
     if (byField === undefined) {
       byField = [];
-      this.#byType[rootTypeIndex] = byField;
+      byType[rootTypeIndex] = byField;
     }
     let values = byField[relationIndex];
     if (values === undefined) {

@@ -159,7 +159,7 @@ describe("em.findWithNewOrChanged", () => {
       );
       const end = performance.now();
       // Verify indexing is enabled after crossing threshold
-      expect(getEmInternalApi(em).indexManager.isIndexed("a")).toBe(true);
+      expect(getEmInternalApi(em).indexManager?.isIndexed("a")).toBe(true);
       // Should complete much faster than linear O(n) search
       expect(end - start).toBeLessThan(n); // Nms for n searches
       // Verify all searches returned correct results
